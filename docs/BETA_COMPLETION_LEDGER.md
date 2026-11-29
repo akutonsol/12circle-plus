@@ -1279,6 +1279,12 @@ exists.
 
 ## Next autonomous action
 
+**Z1 executed as approved (2026-11-28/29).** R1-A, the conversation participant lock, is **migration 201** in **#242** (`4615f56`, CI 7/7 `46222720332`; stacked on #169 so the sequence stays contiguous).
+- **Local replay:** 8 FAIL on 000–200, 18/18 on 000–201.
+- **Security review:** APPROVE-WITH-NOTES.
+- **Not applied to QA:** that waits on the owner's review and a separate approval.
+- **Still open:** R1-B and R1-C (not approved), including moving messages between conversations (R-Z1-01). Z2–Z5 are unchanged and still pending.
+
 **Z1–Z5 preparation (2026-11-28, later).** **No approval for Z1–Z5 has been recorded.** This session prepared, applied nothing and made no QA write.
 - **Z1/Z2:** the drafts were validated against every write path, and none breaks a legitimate path; rollback and pre-flight are in `SECURITY_REMEDIATION_PLAN_2026-11-28.md` §5.
 - **Z3:** the runbook already exists. The choice is Option S or Option R, and it needs the QA database credential holder.
