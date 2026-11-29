@@ -92,6 +92,10 @@
         "201": {
           "reason": "C14-MIG-01 / R1-A: a signed-in caller cannot change a conversation's participant_1/participant_2 (BEFORE UPDATE trigger, 42501); the preview update, get_or_create_conversation, send, mark-read and the service path are unchanged. Closes re-pointing the conversation ROW (a participant rewriting participant_1/participant_2 to hand the thread and its media to a third user, by UPDATE or upsert). Does NOT add the messages INSERT participant check (R1-B) or message authorship (R1-C): moving messages between a participant's own conversations (messages UPDATE, 003:96-104) stays open. Locally replay-verified: conversation_participants_201_replay.sh 8 FAIL before (000-200: re-point by UPDATE and by upsert succeeds, the third user reads the private message) / 18 of 18 after (000-201). NOT applied to QA.",
           "gate": "Owner approval of the QA application after PR review (Z1, 2026-11-28: authoring, local replay, PR and CI approved; QA application NOT yet approved), then the live QA suites and CI."
+        },
+        "202": {
+          "reason": "C14-MIG-02 / R1-D: a set log can be written (INSERT/UPDATE) only into the caller's own workout session — 'users manage own set logs' gains WITH CHECK (user_id = auth.uid() AND the session exists and belongs to the caller); SELECT/DELETE, the coach read policy (100), 120's move-between-sessions refusal and the service path are unchanged. Closes a member stamping its own set rows into another member's session (occupying their (session_id, set_id) slot, so the owner's save fails 23505) and writing sets with no session. Habit-log ownership (R1-E) is NOT included. Locally replay-verified: set_logs_own_session_202_replay.sh 5 FAIL before (000-201) / 17 of 17 after (000-202); beta_manual_loop_replay 23/23 on 000-202. NOT applied to QA.",
+          "gate": "Owner approval of the QA application (Z2, 2026-11-29: engineering only — QA and production application NOT approved), after the pre-flight count in the migration header, then the live QA suites and CI."
         }
       }
     }
