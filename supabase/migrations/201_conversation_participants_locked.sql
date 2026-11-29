@@ -35,9 +35,15 @@
 --   authorship (R1-C); those are separate, unapproved changes.
 --
 -- WHY A TRIGGER, NOT A POLICY: a policy cannot compare OLD and NEW. A column
--- privilege could, but REVOKE UPDATE (participant_1, participant_2) would also
--- bind the service path's grants and fight PostgREST's whole-row privilege
--- checks; the trigger states the rule in one place and names the refusal.
+-- privilege cannot express it either while `authenticated` holds the table-level
+-- UPDATE grant (a column REVOKE does nothing then); the trigger states the rule
+-- in one place and names the refusal. It is a plain BEFORE UPDATE trigger (not
+-- UPDATE OF ...) so a change made to NEW.participant_* by any other BEFORE
+-- trigger is still seen.
+--
+-- NOT CLOSED HERE (outside the approved scope): a participant can still move
+-- messages between its own conversations (messages UPDATE, 003:96-104, USING
+-- only) — that is the message-authorship change (R1-C), not this one.
 --
 -- Posture: SECURITY INVOKER (it needs no privilege of its own), search_path
 -- pinned, EXECUTE revoked from PUBLIC / anon / authenticated (a trigger function
@@ -74,7 +80,7 @@ REVOKE ALL ON FUNCTION public.enforce_conversation_participants_locked() FROM an
 
 DROP TRIGGER IF EXISTS trg_conversation_participants_locked ON public.conversations;
 CREATE TRIGGER trg_conversation_participants_locked
-  BEFORE UPDATE OF participant_1, participant_2 ON public.conversations
+  BEFORE UPDATE ON public.conversations
   FOR EACH ROW EXECUTE FUNCTION public.enforce_conversation_participants_locked();
 
 COMMENT ON FUNCTION public.enforce_conversation_participants_locked() IS

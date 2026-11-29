@@ -15,11 +15,16 @@ declare r text;
 begin
   perform set_config('request.jwt.claims', json_build_object('sub',u,'role','authenticated')::text, true);
   set local role authenticated;
-  begin execute stmt; r := 'ok'; exception when others then r := sqlstate; end;
+  begin execute stmt; r := 'ok'; exception when others then r := sqlstate || ':' || sqlerrm; end;
   reset role;
   perform set_config('request.jwt.claims', '', true);
   return r;
 end $$;
+
+-- A refusal counts only if it is 201's own (42501 with its message), so a row-level
+-- security refusal of the same SQLSTATE cannot pass for it.
+create function pg_temp.locked(r text) returns boolean language sql as $$
+  select r like '42501:%participants cannot be changed%' $$;
 
 create function pg_temp.sees(u uuid, q text) returns int language plpgsql as $$
 declare n int;
@@ -81,32 +86,38 @@ begin
   perform pg_temp.reset();
   r := pg_temp.run_as(A, format('update public.conversations set participant_2=%L where id=%L', C, AB));
   select participant_1, participant_2 into p1, p2 from public.conversations where id=AB;
-  insert into res values ('R1 participant_1 cannot re-point participant_2 to a third user', r='42501' and p1=A and p2=B,
+  insert into res values ('R1 participant_1 cannot re-point participant_2 to a third user', pg_temp.locked(r) and p1=A and p2=B,
     'sqlstate='||r||' p2_is_B='||(p2=B));
   -- R2: participant_2 re-points the other slot to C.
   perform pg_temp.reset();
   r := pg_temp.run_as(B, format('update public.conversations set participant_1=%L where id=%L', C, AB));
   select participant_1, participant_2 into p1, p2 from public.conversations where id=AB;
-  insert into res values ('R2 participant_2 cannot re-point participant_1 to a third user', r='42501' and p1=A and p2=B,
+  insert into res values ('R2 participant_2 cannot re-point participant_1 to a third user', pg_temp.locked(r) and p1=A and p2=B,
     'sqlstate='||r||' p1_is_A='||(p1=A));
   -- R3: a participant replaces itself (hands its seat to C).
   perform pg_temp.reset();
   r := pg_temp.run_as(A, format('update public.conversations set participant_1=%L where id=%L', C, AB));
   select participant_1, participant_2 into p1, p2 from public.conversations where id=AB;
-  insert into res values ('R3 a participant cannot hand its own seat to a third user', r='42501' and p1=A and p2=B,
+  insert into res values ('R3 a participant cannot hand its own seat to a third user', pg_temp.locked(r) and p1=A and p2=B,
     'sqlstate='||r||' unchanged='||(p1=A and p2=B));
   -- R4: swapping the two slots is also a change of participants.
   perform pg_temp.reset();
   r := pg_temp.run_as(A, format('update public.conversations set participant_1=%L, participant_2=%L where id=%L', B, A, AB));
   select participant_1, participant_2 into p1, p2 from public.conversations where id=AB;
-  insert into res values ('R4 swapping the two slots is refused', r='42501' and p1=A and p2=B,
+  insert into res values ('R4 swapping the two slots is refused', pg_temp.locked(r) and p1=A and p2=B,
     'sqlstate='||r||' unchanged='||(p1=A and p2=B));
   -- R5: re-point mixed with a legitimate preview change: nothing is written.
   perform pg_temp.reset();
   r := pg_temp.run_as(A, format('update public.conversations set participant_2=%L, last_message=%L where id=%L', C, 'smuggled', AB));
   select participant_2, last_message into p2, lm from public.conversations where id=AB;
-  insert into res values ('R5 a re-point bundled with a preview update writes nothing', r='42501' and p2=B and lm='hello',
+  insert into res values ('R5 a re-point bundled with a preview update writes nothing', pg_temp.locked(r) and p2=B and lm='hello',
     'sqlstate='||r||' last_message='||lm);
+  -- R8: the upsert route (PostgREST resolution=merge-duplicates → ON CONFLICT DO UPDATE).
+  perform pg_temp.reset();
+  r := pg_temp.run_as(A, format('insert into public.conversations(id,participant_1,participant_2) values (%L,%L,%L) on conflict (id) do update set participant_1=excluded.participant_1, participant_2=excluded.participant_2', AB, A, C));
+  select participant_1, participant_2 into p1, p2 from public.conversations where id=AB;
+  insert into res values ('R8 an upsert cannot re-point the conversation', pg_temp.locked(r) and p1=A and p2=B,
+    'result='||left(r,60)||' p2_is_B='||(p2=B));
   -- R6: after a re-point attempt, C still cannot read A<->B.
   perform pg_temp.reset();
   r := pg_temp.run_as(A, format('update public.conversations set participant_2=%L where id=%L', C, AB));
@@ -148,12 +159,14 @@ begin
   -- K10: the service path (no auth.uid()) can still repair participants.
   perform pg_temp.reset();
   begin
+    set local role service_role;
     update public.conversations set participant_2=C where id=AB;
     select participant_2 into p2 from public.conversations where id=AB;
     r := case when p2=C then 'ok' else 'unchanged' end;
     update public.conversations set participant_2=B where id=AB;
-  exception when others then r := sqlstate; end;
-  insert into res values ('K10 the service path (no signed-in user) can still change participants', r='ok', 'result='||r);
+    reset role;
+  exception when others then r := sqlstate; reset role; end;
+  insert into res values ('K10 the service path (service_role, no signed-in user) can still change participants', r='ok', 'result='||r);
 end $$;
 
 select case when ok then 'PASS' else 'FAIL' end || '|' || id || '|' || detail from res order by id;
