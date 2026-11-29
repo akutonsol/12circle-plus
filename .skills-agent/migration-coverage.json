@@ -1,14 +1,14 @@
 {
   "summary": {
-    "authored": 202,
-    "range": "000–201",
+    "authored": 203,
+    "range": "000–202",
     "planAssignedRange": "123-131",
     "planFloor": 132,
     "qaRef": "eyqtldjqpgpljlqvpowh",
     "appliedThrough": 192,
     "preProgramme": 123,
     "preAssigned": 9,
-    "outsideByRule": 70,
+    "outsideByRule": 71,
     "unexplained": 0,
     "contiguous": true,
     "allDeclared": true
@@ -1425,6 +1425,13 @@
     {
       "migration": "201",
       "file": "supabase/migrations/201_conversation_participants_locked.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "202",
+      "file": "supabase/migrations/202_set_logs_belong_to_own_session.sql",
       "inManifest": true,
       "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
       "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
