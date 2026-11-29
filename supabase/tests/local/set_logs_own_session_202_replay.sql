@@ -70,30 +70,41 @@ begin
   -- R3: A writes a row stamped as B (into B's session).
   r := pg_temp.run_as(A, format('insert into public.workout_set_logs(session_id,user_id,exercise_name,set_number,set_id) values (%L,%L,%L,3,%L)', SB, B, 'Squat', 'x:s3'));
   select count(*) into n from public.workout_set_logs where session_id=SB and set_id='x:s3';
-  insert into res values ('R3 a member cannot write a set owned by another member', r like '42501:%' and n=0, 'result='||left(r,70)||' rows='||n);
+  insert into res values ('R3 a member cannot write a set owned by another member (unchanged; a guard)', r like '42501:%' and n=0, 'result='||left(r,70)||' rows='||n);
   -- R4: A writes a set with no session.
   r := pg_temp.run_as(A, format('insert into public.workout_set_logs(session_id,user_id,exercise_name,set_number,set_id) values (null,%L,%L,1,%L)', A, 'Row', 'z:s1'));
   select count(*) into n from public.workout_set_logs where user_id=A and session_id is null;
   insert into res values ('R4 a signed-in member cannot write a set with no session', r like '42501:%' and n=0, 'result='||left(r,70)||' rows='||n);
-  -- R5: the upsert route into B's session (PostgREST resolution=merge-duplicates).
+  -- R5: a second insert route into B's session (ON CONFLICT on id never fires, so this is an insert).
   r := pg_temp.run_as(A, format('insert into public.workout_set_logs(session_id,user_id,exercise_name,set_number,set_id) values (%L,%L,%L,4,%L) on conflict (id) do update set reps=excluded.reps', SB, A, 'Squat', 'x:s4'));
   select count(*) into n from public.workout_set_logs where session_id=SB and user_id=A;
-  insert into res values ('R5 an upsert cannot write into another member''s session', r like '42501:%' and n=0, 'result='||left(r,70)||' foreign_rows='||n);
+  insert into res values ('R5 a second insert route (on conflict id) cannot write into another member''s session', r like '42501:%' and n=0, 'result='||left(r,70)||' foreign_rows='||n);
   -- R6: A cannot read B's set logs (A is not B's coach).
   n := pg_temp.sees(A, format('public.workout_set_logs where user_id=%L', B));
   insert into res values ('R6 a member cannot read another member''s set logs (unchanged; a guard)', n=0, 'A_sees_B_rows='||n);
   -- R7: A cannot change B's set log.
   r := pg_temp.run_as(A, format('update public.workout_set_logs set weight_kg=999 where id=%L', rowB));
   select weight_kg into w from public.workout_set_logs where id=rowB;
-  insert into res values ('R7 a member cannot modify another member''s set log', w=100, 'result='||left(r,40)||' weight='||w);
+  insert into res values ('R7 a member cannot modify another member''s set log (unchanged; a guard)', w=100, 'result='||left(r,40)||' weight='||w);
   -- R8: A cannot delete B's set log.
   r := pg_temp.run_as(A, format('delete from public.workout_set_logs where id=%L', rowB));
   select count(*) into n from public.workout_set_logs where id=rowB;
-  insert into res values ('R8 a member cannot delete another member''s set log', n=1, 'result='||left(r,40)||' still_there='||n);
+  insert into res values ('R8 a member cannot delete another member''s set log (unchanged; a guard)', n=1, 'result='||left(r,40)||' still_there='||n);
   -- R9: A cannot move its own set into B's session (120 already refuses; kept as a guard).
   r := pg_temp.run_as(A, format('update public.workout_set_logs set session_id=%L where id=%L', SB, rowA));
   select count(*) into n from public.workout_set_logs where id=rowA and session_id=SA;
   insert into res values ('R9 a member cannot move its own set into another member''s session', r<>'ok' and n=1, 'result='||left(r,60)||' still_in_SA='||n);
+
+  -- R10: B's ACTIVE COACH (who can read SB, 100) writes a set stamped as itself into SB.
+  -- This is the case that needs the owner predicate, not just visibility.
+  r := pg_temp.run_as(K, format('insert into public.workout_set_logs(session_id,user_id,exercise_name,set_number,set_id) values (%L,%L,%L,5,%L)', SB, K, 'Squat', 'x:s5'));
+  select count(*) into n from public.workout_set_logs where session_id=SB and user_id=K;
+  insert into res values ('R10 the member''s coach cannot write a set into the member''s session', r like '42501:%' and n=0, 'result='||left(r,70)||' coach_rows='||n);
+  -- R11: the real upsert conflict target aimed at B's existing row (unchanged; a guard: the
+  -- existing row already fails the UPDATE USING clause).
+  r := pg_temp.run_as(A, format('insert into public.workout_set_logs(session_id,user_id,exercise_name,set_number,set_id) values (%L,%L,%L,1,%L) on conflict (session_id,set_id) where set_id is not null do update set weight_kg=999', SB, A, 'Squat', 'x:s1'));
+  select weight_kg into w from public.workout_set_logs where id=rowB;
+  insert into res values ('R11 an upsert on (session_id, set_id) cannot overwrite another member''s set (unchanged; a guard)', r<>'ok' and w=100, 'result='||left(r,60)||' weight='||w);
 
   -- Positive controls.
   r := pg_temp.run_as(A, format('insert into public.workout_set_logs(session_id,user_id,exercise_name,set_number,reps,weight_kg,set_id) values (%L,%L,%L,2,5,62.5,%L)', SA, A, 'Bench', 'y:s2'));

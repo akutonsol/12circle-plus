@@ -34,11 +34,25 @@
 --   * Moving a row between sessions was already refused by 120's
 --     workout_set_logs_protect_history trigger; this adds nothing there.
 --   * Existing rows are not touched or re-checked (a policy WITH CHECK applies to
---     rows being written). Before applying, count rows that could no longer be
---     UPDATEd (NULL or foreign session):
+--     rows being written). Before applying, in the authorized environment:
+--       -- the policy is still exactly 001's (name and definition):
+--       SELECT policyname, cmd, qual, with_check FROM pg_policies
+--        WHERE schemaname = 'public' AND tablename = 'workout_set_logs';
+--       -- rows that would no longer be UPDATable (NULL or foreign session):
 --       SELECT count(*) FROM workout_set_logs l
 --         LEFT JOIN workout_sessions s ON s.id = l.session_id
---        WHERE l.session_id IS NULL OR l.user_id IS DISTINCT FROM s.user_id;
+--        WHERE l.user_id IS NOT NULL
+--          AND (l.session_id IS NULL OR l.user_id IS DISTINCT FROM s.user_id);
+--     A non-zero count is not a blocker: those rows stay readable and deletable by
+--     their owner, only no longer updatable. On QA, leftover NULL-session
+--     WRK01-PROBE-* fixture rows are the likely source.
+--   * KNOWN DEPENDENCY BEFORE ANY QA APPLICATION: the live CI job wrk01-live
+--     (apps/mobile/integration_test/wrk01_progression_live_test.dart, seeded by
+--     wrk01_live_probe.sh) inserts set logs on QA with session_id NULL, which 202
+--     refuses (42501). Its fixture must be changed to create and clean up its own
+--     session first — an owner decision, because it changes what CI writes to QA
+--     and the cited I-WRK-01 evidence. Until then, applying 202 to QA turns that
+--     job red.
 --   * The service path (service_role, which bypasses RLS) is unchanged.
 --   Habit-log ownership (R1-E) is NOT part of this migration.
 --
