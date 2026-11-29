@@ -1279,6 +1279,12 @@ exists.
 
 ## Next autonomous action
 
+**Z2 executed as approved (2026-11-29), engineering only.** R1-D, set-log ownership, is **migration 202** in **#243** (`c70cca0`, CI 7/7 `46284303564`, stacked on #242).
+- **Local replay:** 7 FAIL on 000–201, 19/19 on 000–202; an owner-predicate mutant is caught.
+- **Security review:** APPROVE-WITH-NOTES.
+- **Not applied.** Before any QA application, the `wrk01-live` CI fixture must stop seeding NULL-session set logs (R-Z2-01, owner decision).
+- **Unchanged:** Z3, Z4 and Z5.
+
 **Z1 executed as approved (2026-11-28/29).** R1-A, the conversation participant lock, is **migration 201** in **#242** (`4615f56`, CI 7/7 `46222720332`; stacked on #169 so the sequence stays contiguous).
 - **Local replay:** 8 FAIL on 000–200, 18/18 on 000–201.
 - **Security review:** APPROVE-WITH-NOTES.
