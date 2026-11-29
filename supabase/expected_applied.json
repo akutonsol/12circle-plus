@@ -88,6 +88,10 @@
         "200": {
           "reason": "Program history stays with its author (owner decision 14, direction 2026-11-16; ownership matrix O7/O8). can_read_program() (117) let a client's ACTIVE coach read every program assigned to that client, whoever authored it, so a new coach silently read the previous coach's private programs. The active-coach arm now covers only programs the client owns or that have no owner (the generator's); the author, the client (its history) and the assigning coach keep reading; admins unchanged. Workout history reads the client's own session rows and is untouched. Locally replay-verified: program_history_200_replay.sh 2 FAIL before / 11 of 11 after, on 000-200 and QA's shape; ownership matrix O7 = 0, O8 = 1. NOT applied to QA.",
           "gate": "An owner-approved QA apply window naming 200, after 196-197, then the live QA suites and CI."
+        },
+        "201": {
+          "reason": "C14-MIG-01 / R1-A: a signed-in caller cannot change a conversation's participant_1/participant_2 (BEFORE UPDATE OF trigger, 42501); the preview update, get_or_create_conversation, send, mark-read and the service path are unchanged. Closes the conversation re-point (a participant handing the thread and its media to a third user). Does NOT add the messages INSERT participant check (R1-B) or message authorship (R1-C). Locally replay-verified: conversation_participants_201_replay.sh 6 FAIL before (000-200: re-point succeeds, the third user reads the private message) / 17 of 17 after (000-201). NOT applied to QA.",
+          "gate": "Owner approval of the QA application after PR review (Z1, 2026-11-28: authoring, local replay, PR and CI approved; QA application NOT yet approved), then the live QA suites and CI."
         }
       }
     }
