@@ -56,10 +56,14 @@ begin
   perform set_config('request.jwt.claims', '', true);
   delete from public.workout_set_logs where exercise_name=EX;
 
-  -- NEW fixture: the run's own session, then four linked sets (descending weights).
-  r := pg_temp.run_as(V, format('insert into public.workout_sessions(user_id,workout_title,status) values (%L,%L,%L)', V, EX, 'in_progress'));
+  -- The fixture identity may already hold an active session (another suite's, or a
+  -- leftover): the fixture must not need the one in_progress slot (103).
+  perform set_config('request.jwt.claims', '', true);
+  insert into public.workout_sessions(user_id,workout_title,status) values (V,'someone-elses-active','in_progress');
+  -- NEW fixture: the run's own (terminal) session, then four linked sets (descending weights).
+  r := pg_temp.run_as(V, format('insert into public.workout_sessions(user_id,workout_title,status) values (%L,%L,%L)', V, EX, 'abandoned'));
   select id into sid from public.workout_sessions where user_id=V and workout_title=EX;
-  insert into res values ('F1 the fixture creates its own run-scoped session', r='ok' and sid is not null, 'result='||left(r,40));
+  insert into res values ('F1 the fixture creates its own run-scoped session even while the identity holds an active one', r='ok' and sid is not null, 'result='||left(r,40));
   for i in 1..4 loop
     r := pg_temp.run_as(V, format('insert into public.workout_set_logs(session_id,user_id,exercise_name,set_number,reps,weight_kg,logged_at,set_id,completed) values (%L,%L,%L,%s,%s,%s,%L,%L,true)', sid, V, EX, i, reps[i], w[i], at[i], EX||':s'||i));
     exit when r <> 'ok';
@@ -79,7 +83,7 @@ begin
   n := pg_temp.sees(V, format('public.workout_set_logs where exercise_name=%L', EX)) + pg_temp.sees(V, format('public.workout_sessions where workout_title=%L', EX));
   insert into res values ('F4 cleanup as the fixture identity leaves no set log and no session', r='ok/ok' and n=0, 'result='||r||' remaining='||n);
   -- Layer B order alone (session first): the sets cascade with it.
-  r := pg_temp.run_as(V, format('insert into public.workout_sessions(user_id,workout_title,status) values (%L,%L,%L)', V, EX, 'in_progress'));
+  r := pg_temp.run_as(V, format('insert into public.workout_sessions(user_id,workout_title,status) values (%L,%L,%L)', V, EX, 'abandoned'));
   select id into sid from public.workout_sessions where user_id=V and workout_title=EX;
   r := pg_temp.run_as(V, format('insert into public.workout_set_logs(session_id,user_id,exercise_name,set_number,reps,weight_kg,logged_at,set_id,completed) values (%L,%L,%L,1,10,60,%L,%L,true)', sid, V, EX, at[1], EX||':s1'));
   r := pg_temp.run_as(V, format('delete from public.workout_sessions where workout_title=%L', EX));

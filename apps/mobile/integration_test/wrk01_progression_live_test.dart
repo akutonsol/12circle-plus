@@ -26,8 +26,11 @@
 // migration 202 is applied, its WITH CHECK: a set log must name the caller AND
 // belong to a workout session the caller owns (R-Z2-01). So the fixture first
 // creates its OWN run-scoped session (`workout_title` = the run's exercise
-// name, status `in_progress`, never updated — workout_sessions has only UPDATE
-// triggers, so it writes nothing else) under "users manage own sessions"
+// name, status `abandoned` — a terminal state, so it never takes the user's
+// single active-session slot (103's workout_sessions_one_active_per_user) and
+// cannot collide with another run or another suite's in_progress session; it is
+// never updated, and workout_sessions has only UPDATE triggers, so it writes
+// nothing else) under "users manage own sessions"
 // (001:368), and links every set to it. No service-role key is used, and none
 // is needed. Cleanup deletes the set rows and the session, and proves both
 // absent; set logs also cascade with their session (001:160).
@@ -133,7 +136,9 @@ Future<String> _ensureFixtureSession() async {
       .insert({
         'user_id': _uid,
         'workout_title': _exercise,
-        'status': 'in_progress',
+        // Terminal, deliberately: an in_progress row would occupy the one
+        // active-session slot (103) and collide with any other active session.
+        'status': 'abandoned',
       })
       .select('id')
       .single();
