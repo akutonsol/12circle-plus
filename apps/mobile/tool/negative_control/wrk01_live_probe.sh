@@ -67,7 +67,7 @@ cleanup_always() {
       --dart-define=PROBE_MODE=cleanup 2>&1 | tee "$LOG_CLEAN"
   crc=${PIPESTATUS[0]}
   grep -E 'WRK01-MARK (CLEANUP|AUTH|BOOT)' "$LOG_CLEAN" || true
-  if ! grep -qF 'WRK01-MARK CLEANUP verified remaining=0' "$LOG_CLEAN"; then
+  if ! grep -qF 'WRK01-MARK CLEANUP verified remaining=0 sessions=0' "$LOG_CLEAN"; then
     echo "FAIL — cleanup did not prove zero remaining fixture rows (rc=$crc)."
     echo "       Its full output is above. Layer B (the workflow's if:always()"
     echo "       step) is the independent backstop and still runs."

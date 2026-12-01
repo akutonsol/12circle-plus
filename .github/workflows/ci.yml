@@ -712,10 +712,16 @@ jobs:
           curl -sS -o /dev/null -X DELETE \
             "$URL/rest/v1/workout_set_logs?exercise_name=eq.$EX" \
             -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN"
+          # R-Z2-01: the run's own workout session (set logs cascade with it).
+          curl -sS -o /dev/null -X DELETE \
+            "$URL/rest/v1/workout_sessions?workout_title=eq.$EX" \
+            -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN"
           REMAIN="$(curl -sS "$URL/rest/v1/workout_set_logs?select=id&exercise_name=eq.$EX" \
             -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN" | jq 'length')"
-          echo "fixture $EX — rows remaining after cleanup: $REMAIN"
-          if [[ "$REMAIN" != "0" ]]; then
+          RSESS="$(curl -sS "$URL/rest/v1/workout_sessions?select=id&workout_title=eq.$EX" \
+            -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN" | jq 'length')"
+          echo "fixture $EX — rows remaining after cleanup: $REMAIN, sessions: $RSESS"
+          if [[ "$REMAIN" != "0" || "$RSESS" != "0" ]]; then
             echo "FAIL — the probe left QA data behind."
             exit 1
           fi

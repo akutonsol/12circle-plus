@@ -22,10 +22,15 @@
 // FIXTURE — F-1, owner-authorized 2026-08-27
 // ------------------------------------------
 // Rows are created by the fixture identity's OWN authenticated permissions.
-// `001_full_ecosystem.sql:370` — "users manage own set logs" FOR ALL TO
-// authenticated USING (user_id = auth.uid()); with no WITH CHECK, PostgreSQL
-// applies USING to INSERT as well. No service-role key is used, and none is
-// needed.
+// `001_full_ecosystem.sql:370` — "users manage own set logs" — and, once
+// migration 202 is applied, its WITH CHECK: a set log must name the caller AND
+// belong to a workout session the caller owns (R-Z2-01). So the fixture first
+// creates its OWN run-scoped session (`workout_title` = the run's exercise
+// name, status `in_progress`, never updated — workout_sessions has only UPDATE
+// triggers, so it writes nothing else) under "users manage own sessions"
+// (001:368), and links every set to it. No service-role key is used, and none
+// is needed. Cleanup deletes the set rows and the session, and proves both
+// absent; set logs also cascade with their session (001:160).
 //
 // The fixture is scoped by a run-unique `exercise_name` (PROBE_RUN_ID), so
 // concurrent runs cannot see or delete each other's rows and cleanup never
@@ -98,6 +103,43 @@ const _rows = <Map<String, dynamic>>[
 
 void _mark(String line) => print('WRK01-MARK $line');
 
+/// The run's own workout session, scoped like the rows by its title.
+Future<String?> _fixtureSessionId() async {
+  final rows = await _db
+      .from('workout_sessions')
+      .select('id')
+      .eq('user_id', _uid)
+      .eq('workout_title', _exercise);
+  final list = rows as List;
+  return list.isEmpty ? null : list.first['id'] as String;
+}
+
+Future<int> _fixtureSessionCount() async {
+  final rows = await _db
+      .from('workout_sessions')
+      .select('id')
+      .eq('user_id', _uid)
+      .eq('workout_title', _exercise);
+  return (rows as List).length;
+}
+
+/// The session every fixture set belongs to: found if a previous step of this
+/// run made it, otherwise created as the fixture identity's own (R-Z2-01).
+Future<String> _ensureFixtureSession() async {
+  final existing = await _fixtureSessionId();
+  if (existing != null) return existing;
+  final row = await _db
+      .from('workout_sessions')
+      .insert({
+        'user_id': _uid,
+        'workout_title': _exercise,
+        'status': 'in_progress',
+      })
+      .select('id')
+      .single();
+  return row['id'] as String;
+}
+
 Future<int> _fixtureCount() async {
   final rows = await _db
       .from('workout_set_logs')
@@ -112,11 +154,13 @@ Future<void> _seed() async {
     _mark('FIXTURE already-present rows=${_rows.length}');
     return;
   }
+  // R-Z2-01: every set belongs to the run's own session (migration 202's
+  // WITH CHECK refuses a set with no session, or in someone else's).
+  final sessionId = await _ensureFixtureSession();
   for (var i = 0; i < _rows.length; i++) {
     final r = _rows[i];
     await _db.from('workout_set_logs').insert({
-      // session_id is deliberately omitted (nullable): a session row would be a
-      // second fixture to clean up, and the read path never filters on it.
+      'session_id': sessionId,
       'user_id': _uid,
       'exercise_name': _exercise,
       'set_number': r['set_number'],
@@ -133,7 +177,7 @@ Future<void> _seed() async {
   if (n != _rows.length) {
     throw StateError('fixture seed incomplete: expected ${_rows.length}, found $n');
   }
-  _mark('FIXTURE seeded rows=$n');
+  _mark('FIXTURE seeded rows=$n session=owned');
 }
 
 Future<void> _cleanup() async {
@@ -142,6 +186,12 @@ Future<void> _cleanup() async {
       .delete()
       .eq('user_id', _uid)
       .eq('exercise_name', _exercise);
+  // The run's own session (R-Z2-01). Scoped by owner and run-unique title.
+  await _db
+      .from('workout_sessions')
+      .delete()
+      .eq('user_id', _uid)
+      .eq('workout_title', _exercise);
 }
 
 void main() {
@@ -255,8 +305,10 @@ void main() {
       if (_mode != 'cleanup') return;
       await _cleanup();
       final n = await _fixtureCount();
-      _mark('CLEANUP verified remaining=$n');
+      final s = await _fixtureSessionCount();
+      _mark('CLEANUP verified remaining=$n sessions=$s');
       expect(n, 0, reason: 'the probe must leave no QA data behind');
+      expect(s, 0, reason: 'the probe must leave no QA session behind');
     });
   });
 }
