@@ -235,6 +235,16 @@ class CoachProgramService {
         .select('*, workout_programs(*)')
         .eq('client_id', clientId)
         .eq('status', 'active')
+        // DD-B1: more than one `active` row is reachable today -- [assignProgram]'s
+        // "replace" runs under RLS and cannot see a row another coach (or the
+        // self-guided generator, coach_id null) wrote, so a second coach's
+        // assignment is inserted beside it. `.maybeSingle()` then THREW, and the
+        // client's Home and Train program cards failed for good. The newest
+        // assignment is the one the writer meant to replace the others with.
+        // (The durable fix -- one active row, enforced server-side -- needs a
+        // migration and an owner decision.)
+        .order('assigned_at', ascending: false)
+        .limit(1)
         .maybeSingle();
     if (assignment == null) return null;
     final programId = assignment['program_id'] as String;
