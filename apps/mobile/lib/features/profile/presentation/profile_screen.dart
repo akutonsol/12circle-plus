@@ -13,6 +13,7 @@ import '../../dashboard/domain/still_reading.dart' show OpenedByAccount;
 import '../../coach/domain/coach_provider.dart';
 import '../../coaching_mode/domain/coaching_mode_provider.dart';
 import '../../payments/domain/payment_provider.dart' show OwnedRead;
+import '../../payments/domain/entitlements.dart' show clientPlanProvider;
 import '../../payments/presentation/checkout_launcher.dart'
     show recordOutcomeNotShown;
 import '../../payments/presentation/paywall_gate.dart' show confirmedRoleRead;
@@ -977,6 +978,8 @@ class MyCoachSection extends ConsumerWidget {
     final owner = signedInUid();
     void accountChanged() => reportError('MyCoachSection.cancelCoach',
         StateError('end coaching: the signed-in account changed'));
+    // #162 · captured before any await, for the plan refresh below.
+    final container = ProviderScope.containerOf(context, listen: false);
     String? selectedReason;
     final customCtrl = TextEditingController();
 
@@ -1101,6 +1104,13 @@ class MyCoachSection extends ConsumerWidget {
           expectedUid: owner,
         );
         message = end.describe();
+        // #162 · an active relationship is also a plan: `client_plan()`
+        // answers coach_guided for one. Coaching that ended must not stay
+        // unlocked (Messages, Bookings, Action Items) on the cached plan --
+        // re-read it, and the coach list. A scheduled end re-reads the same
+        // answer. (Re-read for whoever is signed in: harmless after a switch.)
+        container.invalidate(clientPlanProvider);
+        container.invalidate(myCoachesProvider);
         sent = true;
       } on AccountChangedError catch (e) {
         recorded = true;
