@@ -171,7 +171,25 @@ class WeeklyCheckinService {
   /// form that has been dropped (its member left) does not save even if the same
   /// member is back by then. Each read answers for whoever is signed in when it
   /// is sent, so one sent as somebody else would say there is no reviewed week.
+  static const _notSaved = (saved: false, coachNotified: false);
+
   Future<bool> submitWeeklyCheckin({
+    required int mood,
+    required int energy,
+    required int stress,
+    required double sleepHoursAvg,
+    String? notes,
+    String? expectedUid,
+    StillHolds? stillHolds,
+  }) async =>
+      (await submitWeeklyCheckinOutcome(mood: mood, energy: energy, stress: stress, sleepHoursAvg: sleepHoursAvg, notes: notes, expectedUid: expectedUid, stillHolds: stillHolds)).saved;
+
+  /// DD-B3 (2026-12-02): the save's outcome, and whether THIS write named a
+  /// coach -- the only case in which `trg_notify_coach_on_checkin` (004) tells
+  /// one. A resubmission, a client with several active coaches, or a failed
+  /// coach lookup names none, so no coach is told; the screen must not say one
+  /// was.
+  Future<({bool saved, bool coachNotified})> submitWeeklyCheckinOutcome({
     required int mood,
     required int energy,
     required int stress,
@@ -181,9 +199,9 @@ class WeeklyCheckinService {
     StillHolds? stillHolds,
   }) async {
     final userId = expectedUid ?? _supabase.auth.currentUser?.id;
-    if (userId == null) return false;
+    if (userId == null) return _notSaved;
     bool holds() => _stillSignedIn(userId) && (stillHolds?.call() ?? true);
-    if (!holds()) return _refuseSubmit();
+    if (!holds()) return (saved: _refuseSubmit(), coachNotified: false);
 
     final now = DateTime.now();
     final info = _weekInfo(now);
@@ -191,11 +209,11 @@ class WeeklyCheckinService {
       mood: mood, energy: energy, stress: stress, sleepHoursAvg: sleepHoursAvg);
     final compliance = await _derivedCompliance(userId, info.weekStart, now);
     final weekStart = info.weekStart.toIso8601String().split('T')[0];
-    if (!holds()) return _refuseSubmit();
+    if (!holds()) return (saved: _refuseSubmit(), coachNotified: false);
     final (:reviewed, :coachId) = await _weekBeforeWrite(userId, weekStart, holds);
     // Before the PD8 check too: the account that arrived meanwhile is not told
     // about this member's week.
-    if (!holds()) return _refuseSubmit();
+    if (!holds()) return (saved: _refuseSubmit(), coachNotified: false);
     // PD8: a reviewed week cannot be resubmitted. The form can still be open
     // from before the review landed; writing it would overwrite the answers the
     // coach replied to and put the week back in the queue as `submitted`.
@@ -232,7 +250,7 @@ class WeeklyCheckinService {
       // reported its save failure through the sink; that obligation moves to the
       // writer that is actually live, instead of vanishing with the old file.
       reportError('WeeklyCheckinService.submitWeeklyCheckin', e);
-      return false;
+      return _notSaved;
     }
     // Award 12 Circle Score check-in points (SCR-004) — idempotent. After the
     // save, and outside its try: the check-in is written whether or not these
@@ -254,7 +272,7 @@ class WeeklyCheckinService {
     } catch (e) {
       reportError('WeeklyCheckinService.submitWeeklyCheckin.weeklyPoints', e);
     }
-    return true;
+    return (saved: true, coachNotified: coachId != null);
   }
 
   bool _refuseSubmit() {

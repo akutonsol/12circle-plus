@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
 
@@ -130,6 +131,10 @@ Map<String, dynamic> _sent(_Server s) =>
 
 Future<bool> _submit() => WeeklyCheckinService().submitWeeklyCheckin(
     mood: 4, energy: 3, stress: 2, sleepHoursAvg: 7.5, notes: 'ok');
+
+Future<({bool saved, bool coachNotified})> _outcome() =>
+    WeeklyCheckinService().submitWeeklyCheckinOutcome(
+        mood: 4, energy: 1, stress: 5, sleepHoursAvg: 7.5, notes: 'ok');
 
 // ── Review screen harness ────────────────────────────────────────────────────
 
@@ -294,6 +299,42 @@ void main() {
 
       expect(await _submit(), isTrue);
       expect(_sent(_server).containsKey('coach_id'), isFalse);
+    });
+  });
+
+  // DD-B3 (2026-12-02): the success dialog said "Your coach has been notified
+  // about your levels" whenever the levels were low, but a coach is told only
+  // when THIS write names one. The outcome now says whether it did.
+  group('DD-B3 the save says whether a coach was notified', () {
+    test('first submission, one active coach: notified', () async {
+      _server.bodies[_relationships] = [
+        {'coach_id': _coach},
+      ];
+      expect(await _outcome(), (saved: true, coachNotified: true));
+    });
+    test('two active coaches: saved, nobody notified', () async {
+      _server.bodies[_relationships] = [
+        {'coach_id': _coach},
+        {'coach_id': _coach2},
+      ];
+      expect(await _outcome(), (saved: true, coachNotified: false));
+    });
+    test('a resubmission: saved, nobody notified again', () async {
+      _server.bodies[_checkins] = [
+        {'id': 'existing'},
+      ];
+      _server.bodies[_relationships] = [
+        {'coach_id': _coach},
+      ];
+      expect(await _outcome(), (saved: true, coachNotified: false));
+    });
+    test('no coach at all: saved, nobody notified', () async {
+      expect(await _outcome(), (saved: true, coachNotified: false));
+    });
+    test('wiring: the screen gates the line on the outcome', () {
+      final src = File('lib/features/checkins/presentation/daily_checkin_screen.dart')
+          .readAsStringSync();
+      expect(src, contains('_showSuccess(coachNotified &&'));
     });
   });
 

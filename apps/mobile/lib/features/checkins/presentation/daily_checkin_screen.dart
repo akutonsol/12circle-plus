@@ -155,13 +155,16 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
     // table that is not there. Nothing that was ever saved is lost; adding
     // columns for them is an owner decision.
     final bool ok;
+    final bool coachNotified;
     try {
-      ok = await _weekly.submitWeeklyCheckin(
+      final outcome = await _weekly.submitWeeklyCheckinOutcome(
         mood: _mood, energy: _energy, stress: _stress,
         sleepHoursAvg: _sleep, notes: _notesCtrl.text.trim(),
         expectedUid: _owner,
         stillHolds: () => _holds(epoch),
       );
+      ok = outcome.saved;
+      coachNotified = outcome.coachNotified;
     } on StateError catch (e) {
       // PD8: the coach reviewed this week while the form was open. Nothing was
       // written, and trying again cannot succeed, so say so and show the week
@@ -186,7 +189,9 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
       ref.invalidate(weekScoresProvider);
       ref.invalidate(myScoreProvider);
       ref.invalidate(recentScoreEventsProvider);
-      _showSuccess(WeeklyCheckinService.needsCoachAttention(energy: _energy, stress: _stress));
+      // DD-B3: "Your coach has been notified" only when this save notified one.
+      _showSuccess(coachNotified &&
+          WeeklyCheckinService.needsCoachAttention(energy: _energy, stress: _stress));
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Failed to save. Please try again.')));
