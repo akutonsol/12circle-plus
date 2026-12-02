@@ -2,6 +2,8 @@
 // team member. The app inserts the invite row, then calls this to deliver the
 // email. Auth required (the inviting coach).
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+// DD-B5e: only an invite the caller already wrote is mailed; names are escaped.
+import { authorizeInvite, escapeHtml } from './invite_gate.mjs';
 
 const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY') ?? '';
 const APP_URL = Deno.env.get('APP_URL') ?? 'https://12circle.app';
@@ -39,17 +41,40 @@ Deno.serve(async (req: Request) => {
     const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
     const { data: coach } = await db
       .from('user_profiles')
-      .select('first_name, last_name, email')
+      .select('first_name, last_name, email, role')
       .eq('id', user.id)
       .maybeSingle();
-    const coachName = [coach?.first_name, coach?.last_name].filter(Boolean).join(' ') || 'Your coach';
+    // ilike for case-insensitivity only: % and _ in an address are literal.
+    const likeLiteral = (v: string) => v.replace(/[\\%_]/g, '\\$&');
+    const gate = await authorizeInvite({
+      role: coach?.role as string | undefined,
+      type,
+      email,
+      token,
+      clientInviteExists: async () => {
+        const { data } = await db.from('coach_invites').select('id')
+          .eq('coach_id', user.id).ilike('invitee_email', likeLiteral(email)).eq('token', token ?? '')
+          .eq('status', 'pending').limit(1);
+        return (data ?? []).length > 0;
+      },
+      teamInviteExists: async () => {
+        const { data } = await db.from('coach_team_invites').select('id')
+          .eq('coach_id', user.id).ilike('email', likeLiteral(email)).eq('accepted', false).limit(1);
+        return (data ?? []).length > 0;
+      },
+    });
+    if (!gate.ok) return json({ error: gate.error }, gate.status);
+    // Escaped: the name is the caller's own profile text (DD-B5e HTML injection).
+    const coachNameText =
+      [coach?.first_name, coach?.last_name].filter(Boolean).join(' ') || 'Your coach';
+    const coachName = escapeHtml(coachNameText);
     const coachEmail = coach?.email as string | undefined;
 
     const isTeam = type === 'team';
-    const joinUrl = `${APP_URL}/#/signup${token ? `?invite=${token}` : ''}`;
+    const joinUrl = `${APP_URL}/#/signup${token ? `?invite=${encodeURIComponent(token)}` : ''}`;
     const subject = isTeam
-      ? `${coachName} invited you to their coaching team on 12 Circle`
-      : `${coachName} invited you to train on 12 Circle`;
+      ? `${coachNameText} invited you to their coaching team on 12 Circle`
+      : `${coachNameText} invited you to train on 12 Circle`;
     const heading = isTeam ? 'Join the coaching team 🤝' : 'Your coach is waiting 💪';
     const blurb = isTeam
       ? `${coachName} has invited you to join their coaching team on 12 Circle Fitness.`
