@@ -18,6 +18,7 @@ import '../../coaching_mode/domain/coaching_mode_provider.dart';
 import '../../coach/domain/coach_provider.dart';
 import '../../coach/data/coach_relationship_service.dart';
 import '../../dashboard/domain/still_reading.dart' show boundTo;
+import '../../payments/domain/entitlements.dart' show clientPlanProvider;
 import '../../payments/presentation/checkout_launcher.dart'
     show recordOutcomeNotShown;
 import '../../payments/presentation/paywall_gate.dart' show confirmedRoleRead;
@@ -899,6 +900,10 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
           container.invalidate(myCoachesProvider);
           container.invalidate(assignedCoachProvider);
           container.invalidate(clientRelationshipProvider);
+            // DD-F2: an ended relationship is also a plan (client_plan() answers
+          // coach_guided for one) -- re-read it here, not only after setMode
+          // succeeds, or PaywallGate keeps coaching features unlocked (#162).
+          container.invalidate(clientPlanProvider);
           if (!mounted) return;
           setState(() => _saving = false);
           messenger.showSnackBar(const SnackBar(
@@ -911,6 +916,10 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
         container.invalidate(myCoachesProvider);
         container.invalidate(assignedCoachProvider);
         container.invalidate(clientRelationshipProvider);
+          // DD-F2: an ended relationship is also a plan (client_plan() answers
+        // coach_guided for one) -- re-read it here, not only after setMode
+        // succeeds, or PaywallGate keeps coaching features unlocked (#162).
+        container.invalidate(clientPlanProvider);
         if (!mounted) return;
       }
     }
