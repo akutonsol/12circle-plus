@@ -131,13 +131,67 @@ void main() {
     expect(await stored(), isNull, reason: 'single use: nothing left to redeem');
   });
 
-  test('an invite the server refuses (42501) is forgotten, not retried forever', () async {
+  test('an invite the server refuses (42501) is not retried forever for that account', () async {
     server
       ..status = 403
       ..error = {'code': '42501', 'message': 'invite not valid'};
     await PendingInvite.capture('tok-old');
     expect(await PendingInvite.redeem(Supabase.instance.client), InviteOutcome.invalid);
-    expect(await stored(), isNull);
+    expect(await PendingInvite.redeem(Supabase.instance.client), InviteOutcome.invalid);
+    expect(server.calls, 1, reason: 'refused once for this account: not asked again');
+  });
+
+  // DD-F7 (security & reliability run, 2026-12-02). The token lives on the
+  // DEVICE, not with an account. Another account signing in first was refused
+  // (the invite is not theirs) and the token was then erased: the invitee who
+  // signed in next had silently lost the invite.
+  group('DD-F7: another account on the device', () {
+    const a = 'acct-invitee', b = 'acct-other';
+
+    test("another account's refusal does not erase the invitee's token", () async {
+      await PendingInvite.capture('tok-a');
+      server
+        ..status = 403
+        ..error = {'code': '42501', 'message': 'invite not valid'};
+      expect(await PendingInvite.redeemFor(Supabase.instance.client, b), InviteOutcome.invalid);
+      expect(await stored(), 'tok-a', reason: 'THE defect: the invitee lost the invite');
+      server
+        ..status = 200
+        ..error = {};
+      expect(await PendingInvite.redeemFor(Supabase.instance.client, a), InviteOutcome.linked);
+      expect(server.lastToken, 'tok-a');
+      expect(await stored(), isNull, reason: 'used: forgotten');
+    });
+
+    test('an attempt in flight for one account is not handed to the next', () async {
+      await PendingInvite.capture('tok-a');
+      final first = PendingInvite.redeemFor(Supabase.instance.client, b);
+      final second = PendingInvite.redeemFor(Supabase.instance.client, a);
+      await Future.wait([first, second]);
+      expect(server.calls, 2, reason: "THE defect: the second account got the first's answer");
+    });
+
+    test('a new link starts fresh; a token a week old is dropped unasked', () async {
+      server
+        ..status = 403
+        ..error = {'code': '42501', 'message': 'invite not valid'};
+      await PendingInvite.capture('tok-a');
+      await PendingInvite.redeemFor(Supabase.instance.client, b);
+      await PendingInvite.capture('tok-b');
+      server
+        ..status = 200
+        ..error = {};
+      expect(await PendingInvite.redeemFor(Supabase.instance.client, b), InviteOutcome.linked,
+          reason: "a new invite is not refused because an older one was");
+      await PendingInvite.capture('tok-c');
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(PendingInvite.capturedAtKey,
+          DateTime.now().toUtc().subtract(const Duration(days: 8)).toIso8601String());
+      final calls = server.calls;
+      expect(await PendingInvite.redeemFor(Supabase.instance.client, a), InviteOutcome.none);
+      expect(server.calls, calls);
+      expect(await stored(), isNull);
+    });
   });
 
   test('a failure that is not a refusal keeps the invite for the next sign-in', () async {
