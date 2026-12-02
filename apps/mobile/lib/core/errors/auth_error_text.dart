@@ -31,6 +31,19 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// User-facing text for an auth failure. Never returns an object dump.
 String authErrorText(Object? error) {
+  // DD-DEV-01 (qa35, 2026-12-02): AuthRetryableFetchException IS an
+  // AuthException, but gotrue fills its `message` with the http client's error
+  // string (no response) or the raw response body (5xx) -- not human-readable.
+  // A sign-in with no network showed "ClientException with SocketException:
+  // Connection refused ... uri=http://<host>/auth/v1/token?grant_type=password".
+  // No new copy: the app's existing connection sentence, or the fallback below.
+  if (error is AuthRetryableFetchException) {
+    return error.statusCode == null
+        ? 'Check your connection and try again.'
+        : _fallback;
+  }
   if (error is AuthException) return error.message;
-  return 'Something went wrong. Please try again.';
+  return _fallback;
 }
+
+const _fallback = 'Something went wrong. Please try again.';
