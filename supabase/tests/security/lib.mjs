@@ -85,6 +85,12 @@ export const IDENT = {
   // the arm that distinguishes option (a) from option (b). Without an identity
   // carrying it, that arm is unassertable in either direction.
   contentmgr: { email: 'p1-content-manager@qa.12circle.test', pw: 'P1-Probe-ContentMgr-2026!', role: 'content_manager' },
+  // R-Z2-01, owner approval 2026-12-01: a DEDICATED identity for the I-WRK-01 live
+  // fixture (apps/mobile/integration_test/wrk01_progression_live_test.dart) ONLY.
+  // It owns nothing but that probe's run-scoped abandoned workout session and its
+  // linked set logs, so the probe never touches p1-victim, which d15 (B-3) and d22
+  // assert on. No suite may use it for anything else.
+  wrk01: { email: 'p1-wrk01-probe@qa.12circle.test', pw: 'P1-Probe-Wrk01-2026!', role: 'client' },
 };
 
 async function parse(res) {

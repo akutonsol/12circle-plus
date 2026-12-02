@@ -700,10 +700,11 @@ jobs:
           URL="$(jq -r .SUPABASE_URL apps/mobile/dart_defines/qa.json)"
           ANON="$(jq -r .SUPABASE_ANON_KEY apps/mobile/dart_defines/qa.json)"
           EX="WRK01-PROBE-${PROBE_RUN_ID}"
-          # Committed QA-only is_demo fixture identity (supabase/tests/security/lib.mjs).
+          # The probe's DEDICATED committed QA-only is_demo fixture identity
+          # (IDENT.wrk01, supabase/tests/security/lib.mjs; R-Z2-01).
           TOKEN="$(curl -sS -X POST "$URL/auth/v1/token?grant_type=password" \
             -H "apikey: $ANON" -H 'Content-Type: application/json' \
-            -d '{"email":"p1-victim@qa.12circle.test","password":"P1-Probe-Victim-2026!"}' \
+            -d '{"email":"p1-wrk01-probe@qa.12circle.test","password":"P1-Probe-Wrk01-2026!"}' \
             | jq -r '.access_token // empty')"
           if [[ -z "$TOKEN" ]]; then
             echo "FAIL — cleanup could not authenticate as the fixture identity."
@@ -712,10 +713,16 @@ jobs:
           curl -sS -o /dev/null -X DELETE \
             "$URL/rest/v1/workout_set_logs?exercise_name=eq.$EX" \
             -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN"
+          # R-Z2-01: the run's own workout session (set logs cascade with it).
+          curl -sS -o /dev/null -X DELETE \
+            "$URL/rest/v1/workout_sessions?workout_title=eq.$EX" \
+            -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN"
           REMAIN="$(curl -sS "$URL/rest/v1/workout_set_logs?select=id&exercise_name=eq.$EX" \
             -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN" | jq 'length')"
-          echo "fixture $EX — rows remaining after cleanup: $REMAIN"
-          if [[ "$REMAIN" != "0" ]]; then
+          RSESS="$(curl -sS "$URL/rest/v1/workout_sessions?select=id&workout_title=eq.$EX" \
+            -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN" | jq 'length')"
+          echo "fixture $EX — rows remaining after cleanup: $REMAIN, sessions: $RSESS"
+          if [[ "$REMAIN" != "0" || "$RSESS" != "0" ]]; then
             echo "FAIL — the probe left QA data behind."
             exit 1
           fi
