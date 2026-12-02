@@ -799,8 +799,8 @@ void main() {
               'bound was not, because the SDK supplied it and the SDK is gone');
     });
 
-    test('[characterizes F-J-16] the coaching-engine client records its failure, '
-        'but still answers it as null', () {
+    test('[F-J-16 closed by R-RM2-02] the coaching-engine client records its '
+        'failure and throws it, never answering null', () {
       // generate() returns null for a 500, a 404, a network error and "the model
       // had nothing to say" alike. Contrast generateAiWorkout, which throws —
       // that is the contract the rest of the AI surface should adopt.
@@ -820,9 +820,12 @@ void main() {
           reason: 'the failure must still be recorded');
       expect(svc, isNot(contains("reportError('AICoachService.generate', e, st);")),
           reason: 'S-1: the raw error (with the function body) is recorded');
-      expect(svc, contains('Future<Map<String, dynamic>?> generate(String type)'),
-          reason: 'still null on failure — when it throws, close F-J-16 and '
-              'rewrite this test');
+      // R-RM2-02 closed F-J-16: generate() throws AiGenerationFailed on a
+      // failure (proven in assign_and_generate_failures_recorded_test), and its
+      // answer is never null.
+      expect(svc, contains('Future<Map<String, dynamic>> generate(String type)'),
+          reason: 'F-J-16 came back: generate answers null again');
+      expect(svc, contains('class AiGenerationFailed implements Exception'));
       expect(_lib('features/workout/domain/workout_provider.dart'),
           contains("throw StateError('Workout generator failed"),
           reason: 'the workout generator already distinguishes unreachable from declined');

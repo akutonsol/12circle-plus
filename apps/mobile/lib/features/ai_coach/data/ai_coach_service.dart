@@ -111,54 +111,68 @@ class AICoachService {
 
   // ── Coaching intelligence layer (ai-coaching-engine) ──────────────────────
 
-  /// Generate a coaching artifact: 'daily_insight' | 'weekly_review' |
-  /// 'goal_prediction'. Returns the structured result, or null on failure.
+  /// Generate a coaching artifact ('daily_insight' | 'weekly_review' |
+  /// 'goal_prediction' | 'meal_suggestion' | 'progress_insight' |
+  /// 'risk_assessment' | 'accountability').
   ///
-  /// With an owner who has left, nothing is invoked (it would run for the
-  /// member signed in now): recorded, and null.
-  Future<Map<String, dynamic>?> generate(String type) async {
+  /// R-RM2-02 (F-J-16) · three outcomes a caller can tell apart, as
+  /// `generateAiWorkout` already does:
+  ///   * the engine's result object — possibly EMPTY (`{}`), which is a valid
+  ///     answer ("nothing to say") and is returned as it is, not recorded;
+  ///   * [AiGenerationFailed] — the call failed or the engine answered with
+  ///     something that is not a result (`reason` 'failed' or 'malformed');
+  ///     recorded once here, status and class only (RM-2 r2, S-1: the body may
+  ///     carry model text built from the member's health data);
+  ///   * [AccountChangedError] — the owner has left: nothing is invoked (it
+  ///     would run for the member signed in now); recorded once.
+  /// It used to return null for every failure and for "the owner left",
+  /// so a caller could not tell a failure from an answer.
+  Future<Map<String, dynamic>> generate(String type) async {
     if (owner != null && _actor('generate', 'Generating $type') == null) {
-      return null;
+      throw AccountChangedError('Generating $type');
     }
+    final FunctionResponse res;
     try {
-      final res = await _db.functions.invoke('ai-coaching-engine', body: {'type': type});
-      if (res.status != 200) {
-        // RM-2 (C14-62a1-02) · the status only: the body may carry the
-        // member's data.
-        reportError('AICoachService.generate',
-            StateError('ai-coaching-engine $type answered ${res.status}'));
-        return null;
-      }
-      final data = res.data as Map<String, dynamic>;
-      final result = data['result'] as Map<String, dynamic>?;
-      if (result == null) {
-        reportError('AICoachService.generate',
-            StateError('ai-coaching-engine $type answered no result'));
-        return null;
-      }
-      // Fold confidence into the result so cards can show it.
-      if (data['confidence'] != null) {
-        result['confidence'] = data['confidence'];
-        result['confidence_reasons'] = data['confidence_reasons'];
-      }
-      return result;
+      res = await _db.functions.invoke('ai-coaching-engine', body: {'type': type});
     } catch (e, st) {
-      // RM-2 (C14-62a1-02) · recorded once (this caught and dropped it); null
-      // stays the failure the callers say.
-      //
       // RM-2 r2 (S-1) · never the error itself: a non-2xx answer throws a
-      // FunctionException whose toString carries the function's body (model
-      // text built from the member's health data), and a FormatException
-      // quotes the text it could not parse. Only the function, the type, the
-      // status and the error's class are recorded.
-      reportError(
-          'AICoachService.generate',
-          StateError(e is FunctionException
+      // FunctionException whose toString carries the function's body, and a
+      // FormatException quotes the text it could not parse. Only the
+      // function, the type, the status and the error's class are recorded.
+      throw _failed(
+          type,
+          'failed',
+          e is FunctionException
               ? 'ai-coaching-engine $type answered ${e.status}'
-              : 'ai-coaching-engine $type failed: ${e.runtimeType}'),
+              : 'ai-coaching-engine $type failed: ${e.runtimeType}',
           st);
-      return null;
     }
+    if (res.status != 200) {
+      // RM-2 (C14-62a1-02) · the status only.
+      throw _failed(type, 'failed', 'ai-coaching-engine $type answered ${res.status}');
+    }
+    final data = res.data;
+    final result = data is Map ? data['result'] : null;
+    if (result is! Map) {
+      // A 200 with no result object (absent, null, a string, a list): not an
+      // answer. R-RM2-04: pinned by assign_and_generate_failures_recorded_test.
+      throw _failed(type, 'malformed',
+          'ai-coaching-engine $type answered no result object');
+    }
+    final out = Map<String, dynamic>.from(result);
+    // Fold confidence into the result so cards can show it.
+    if (data['confidence'] != null) {
+      out['confidence'] = data['confidence'];
+      out['confidence_reasons'] = data['confidence_reasons'];
+    }
+    return out;
+  }
+
+  /// Records [record] once (never a body) and returns the failure to throw.
+  AiGenerationFailed _failed(String type, String reason, String record,
+      [StackTrace? st]) {
+    reportError('AICoachService.generate', StateError(record), st);
+    return AiGenerationFailed(type, reason);
   }
 
   // ── Coach personality ─────────────────────────────────────────────────────
@@ -364,4 +378,15 @@ class AICoachService {
       rethrow;
     }
   }
+}
+
+/// [AICoachService.generate] got no result: `reason` is 'failed' (the call or
+/// the engine failed) or 'malformed' (a 200 that is not a result object).
+/// Already recorded by the service; carries no response text.
+class AiGenerationFailed implements Exception {
+  const AiGenerationFailed(this.type, this.reason);
+  final String type;
+  final String reason;
+  @override
+  String toString() => 'AiGenerationFailed($type, $reason)';
 }

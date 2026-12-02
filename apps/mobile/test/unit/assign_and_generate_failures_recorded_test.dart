@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:circle_fitness/core/observability/app_failure.dart';
 import 'package:circle_fitness/features/action_items/data/action_item_service.dart';
 import 'package:circle_fitness/features/ai_coach/data/ai_coach_service.dart';
+import 'package:circle_fitness/features/coach/data/coach_relationship_service.dart'
+    show AccountChangedError;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
@@ -18,7 +20,9 @@ import '../support/two_member_postgrest.dart';
 //    one write, with `select=id`.
 //  * generate (the member-facing `ai-coaching-engine` function — not
 //    predictClient / evaluateWeek / regenerateProgram / Copilot / a workout
-//    build): null on failure as before, now recorded once, without the body.
+//    build): recorded once, without the body. R-RM2-02 (F-J-16): a failure now
+//    THROWS AiGenerationFailed ('failed' or 'malformed') instead of answering
+//    null, and an empty result `{}` is an answer, returned and not recorded.
 //
 // Through the real Supabase client against a fake that answers a POST with
 // 204/empty unless `select=` is asked (so a dropped `.select('id')` shows).
@@ -167,13 +171,18 @@ void main() {
       }
     }
 
-    test('a failed invoke is null and recorded once, without the body',
+    Matcher fails(String reason) => throwsA(isA<AiGenerationFailed>()
+        .having((e) => e.reason, 'reason', reason)
+        .having((e) => '$e', 'text', isNot(contains(marker))));
+
+    test('a failed invoke throws (failed) and is recorded once, without the body',
         () async {
       server
         ..functionStatus = 500
         ..functionBody = {'error': 'Could not read AI result', 'raw': marker};
-      expect(await AICoachService(owner: memberA).generate('meal_suggestion'),
-          isNull);
+      await expectLater(
+          AICoachService(owner: memberA).generate('meal_suggestion'),
+          fails('failed'));
       expect(from('AICoachService.generate'), hasLength(1),
           reason: 'THE defect: catch (_) { return null; } recorded nothing');
       expect(reported, hasLength(1));
@@ -183,15 +192,16 @@ void main() {
       expect(server.requests, ['POST ai-coaching-engine:$memberA']);
     });
 
-    test('a 2xx answer that is not 200 is null and recorded once, status only',
+    test('a 2xx answer that is not 200 throws (failed), recorded once, status only',
         () async {
       server
         ..functionStatus = 202
         ..functionBody = {
           'result': {'title': marker}
         };
-      expect(await AICoachService(owner: memberA).generate('progress_insight'),
-          isNull);
+      await expectLater(
+          AICoachService(owner: memberA).generate('progress_insight'),
+          fails('failed'));
       expect(from('AICoachService.generate'), hasLength(1),
           reason: 'a non-200 answer must be recorded, not dropped');
       expect('${reported.single.error}',
@@ -199,24 +209,51 @@ void main() {
       noBody();
     });
 
-    test('an answer that is not a result is null and recorded once', () async {
+    test('an answer whose result is not an object throws (malformed), '
+        'recorded once', () async {
       server.functionBody = {'oops': marker, 'result': marker};
-      expect(await AICoachService().generate('progress_insight'), isNull);
+      await expectLater(
+          AICoachService().generate('progress_insight'), fails('malformed'));
       expect(from('AICoachService.generate'), hasLength(1));
+      expect('${reported.single.error}', contains('no result object'));
       noBody();
     });
 
-    test('an unreadable answer is null and recorded once', () async {
-      server.functionBody = 'not json object $marker';
-      expect(await AICoachService().generate('risk_assessment'), isNull);
-      expect(from('AICoachService.generate'), hasLength(1));
-      noBody();
-    });
-
-    test('malformed JSON is null and recorded once, the text never quoted',
+    // R-RM2-04: the record of a 200 with NO result was unpinned (a mutant
+    // deleting it survived).
+    test('a 200 with no result at all throws (malformed) and IS recorded',
         () async {
+      server.functionBody = {'type': 'progress_insight', 'note': marker};
+      await expectLater(
+          AICoachService().generate('progress_insight'), fails('malformed'));
+      expect(from('AICoachService.generate'), hasLength(1),
+          reason: 'R-RM2-04: the "no result" record must not be dropped');
+      expect('${reported.single.error}',
+          contains('ai-coaching-engine progress_insight answered no result object'));
+      noBody();
+    });
+
+    test('a 200 whose result is null throws (malformed), recorded once',
+        () async {
+      server.functionBody = {'result': null};
+      await expectLater(
+          AICoachService().generate('daily_insight'), fails('malformed'));
+      expect(from('AICoachService.generate'), hasLength(1));
+    });
+
+    test('an unreadable answer throws (malformed) and is recorded once', () async {
+      server.functionBody = 'not json object $marker';
+      await expectLater(
+          AICoachService().generate('risk_assessment'), fails('malformed'));
+      expect(from('AICoachService.generate'), hasLength(1));
+      noBody();
+    });
+
+    test('malformed JSON throws (failed) and is recorded once, the text never '
+        'quoted', () async {
       server.functionRaw = '{"raw": "$marker" ';
-      expect(await AICoachService().generate('risk_assessment'), isNull);
+      await expectLater(
+          AICoachService().generate('risk_assessment'), fails('failed'));
       expect(from('AICoachService.generate'), hasLength(1));
       expect('${reported.single.error}',
           contains('ai-coaching-engine risk_assessment failed'));
@@ -231,19 +268,27 @@ void main() {
         'confidence_reasons': ['steady'],
       };
       final r = await AICoachService(owner: memberA).generate('daily_insight');
-      expect(r, isNotNull);
-      expect(r!['title'], 'Push day');
+      expect(r['title'], 'Push day');
       expect(r['confidence'], 80);
       expect(reported, isEmpty);
       final body = jsonDecode(server.bodies.single) as Map;
       expect(body, {'type': 'daily_insight'});
     });
 
+    test('a valid EMPTY result is an answer: {} comes back, nothing recorded',
+        () async {
+      server.functionBody = {'result': <String, Object?>{}, 'type': 'daily_insight'};
+      final r = await AICoachService(owner: memberA).generate('daily_insight');
+      expect(r, isEmpty, reason: 'F-J-16: "nothing to say" is not a failure');
+      expect(reported, isEmpty);
+    });
+
     test("control: the owner gone sends nothing (one record, the stop)",
         () async {
       await signInAs(memberB);
-      expect(await AICoachService(owner: memberA).generate('daily_insight'),
-          isNull);
+      await expectLater(
+          AICoachService(owner: memberA).generate('daily_insight'),
+          throwsA(isA<AccountChangedError>()));
       expect(server.requests, isEmpty);
       expect(reported, hasLength(1));
       expect('${reported.single.error}', contains('account'));

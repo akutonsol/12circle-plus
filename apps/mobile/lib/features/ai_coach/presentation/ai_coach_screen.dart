@@ -4,9 +4,28 @@ import '../domain/coach_surface.dart';
 import 'widgets/coach_surface_tabs.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/ai_coach_service.dart';
+import '../../coach/data/coach_relationship_service.dart' show AccountChangedError;
 import '../../auth/domain/auth_provider.dart';
 import '../../dashboard/domain/still_reading.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
+
+/// R-RM2-02 · what each card does with [AICoachService.generate]'s outcome.
+/// The service now tells a failure from an answer (an empty result `{}` is an
+/// answer and is shown as one); the cards' behaviour is unchanged: a failure
+/// (already recorded by the service) keeps what was shown and is said as
+/// before, and an owner who left gets nothing (each card checks
+/// `accountLeft` first). Only these two are caught: anything else is a defect
+/// and is not turned into a quiet "no result".
+Future<Map<String, dynamic>?> generatedOrNull(
+    AICoachService svc, String type) async {
+  try {
+    return await svc.generate(type);
+  } on AiGenerationFailed {
+    return null;
+  } on AccountChangedError {
+    return null;
+  }
+}
 
 // ── Palette ───────────────────────────────────────────────────────────────────
 const _bg    = Color(0xFF030303);
@@ -574,7 +593,7 @@ class _DailyInsightCardState extends State<_DailyInsightCard> {
 
   Future<void> _generate() async {
     setState(() => _loading = true);
-    final res = await _svc.generate('daily_insight');
+    final res = await generatedOrNull(_svc, 'daily_insight');
     if (!mounted || accountLeft(widget.owner)) return;
     if (res != null) {
       // Shape the engine result like a stored row for display.
@@ -765,7 +784,7 @@ class _WeeklyReviewCardState extends State<_WeeklyReviewCard> {
   }
   Future<void> _generate() async {
     setState(() => _loading = true);
-    final res = await _svc.generate('weekly_review');
+    final res = await generatedOrNull(_svc, 'weekly_review');
     if (!mounted || accountLeft(widget.owner)) return;
     setState(() {
       if (res != null) _review = {'summary': res['summary'], 'metrics': res['metrics'] ?? {}};
@@ -855,7 +874,7 @@ class _GoalPredictionCardState extends State<_GoalPredictionCard> {
   }
   Future<void> _generate() async {
     setState(() => _loading = true);
-    final res = await _svc.generate('goal_prediction');
+    final res = await generatedOrNull(_svc, 'goal_prediction');
     if (!mounted || accountLeft(widget.owner)) return;
     setState(() { if (res != null) _pred = res; _loading = false; });
     if (res == null) {
@@ -937,7 +956,7 @@ class _MealIdeasCardState extends State<_MealIdeasCard> {
   }
   Future<void> _gen() async {
     setState(() => _loading = true);
-    final r = await _svc.generate('meal_suggestion');
+    final r = await generatedOrNull(_svc, 'meal_suggestion');
     if (!mounted || accountLeft(widget.owner)) return;
     // RM-2 r2 · a failure (null) keeps the ideas already shown and is said, as
     // the brief / review / prediction cards say theirs. It used to set `[]`:
@@ -1014,7 +1033,7 @@ class _ProgressInsightCardState extends State<_ProgressInsightCard> {
   }
   Future<void> _gen() async {
     setState(() => _loading = true);
-    final r = await _svc.generate('progress_insight');
+    final r = await generatedOrNull(_svc, 'progress_insight');
     if (!mounted || accountLeft(widget.owner)) return;
     setState(() { if (r != null) _it = {'title': r['title'], 'body': r['body']}; _loading = false; });
     // RM-2 r2 · the failure is said (it was silent); what was shown stays.
@@ -1072,7 +1091,7 @@ class _RiskCardState extends State<_RiskCard> {
   }
   Future<void> _gen() async {
     setState(() => _loading = true);
-    final r = await _svc.generate('risk_assessment');
+    final r = await generatedOrNull(_svc, 'risk_assessment');
     if (!mounted || accountLeft(widget.owner)) return;
     setState(() {
       if (r != null) {
