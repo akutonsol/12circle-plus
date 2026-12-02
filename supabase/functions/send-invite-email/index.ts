@@ -3,7 +3,7 @@
 // email. Auth required (the inviting coach).
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 // DD-B5e: only an invite the caller already wrote is mailed; names are escaped.
-import { authorizeInvite, escapeHtml } from './invite_gate.mjs';
+import { authorizeInvite, escapeHtml, headerText } from './invite_gate.mjs';
 
 const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY') ?? '';
 const APP_URL = Deno.env.get('APP_URL') ?? 'https://12circle.app';
@@ -54,7 +54,10 @@ Deno.serve(async (req: Request) => {
       clientInviteExists: async () => {
         const { data } = await db.from('coach_invites').select('id')
           .eq('coach_id', user.id).ilike('invitee_email', likeLiteral(email)).eq('token', token ?? '')
-          .eq('status', 'pending').limit(1);
+          .eq('status', 'pending')
+          // An expired invite is not mailed: accept_coach_invite (194) refuses it anyway.
+          .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
+          .limit(1);
         return (data ?? []).length > 0;
       },
       teamInviteExists: async () => {
@@ -72,9 +75,11 @@ Deno.serve(async (req: Request) => {
 
     const isTeam = type === 'team';
     const joinUrl = `${APP_URL}/#/signup${token ? `?invite=${encodeURIComponent(token)}` : ''}`;
+    // Header-safe: no CR/LF or control characters from the caller's profile name.
+    const subjectName = headerText(coachNameText) || 'Your coach';
     const subject = isTeam
-      ? `${coachNameText} invited you to their coaching team on 12 Circle`
-      : `${coachNameText} invited you to train on 12 Circle`;
+      ? `${subjectName} invited you to their coaching team on 12 Circle`
+      : `${subjectName} invited you to train on 12 Circle`;
     const heading = isTeam ? 'Join the coaching team 🤝' : 'Your coach is waiting 💪';
     const blurb = isTeam
       ? `${coachName} has invited you to join their coaching team on 12 Circle Fitness.`

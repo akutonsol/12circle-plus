@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
-import { authorizeInvite, escapeHtml } from '../../functions/send-invite-email/invite_gate.mjs';
+import { authorizeInvite, escapeHtml, headerText } from '../../functions/send-invite-email/invite_gate.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const INDEX = resolve(here, '../../functions/send-invite-email/index.ts');
@@ -66,4 +66,20 @@ test('wiring: index.ts gates before sending and escapes the HTML name', () => {
   assert.match(src, /if \(!gate\.ok\) return json\(\{ error: gate\.error \}, gate\.status\);/);
   assert.match(src, /const coachName = escapeHtml\(coachNameText\);/);
   assert.doesNotMatch(src, /\$\{coachNameText\}[^`]*<\//, 'the raw name never enters the HTML');
+});
+
+test('headerText: no CR/LF or control characters reach the subject, and it is capped', () => {
+  assert.equal(headerText('Ann\r\nBcc: victim@example.test'), 'Ann Bcc: victim@example.test');
+  assert.equal(headerText('a\u0000b\tc\u007fd'), 'a b c d');
+  assert.equal(headerText('x'.repeat(200)).length, 80);
+  assert.equal(headerText(null), '');
+});
+
+test('wiring: the subject uses the header-safe name; expired invites are not mailed', () => {
+  const src = readFileSync(INDEX, 'utf8');
+  assert.match(src, /const subjectName = headerText\(coachNameText\)/);
+  assert.doesNotMatch(src, /`\$\{coachNameText\} invited you/, 'the raw name never enters the subject');
+  const q = src.slice(src.indexOf("from('coach_invites')"), src.indexOf('teamInviteExists:'));
+  assert.match(q, /\.eq\('status', 'pending'\)/);
+  assert.match(q, /expires_at\.is\.null,expires_at\.gt\./, 'the client-invite lookup excludes expired rows');
 });

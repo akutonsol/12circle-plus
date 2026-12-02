@@ -36,6 +36,17 @@ export function escapeHtml(value) {
 }
 
 /**
+ * Text for an email header (the subject): control characters (CR/LF included)
+ * become spaces, runs of whitespace collapse, and it is capped at 80 characters.
+ * Security run 2026-12-02: the caller's own profile name went into the subject raw.
+ */
+export function headerText(value) {
+  // eslint-disable-next-line no-control-regex
+  const flat = String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  return flat.length > 80 ? flat.slice(0, 80) : flat;
+}
+
+/**
  * @param {object} a
  * @param {string|null|undefined} a.role       the caller's user_profiles.role
  * @param {'client'|'team'|string} a.type
