@@ -7,7 +7,12 @@
 # must be executable by `authenticated`. The names are read from the source at run time,
 # so a new call site is covered without editing this file.
 #
-# LIMIT (independent review 2026-12-02): names and EXECUTE only. A DROP+CREATE that
+# And each such RPC has exactly ONE signature in `public`: PostgREST calls by name with named
+# arguments, so a second overload (e.g. an old (text) left beside a new (text, uuid DEFAULT NULL))
+# makes every call ambiguous -- PGRST203, the feature stops working. Found 2026-12-02: applying
+# the expected-account tranche before the 194 invite fix leaves accept_coach_invite with two.
+#
+# LIMIT (independent review 2026-12-02): names, overload count and EXECUTE only. A DROP+CREATE that
 # renames or retypes a parameter still passes here and fails in the app (PGRST202);
 # argument names are checked by each function's own harness, not by this guard.
 # Like every harness here, --build rebuilds $QAX_DB (default lr, the scratch replay).
@@ -64,6 +69,10 @@ select case
   when not exists (select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace
                     where s.nspname='public' and p.proname=:'n')
     then 'FAIL|' || :'who' || ' rpc ' || :'n' || '|missing from public'
+  when (select count(*) from pg_proc p join pg_namespace s on s.oid=p.pronamespace
+         where s.nspname='public' and p.proname=:'n') > 1
+    then 'FAIL|' || :'who' || ' rpc ' || :'n' || '|' || (select count(*) from pg_proc p join pg_namespace s on s.oid=p.pronamespace
+         where s.nspname='public' and p.proname=:'n') || ' overloads: a call by name is ambiguous (PGRST203)'
   when :'who' = 'app' and not exists (select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace
                     where s.nspname='public' and p.proname=:'n'
                       and has_function_privilege('authenticated', p.oid, 'EXECUTE'))
