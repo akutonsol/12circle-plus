@@ -38,7 +38,8 @@ class IntakeCompletePage extends ConsumerWidget {
     // coach-guided client sees their coach; everyone else gets the same
     // sentence with the subject it is true for.
     final line = coachAddressed(
-      ref.watch(assignedCoachProvider),
+      // R-RM1-04 · this member's coach only, never one held from the last.
+      ref.watch(ownedAssignedCoachStateProvider),
       withName: (name) =>
           '$name has your answers and will have your first week ready by '
           'tomorrow morning.',

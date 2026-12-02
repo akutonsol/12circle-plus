@@ -67,6 +67,23 @@ final assignedCoachProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
 final ownedAssignedCoachProvider =
     ownedReadProvider(assignedCoachProvider, origin: 'assignedCoach');
 
+/// R-RM1-04 · [ownedAssignedCoachProvider] as the state the name-addressing
+/// readers decide on (`coachAddressed`, `checkinSubmitLabel`): a failure of
+/// the read for the member signed in now is an [AsyncError]; a read not yet
+/// answered for this member — including while another member's answer is
+/// still held — is [AsyncLoading]; only this member's answer is [AsyncData].
+/// Those readers watched [assignedCoachProvider] straight, and Riverpod holds
+/// the last member's coach through the next member's read: B's /train empty
+/// state, check-in button ("Send to" A's coach) and intake sentence could
+/// name A's coach while B's read was pending.
+final ownedAssignedCoachStateProvider =
+    Provider<AsyncValue<Map<String, dynamic>?>>((ref) {
+  final read = ref.watch(ownedAssignedCoachProvider);
+  if (read.error != null) return AsyncError(read.error!, StackTrace.empty);
+  if (!read.hasValue) return const AsyncLoading();
+  return AsyncData(read.value);
+});
+
 // P0-FL-60c · the two coach links below are the signed-in member's or nothing:
 // riverpod carries the last value through loading and error, and through the
 // refresh that `invalidate` makes of a change of account it has not seen yet, so

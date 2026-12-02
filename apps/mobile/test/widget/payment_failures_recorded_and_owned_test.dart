@@ -2136,7 +2136,9 @@ void main() {
       expect(server.count('coach_client_relationships', _a), 2,
           reason: 'premise: re-read');
       expect(find.text('Book your sessions'), findsOneWidget);
-      expect(origins(), contains('PaymentResultScreen.assignedCoach'));
+      // R-RM1-04: the screen reads the one shared owner-tagged coach read, so
+      // the failure is recorded once under its name (was a per-screen copy).
+      expect(origins(), contains('assignedCoach'));
     });
   });
 

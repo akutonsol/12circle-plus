@@ -593,8 +593,12 @@ void main() {
       server.holdWhere = null;
       restore.complete();
       await settle(t);
-      expect(doneInMemory(_set1.id), true,
-          reason: 'premise: the late restore wrote set 1 after Finish\'s reset');
+      // R-RM3-03: the late restore used to write set 1 back after Finish's
+      // reset (this test's original premise); it now writes nothing. Skip and
+      // the next workout must still leave nothing done (M-12).
+      expect(doneInMemory(_set1.id), isNot(true),
+          reason: 'R-RM3-03: a restore answering after Finish wrote the filed '
+              'session\'s set back');
 
       await t.tap(find.text('Skip'));
       await settle(t);

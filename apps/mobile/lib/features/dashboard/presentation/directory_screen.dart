@@ -756,8 +756,10 @@ class _ListCard extends StatelessWidget {
 class _CoachMarketplaceBanner extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final coachAsync = ref.watch(assignedCoachProvider);
-    final coach = coachAsync.valueOrNull;
+    // R-RM1-04 · only the coach read for the member signed in now hides the
+    // banner: a coach held from the last member never does.
+    final coachRead = ref.watch(ownedAssignedCoachProvider);
+    final coach = coachRead.hasValue ? coachRead.value : null;
     // Don't show if already has a coach
     if (coach != null) return const SizedBox.shrink();
 

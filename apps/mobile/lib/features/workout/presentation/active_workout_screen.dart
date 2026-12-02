@@ -414,6 +414,7 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
         if (mounted) setState(() => _elapsedSeconds = session.elapsedSeconds);
         await _restoreLoggedSets(session.id, workout);
         if (!_isOwner('resuming a workout')) return;
+        if (_closed) return; // R-RM3-03: finished or ended meanwhile
         // Land on the set they stopped at, not on exercise 1 / set 1.
         _resumeAtPosition(workout, session);
       } else {
@@ -472,9 +473,17 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
   ///
   /// A failed read is surfaced rather than swallowed: silently resuming with no
   /// sets shows recorded work as outstanding and invites the client to redo it.
+  ///
+  /// R-RM3-03 · the answer can arrive after the workout closed (Finish or End
+  /// pressed while the read was in flight): it then restores nothing — the
+  /// finish has already filed and cleared these sets, and putting them back
+  /// would hold a filed session's sets under the finish dialog — and says
+  /// nothing, as there is no open workout to restore into. The same holds if
+  /// another workout was selected meanwhile.
   Future<void> _restoreLoggedSets(String sessionId, Workout workout) async {
     try {
       final logs = await _workoutService.getSessionCompletedSets(sessionId);
+      if (_closed || !_stillSelected) return;
       if (mounted && logs.isNotEmpty && _isOwner('restoring logged sets')) {
         // Seated against this workout, so each row goes back on the set whose
         // id it recorded rather than onto whatever slot is next.
@@ -482,6 +491,7 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
       }
     } catch (e, st) {
       reportError('ActiveWorkoutScreen._restoreLoggedSets', e, st);
+      if (_closed || !_stillSelected) return;
       _toastSave(couldntMessage('restore your logged sets', e));
     }
   }
