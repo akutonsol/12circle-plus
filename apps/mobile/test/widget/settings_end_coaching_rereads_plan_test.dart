@@ -17,8 +17,6 @@
 // A's "End & switch" lands the instant B is signed in, before any frame or
 // screen listener; POSITIVE CONTROLS through a token refresh during the
 // cancellation and after A signs out and back in.
-import 'dart:async';
-
 import 'package:circle_fitness/core/observability/app_failure.dart';
 import 'package:circle_fitness/features/payments/domain/entitlements.dart';
 import 'package:circle_fitness/features/settings/presentation/settings_screen.dart';
@@ -124,17 +122,7 @@ void main() {
     await t.pump(const Duration(seconds: 12));
   }
 
-  Iterable<AppFailure> accountChanges() => reported
-      .where((f) => '${f.error}'.contains('the signed-in account changed'));
-
   Iterable<SeenRequest> invokes() => server.writes('cancel-subscription');
-
-  void nothingSaidToB() {
-    expect(find.byType(SnackBar), findsNothing);
-    expect(find.textContaining('continues until'), findsNothing);
-    expect(find.textContaining('Could not save'), findsNothing);
-    expect(find.textContaining('account changed'), findsNothing);
-  }
 
   testWidgets('coaching ended, then saving the mode FAILS: the plan is re-read '
       '(it no longer unlocks coaching features from the cache)', (t) async {
