@@ -105,6 +105,9 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
   /// frame after the push: a switch in between opened it as the next member.
   /// A stale button opens nothing: recorded, and the screen follows.
   void _openAgenda(String? drawnFor, Map<String, dynamic> event) {
+    // Nobody signed in: the agenda would take whoever signs in before its
+    // first build (owner null falls back to that), so it does not open.
+    if (drawnFor == null) return;
     if (drawnFor != _owner || _db.auth.currentUser?.id != drawnFor) {
       _accountChanged('viewAgenda');
       _followAccount();
