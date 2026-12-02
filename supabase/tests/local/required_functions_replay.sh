@@ -7,6 +7,11 @@
 # must be executable by `authenticated`. The names are read from the source at run time,
 # so a new call site is covered without editing this file.
 #
+# LIMIT (independent review 2026-12-02): names and EXECUTE only. A DROP+CREATE that
+# renames or retypes a parameter still passes here and fails in the app (PGRST202);
+# argument names are checked by each function's own harness, not by this guard.
+# Like every harness here, --build rebuilds $QAX_DB (default lr, the scratch replay).
+#
 # Why: a migration that DROPs a function and fails to recreate it (or recreates it
 # without its grant) replays cleanly and passes every behavioural harness that does not
 # happen to call it — the app then fails at run time (PGRST202 / 42501). Found

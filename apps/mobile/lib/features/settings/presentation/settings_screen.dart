@@ -900,7 +900,7 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
           container.invalidate(myCoachesProvider);
           container.invalidate(assignedCoachProvider);
           container.invalidate(clientRelationshipProvider);
-            // DD-F2: an ended relationship is also a plan (client_plan() answers
+          // DD-F2: an ended relationship is also a plan (client_plan() answers
           // coach_guided for one) -- re-read it here, not only after setMode
           // succeeds, or PaywallGate keeps coaching features unlocked (#162).
           container.invalidate(clientPlanProvider);
@@ -916,7 +916,7 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
         container.invalidate(myCoachesProvider);
         container.invalidate(assignedCoachProvider);
         container.invalidate(clientRelationshipProvider);
-          // DD-F2: an ended relationship is also a plan (client_plan() answers
+        // DD-F2: an ended relationship is also a plan (client_plan() answers
         // coach_guided for one) -- re-read it here, not only after setMode
         // succeeds, or PaywallGate keeps coaching features unlocked (#162).
         container.invalidate(clientPlanProvider);

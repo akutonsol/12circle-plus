@@ -239,12 +239,12 @@ class LiveClassService {
       return (data as List)
           .map<FitnessClass>((c) => _mapRow(Map<String, dynamic>.from(c), {}, {}))
           .toList();
-    } catch (e) {
+    } catch (e, st) {
       // DD-F3: a failed read is not "no classes". It was returned as [], so the
       // coach saw "No classes yet / Tap New Class" and the screen's own error
       // branch ("Could not load classes.") could never show. Reported and
       // rethrown, so the screen says it could not load them.
-      reportError('LiveClassService.getMyCreatedClasses', e);
+      reportError('LiveClassService.getMyCreatedClasses', e, st);
       rethrow;
     }
   }

@@ -87,6 +87,14 @@ void main() {
     );
   });
 
+  // What each write must send: its method, its table, and select=id (so the
+  // server says which rows changed).
+  const expected = {
+    'updateProgram': 'PATCH workout_programs select=id',
+    'deleteProgram': 'DELETE workout_programs select=id',
+    'updateWorkout': 'PATCH program_workouts select=id',
+    'deleteWorkout': 'DELETE program_workouts select=id',
+  };
   final writes = <String, Future<void> Function(CoachProgramService)>{
     'updateProgram': (s) => s.updateProgram('p1', {'name': 'x'}),
     'deleteProgram': (s) => s.deleteProgram('p1'),
@@ -102,7 +110,10 @@ void main() {
     });
     test('control: ${e.key} that changes its row succeeds', () async {
       server.matchRow = true;
+      server.asked.clear();
       await e.value(CoachProgramService());
+      expect(server.asked, [expected[e.key]],
+          reason: 'the write names its table and asks which rows it changed');
     });
   }
 }

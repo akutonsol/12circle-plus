@@ -259,6 +259,7 @@ class CoachProgramService {
         // (The durable fix -- one active row, enforced server-side -- needs a
         // migration and an owner decision.)
         .order('assigned_at', ascending: false)
+        .order('id', ascending: false) // a stable answer on equal timestamps
         .limit(1)
         .maybeSingle();
     if (assignment == null) return null;
