@@ -599,6 +599,16 @@ void main() {
       expect(doneInMemory(_set1.id), isNot(true),
           reason: 'R-RM3-03: a restore answering after Finish wrote the filed '
               'session\'s set back');
+      // M-12 is about Skip clearing whatever the filed Zone still holds. With
+      // the late restore fixed nothing lands by that route, so the held set is
+      // put there directly (as any late writer would) to keep proving Skip.
+      c.read(activeWorkoutProvider.notifier).restoreFromLogs(_workout, {
+        _workout.exercises.first.instanceId: [
+          {'completed': true, 'reps': 5, 'set_id': _set1.id, 'set_number': 1}
+        ],
+      });
+      expect(doneInMemory(_set1.id), true,
+          reason: 'premise: the filed Zone holds set 1 before Skip');
 
       await t.tap(find.text('Skip'));
       await settle(t);

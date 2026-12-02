@@ -91,6 +91,17 @@ void main() {
     await done(t);
   });
 
+  testWidgets('signed out: no agenda opens (it would take whoever signs in '
+      'before its first build)', (t) async {
+    await show(t);
+    await t.runAsync(signOut);
+    await settle(t);
+    viewAgenda(t)();
+    await settle(t);
+    expect(find.byType(EventAgendaScreen), findsNothing);
+    await done(t);
+  });
+
   testWidgets('B signs in between the push and the first build: the agenda '
       'stays A\'s', (t) async {
     await show(t);
