@@ -161,6 +161,10 @@ final _exercise = ExerciseDetail(
   commonMistakes: const [],
   alternatives: const [],
   tags: const [],
+  // Candidate integration of #168 (Decision 15, not yet approved): a coach
+  // edits only its own exercise. This one belongs to a third coach, so the
+  // Edit button turns on a CONFIRMED admin role alone — what this test is for.
+  coachId: 'coach-elsewhere',
 );
 
 /// One role-derived site: how to mount it, and what it must show for a
@@ -199,8 +203,13 @@ final _sites = <_Site>[
     myExercisesProvider.overrideWith((ref) async => const []),
     globalApprovedExercisesProvider.overrideWith((ref) async => const []),
   ], adminMatters: true),
-  _Site('Exercise Detail', () => const ExerciseDetailScreen(), (role, _) {
-    _shows('Edit', role == 'coach' || role == 'admin', 'Edit is a staff control');
+  _Site('Exercise Detail', () => const ExerciseDetailScreen(), (role, member) {
+    // The exercise's Edit button (a FAB; the Coach Focus card has its own
+    // "Edit" for a coach's overlay, which is not this control).
+    expect(find.widgetWithText(FloatingActionButton, 'Edit'),
+        role == 'admin' ? findsOneWidget : findsNothing,
+        reason: "Edit: a confirmed admin; never a coach on another coach's "
+            'exercise (#168)');
     // The exercise has instructions, so the admin control reads "Regenerate".
     _shows('Regenerate with AI', role == 'admin', 'AI enrichment is admin-only');
   }, overrides: [
