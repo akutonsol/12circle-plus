@@ -932,7 +932,8 @@ class _NoPlanYet extends ConsumerWidget {
     // data, and `coachAddressed` is the one place that decides whether it is
     // safe to use it — see that function for why a failed read must not
     // produce a name.
-    final coach = ref.watch(assignedCoachProvider);
+    // R-RM1-04 · this member's coach only, never one held from the last.
+    final coach = ref.watch(ownedAssignedCoachStateProvider);
     final who = coachAddressed(coach,
         withName: (name) => name,
         // Already shipping in this block before the change.

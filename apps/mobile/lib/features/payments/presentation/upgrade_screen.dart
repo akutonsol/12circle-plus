@@ -463,7 +463,9 @@ class _PlanCardState extends ConsumerState<_PlanCard> {
             Builder(builder: (context) {
               // P0-FL-60a (A-21): this account's coach only, and a failed
               // read is said — it looked like having no coach.
-              final coachRead = ref.watch(_ownedAssignedCoachProvider);
+              // R-RM1-04 · the one shared owner-tagged read, so a failure is
+              // recorded once ('assignedCoach'), not once per screen.
+              final coachRead = ref.watch(ownedAssignedCoachProvider);
               if (!coachRead.hasValue && coachRead.error != null) {
                 return SectionLoadFailure(
                   what: 'your coach',
@@ -555,8 +557,6 @@ class _PlanCardState extends ConsumerState<_PlanCard> {
 /// another (P0-FL-60a). `clientPlanProvider` is what to invalidate.
 final ownedClientPlanProvider = ownedReadProvider(clientPlanProvider);
 
-final _ownedAssignedCoachProvider = ownedReadProvider(assignedCoachProvider,
-    origin: 'UpgradeScreen.assignedCoach');
 
 /// Said with a failed refresh whose plan is still shown.
 const kPlanFromLastTime = 'This is the plan from the last time it loaded.';

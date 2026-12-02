@@ -375,7 +375,8 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
                         // so a failed lookup cannot address the button to a
                         // coach the client may not have. See checkinSubmitLabel.
                         _GradientBtn(
-                          label: checkinSubmitLabel(ref.watch(assignedCoachProvider)),
+                          label: checkinSubmitLabel(
+                              ref.watch(ownedAssignedCoachStateProvider)),
                           icon: Icons.check_circle_outline,
                           loading: _saving,
                           onTap: _saving || _reading ? null : () => _submitAs(epoch)),
