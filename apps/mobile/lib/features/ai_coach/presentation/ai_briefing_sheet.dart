@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../scoring/presentation/score_screen.dart' show ScoreLoadFailed;
 import 'package:go_router/go_router.dart';
 import '../domain/ai_insights.dart';
 
@@ -29,6 +30,7 @@ class _AiBriefingSheet extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final reads       = ref.watch(aiBriefingReadsProvider); // DD-F5
     final suggestions = ref.watch(aiDailySuggestionsProvider);
     final review      = ref.watch(aiWeeklyReviewProvider);
     final insight     = ref.watch(aiProgressInsightProvider);
@@ -62,6 +64,18 @@ class _AiBriefingSheet extends ConsumerWidget {
             style: TextStyle(color: _muted, fontSize: 13)),
           const SizedBox(height: 20),
 
+          // DD-F5: the briefing is derived only from reads that are in. A
+          // failed read is said, with a retry; nothing is advised from zeros.
+          if (reads == InsightReads.failed) ...[
+            ScoreLoadFailed(
+              message: "Couldn't load your briefing.",
+              onRetry: () => retryBriefingReads(ref)),
+            const SizedBox(height: 22),
+          ] else if (reads == InsightReads.loading) ...[
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 40),
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2))),
+          ] else ...[
           // ── Progress insight ──
           _sectionLabel('PROGRESS INSIGHT', Icons.insights_rounded),
           const SizedBox(height: 8),
@@ -74,7 +88,7 @@ class _AiBriefingSheet extends ConsumerWidget {
                 begin: Alignment.topLeft, end: Alignment.bottomRight),
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: _mint.withValues(alpha: 0.2))),
-            child: Text(insight,
+            child: Text(insight ?? '',
               style: const TextStyle(color: _white, fontSize: 14, height: 1.45)),
           ),
           const SizedBox(height: 22),
@@ -117,19 +131,20 @@ class _AiBriefingSheet extends ConsumerWidget {
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: _mint.withValues(alpha: 0.16))),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(review.headline,
+              Text(review?.headline ?? '',
                 style: const TextStyle(color: _white, fontSize: 14,
                   fontWeight: FontWeight.w600, height: 1.4)),
               const SizedBox(height: 14),
               Row(children: [
-                _stat('${review.workouts}', 'Workouts'),
-                _stat('${review.activeDays}', 'Active days'),
-                _stat('${review.avgScore}', 'Avg score'),
+                _stat('${review?.workouts}', 'Workouts'),
+                _stat('${review?.activeDays}', 'Active days'),
+                _stat('${review?.avgScore}', 'Avg score'),
               ]),
             ]),
           ),
           const SizedBox(height: 22),
 
+          ],
           SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(

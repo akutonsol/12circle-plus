@@ -6,6 +6,7 @@ import '../../../core/observability/network_failure.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'home_score_state.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../workout/domain/workout_provider.dart';
@@ -299,8 +300,8 @@ class _ScoreCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final s     = ref.watch(myScoreProvider).valueOrNull;
-    final total = cycleScoreOf(s);
+    // DD-F4: '—' while loading or after a failed read, never 0.
+    final total = shownPoints(ref.watch(myScoreProvider), cycleScoreOf);
 
     return GestureDetector(
       onTap: onExpand,
@@ -326,7 +327,7 @@ class _ScoreCard extends ConsumerWidget {
               border: Border.all(color: Colors.white.withValues(alpha: 0.16), width: 2)),
             alignment: Alignment.center,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Text('$total',
+              Text(total,
                 style: const TextStyle(color: Colors.white, fontSize: 16,
                   fontWeight: FontWeight.w800, height: 1)),
               Text('PTS',
@@ -363,10 +364,7 @@ class _WellnessPulsePanel extends ConsumerWidget {
     final checkins  = score['checkin_points']   as int? ?? 0;
     final community = score['community_points'] as int? ?? 0;
     final streak    = ref.watch(currentStreakProvider).valueOrNull ?? 0;
-    final cScore    = ref.watch(myScoreProvider).valueOrNull;
-    final cCycle    = cycleScoreOf(cScore);
-    final cLevel    = (cScore?['level'] as num?)?.toInt() ?? 1;
-    final cRank     = cScore?['rank'] as String? ?? 'Bronze';
+    final cSummary  = scoreSummaryLine(ref.watch(myScoreProvider)); // DD-F4
     final topPad    = MediaQuery.of(context).padding.top;
     final now       = DateTime.now();
     const months    = ['JAN','FEB','MAR','APR','MAY','JUN',
@@ -434,7 +432,7 @@ class _WellnessPulsePanel extends ConsumerWidget {
                     Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       const Text('12 CIRCLE SCORE', style: TextStyle(color: Color(0xFFFFD479),
                         fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 1.5)),
-                      Text('$cCycle pts · $cRank · Level $cLevel',
+                      Text(cSummary,
                         style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700)),
                     ])),
                     const Icon(Icons.chevron_right_rounded, color: Color(0xFFFFD479), size: 22),
@@ -446,6 +444,9 @@ class _WellnessPulsePanel extends ConsumerWidget {
               Text('TODAY’S ACTIVITY', style: TextStyle(color: _C.primary.withValues(alpha: 0.6),
                 fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 2)),
               const SizedBox(height: 10),
+              // DD-F4: the ring and cards only once today's score is in;
+              // a spinner while it loads, a retry when it failed (not zeros).
+              TodayActivityState(ready: (_) => Column(children: [
               // Daily wellness ring (today's points by category)
               _PanelScoreSection(total: total,
                 workout: workout, nutrition: nutrition, habits: habits),
@@ -463,6 +464,7 @@ class _WellnessPulsePanel extends ConsumerWidget {
                   label: 'COMMUNITY',
                   value: community, max: 10, color: _C.tertiary)),
               ]),
+              ])),
               const SizedBox(height: 14),
 
               // Week bars
@@ -979,10 +981,18 @@ class _AIInsightCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     // Data-driven progress insight + a count of today's generated suggestions.
     // Tapping opens the full AI briefing (suggestions + weekly review).
-    final insightText  = ref.watch(aiProgressInsightProvider);
+    // DD-F5: no advice from reads that are not in; a failed read is said.
+    final reads        = ref.watch(aiBriefingReadsProvider);
+    final insightText  = switch (reads) {
+      InsightReads.failed  => "Couldn't load your briefing.",
+      InsightReads.loading => 'Loading your briefing…',
+      InsightReads.ready   => ref.watch(aiProgressInsightProvider) ?? '',
+    };
     final suggestCount = ref.watch(aiDailySuggestionsProvider).length;
     return GestureDetector(
-      onTap: () => showAiBriefingSheet(context),
+      onTap: reads == InsightReads.failed
+          ? () => retryBriefingReads(ref)
+          : () => showAiBriefingSheet(context),
       child: Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
@@ -1014,7 +1024,11 @@ class _AIInsightCard extends ConsumerWidget {
                 color: _C.onSurfVar.withValues(alpha: 0.9),
                 fontSize: 12, height: 1.45)),
             const SizedBox(height: 4),
-            Text('$suggestCount suggestion${suggestCount == 1 ? '' : 's'} today · tap for weekly review ›',
+            Text(reads == InsightReads.failed
+                ? 'Tap to try again'
+                : reads == InsightReads.loading
+                    ? ''
+                    : '$suggestCount suggestion${suggestCount == 1 ? '' : 's'} today · tap for weekly review ›',
               style: const TextStyle(color: Color(0xFF6FFBBE), fontSize: 11,
                 fontWeight: FontWeight.w600)),
           ])),

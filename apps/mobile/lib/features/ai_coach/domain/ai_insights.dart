@@ -12,6 +12,64 @@ import '../../workout/domain/plan_summary.dart' show todaysSession;
 /// "system generates AI suggestions / reviews / insights" layer of CM-003 — the
 /// conversational AI coach (ai-coach edge function) sits on top of this.
 
+/// Whether the reads an AI insight is derived from are in.
+///
+/// DD-F5 (security & reliability run, 2026-12-02): every insight below read its
+/// inputs with `valueOrNull ?? 0`, so a FAILED or still-loading read became
+/// advice built on zeros -- "No workout logged yet", "Fresh week ahead", "Let's
+/// start strong" -- told to a member who may have done all of it. Advice is
+/// derived only from reads that are in; otherwise the screen says loading or
+/// failed. A failed refresh (an error that still carries an older value) counts
+/// as failed: yesterday's figures are not re-told as today's.
+enum InsightReads { loading, failed, ready }
+
+InsightReads insightReadsOf(Iterable<AsyncValue<Object?>> reads) {
+  var loading = false;
+  for (final r in reads) {
+    if (r.hasError) return InsightReads.failed;
+    if (!r.hasValue) loading = true;
+  }
+  return loading ? InsightReads.loading : InsightReads.ready;
+}
+
+final aiDailyReadsProvider = Provider<InsightReads>((ref) => insightReadsOf([
+      ref.watch(todayScoreProvider),
+      ref.watch(currentStreakProvider),
+      ref.watch(assignedWorkoutsProvider),
+    ]));
+
+final aiWeeklyReadsProvider = Provider<InsightReads>((ref) => insightReadsOf([
+      ref.watch(weekScoresProvider),
+      ref.watch(weeklyWorkoutCountProvider),
+    ]));
+
+final aiProgressReadsProvider = Provider<InsightReads>((ref) => insightReadsOf([
+      ref.watch(myScoreProvider),
+      ref.watch(todayScoreProvider),
+    ]));
+
+/// All of the briefing's reads together (Home's card and the briefing sheet).
+final aiBriefingReadsProvider = Provider<InsightReads>((ref) {
+  final all = [
+    ref.watch(aiDailyReadsProvider),
+    ref.watch(aiWeeklyReadsProvider),
+    ref.watch(aiProgressReadsProvider),
+  ];
+  if (all.contains(InsightReads.failed)) return InsightReads.failed;
+  if (all.contains(InsightReads.loading)) return InsightReads.loading;
+  return InsightReads.ready;
+});
+
+/// Re-reads whichever of the briefing's inputs failed.
+void retryBriefingReads(WidgetRef ref) {
+  if (ref.read(todayScoreProvider).hasError) ref.invalidate(todayScoreProvider);
+  if (ref.read(currentStreakProvider).hasError) ref.invalidate(currentStreakProvider);
+  if (ref.read(assignedWorkoutsProvider).hasError) ref.invalidate(assignedWorkoutsProvider);
+  if (ref.read(weekScoresProvider).hasError) ref.invalidate(weekScoresProvider);
+  if (ref.read(weeklyWorkoutCountProvider).hasError) ref.invalidate(weeklyWorkoutCountProvider);
+  if (ref.read(myScoreProvider).hasError) ref.invalidate(myScoreProvider);
+}
+
 class AiSuggestion {
   final IconData icon;
   final String title;
@@ -22,6 +80,7 @@ class AiSuggestion {
 /// 1–3 personalized suggestions for today, based on what the client has and
 /// hasn't done yet (workout/nutrition/habit points) plus streak momentum.
 final aiDailySuggestionsProvider = Provider<List<AiSuggestion>>((ref) {
+  if (ref.watch(aiDailyReadsProvider) != InsightReads.ready) return const []; // DD-F5
   final score     = ref.watch(todayScoreProvider).valueOrNull ?? const {};
   final workout   = (score['workout_points']   as int?) ?? 0;
   final nutrition = (score['nutrition_points'] as int?) ?? 0;
@@ -73,8 +132,10 @@ class AiWeeklyReview {
   });
 }
 
-/// A review of the current week derived from daily scores + workout count.
-final aiWeeklyReviewProvider = Provider<AiWeeklyReview>((ref) {
+/// A review of the current week derived from daily scores + workout count;
+/// null until both reads are in (DD-F5).
+final aiWeeklyReviewProvider = Provider<AiWeeklyReview?>((ref) {
+  if (ref.watch(aiWeeklyReadsProvider) != InsightReads.ready) return null; // DD-F5
   final week     = ref.watch(weekScoresProvider).valueOrNull ?? const [];
   final workouts = ref.watch(weeklyWorkoutCountProvider).valueOrNull ?? 0;
   var activeDays = 0;
@@ -96,8 +157,10 @@ final aiWeeklyReviewProvider = Provider<AiWeeklyReview>((ref) {
       headline: headline, workouts: workouts, activeDays: activeDays, avgScore: avg);
 });
 
-/// A progress insight headline derived from today's score + overall standing.
-final aiProgressInsightProvider = Provider<String>((ref) {
+/// A progress insight headline derived from today's score + overall standing;
+/// null until both reads are in (DD-F5).
+final aiProgressInsightProvider = Provider<String?>((ref) {
+  if (ref.watch(aiProgressReadsProvider) != InsightReads.ready) return null; // DD-F5
   final s     = ref.watch(myScoreProvider).valueOrNull;
   final cycle = cycleScoreOf(s);
   final rank  = s?['rank'] as String? ?? 'Bronze';
