@@ -99,6 +99,21 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
     _accountChanged(what);
   }
 
+  /// C14-62a2-02 · the agenda opens for [drawnFor] — the member the button was
+  /// drawn for — and only while they are still the one signed in. It passed no
+  /// owner, so the agenda took whoever was signed in at its FIRST BUILD, a
+  /// frame after the push: a switch in between opened it as the next member.
+  /// A stale button opens nothing: recorded, and the screen follows.
+  void _openAgenda(String? drawnFor, Map<String, dynamic> event) {
+    if (drawnFor != _owner || _db.auth.currentUser?.id != drawnFor) {
+      _accountChanged('viewAgenda');
+      _followAccount();
+      return;
+    }
+    Navigator.push(context, MaterialPageRoute(
+        builder: (_) => EventAgendaScreen(event: event, owner: drawnFor)));
+  }
+
   void _accountChanged(String what) => reportError('EventTicketScreen.$what',
       StateError('$what: the signed-in account changed'), StackTrace.current);
 
@@ -276,6 +291,7 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final agendaFor = _owner;
     final event = widget.event;
     // `event_date` is a timestamptz and comes back in UTC. The events list
     // shows it in local time; the ticket showed the UTC day and hour, so an
@@ -338,8 +354,8 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
           ..._ticketOrAction(event: event, isFree: isFree, price: price),
           const SizedBox(height: 12),
           SizedBox(width: double.infinity, child: OutlinedButton.icon(
-            onPressed: () => Navigator.push(context, MaterialPageRoute(
-              builder: (_) => EventAgendaScreen(event: event))),
+            // C14-62a2-02 · for the member this button was drawn for.
+            onPressed: () => _openAgenda(agendaFor, event),
             style: OutlinedButton.styleFrom(
               foregroundColor: _pri,
               side: const BorderSide(color: _brd),
