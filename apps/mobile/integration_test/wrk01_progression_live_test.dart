@@ -50,9 +50,12 @@
 // nothing. The fixture is therefore residue-free by construction, not by
 // cleanup. Do not "fix" these weights into an ascending series.
 //
-// CREDENTIAL: `p1-victim@qa.12circle.test` is the existing QA-only, is_demo
-// fixture identity created by `supabase/tests/security/setup-identities.mjs`.
-// Its password is already committed at `supabase/tests/security/lib.mjs:34`;
+// CREDENTIAL: `p1-wrk01-probe@qa.12circle.test` is a DEDICATED QA-only, is_demo
+// fixture identity (R-Z2-01, owner approval 2026-12-01), created with the others
+// by `supabase/tests/security/setup-identities.mjs` (IDENT.wrk01 in lib.mjs). It
+// is used by this probe only, so the probe's session never appears to the
+// security suites that assert on p1-victim (d15 B-3, d22). Its password is
+// committed in `supabase/tests/security/lib.mjs` like the other fixtures';
 // restating it here introduces no new exposure, and mirrors the convention
 // `integration_test/service_logic_test.dart` already uses. It is not a secret,
 // it is not a GitHub secret, and it reaches nothing but QA.
@@ -79,8 +82,8 @@ import 'package:circle_fitness/core/constants/app_constants.dart';
 import 'package:circle_fitness/features/workout/data/workout_service.dart';
 
 // ── The fixture identity (see header) ────────────────────────────────────────
-const _email = 'p1-victim@qa.12circle.test';
-const _pass = 'P1-Probe-Victim-2026!';
+const _email = 'p1-wrk01-probe@qa.12circle.test';
+const _pass = 'P1-Probe-Wrk01-2026!';
 
 const _runId = String.fromEnvironment('PROBE_RUN_ID');
 const _mode = String.fromEnvironment('PROBE_MODE', defaultValue: 'seed-and-read');

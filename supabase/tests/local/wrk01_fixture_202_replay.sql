@@ -33,7 +33,7 @@ begin
   return n;
 end $$;
 
--- V stands in for the fixture identity (p1-victim on QA); EX is the run's exercise.
+-- V stands in for the fixture identity (the dedicated p1-wrk01-probe on QA); EX is the run's exercise.
 insert into auth.users(id,email) values ('e2020000-0000-0000-0000-000000020ee1','wrk01-victim@local')
 on conflict (id) do nothing;
 
