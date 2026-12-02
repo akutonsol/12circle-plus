@@ -176,21 +176,36 @@ class CoachProgramService {
   }
 
   // ── Program Builder edits (Module 31) ────────────────────
+  //
+  // DD-F6 (QAX-ERR-02): each write asks for the rows it changed. RLS filters a
+  // row this coach may not change (or one already gone on another device) out
+  // with no error, so a 0-row update or delete was reported as done -- and a
+  // "deleted" program closed the builder. The builder's _write reports a throw.
+  static void _changedOne(Object? rows, String what) {
+    if ((rows as List).isEmpty) {
+      throw StateError('$what: no row was changed (it is gone, or not yours)');
+    }
+  }
+
   Future<void> updateProgram(String programId, Map<String, dynamic> data) async {
-    await _db.from('workout_programs').update(data).eq('id', programId);
+    _changedOne(await _db.from('workout_programs').update(data).eq('id', programId).select('id'),
+        'updateProgram');
   }
 
   Future<void> deleteProgram(String programId) async {
     // program_workouts cascade-delete via the FK ON DELETE CASCADE.
-    await _db.from('workout_programs').delete().eq('id', programId);
+    _changedOne(await _db.from('workout_programs').delete().eq('id', programId).select('id'),
+        'deleteProgram');
   }
 
   Future<void> updateWorkout(String workoutId, Map<String, dynamic> data) async {
-    await _db.from('program_workouts').update(data).eq('id', workoutId);
+    _changedOne(await _db.from('program_workouts').update(data).eq('id', workoutId).select('id'),
+        'updateWorkout');
   }
 
   Future<void> deleteWorkout(String workoutId) async {
-    await _db.from('program_workouts').delete().eq('id', workoutId);
+    _changedOne(await _db.from('program_workouts').delete().eq('id', workoutId).select('id'),
+        'deleteWorkout');
   }
 
 
