@@ -289,6 +289,14 @@ class WorkoutService {
     }
   }
 
+  /// The sets a past session RECORDS as done, for Workout History.
+  ///
+  /// C-APP-02 · `completed = false` rows are left out. Editing a set writes its
+  /// row before the client confirms it (an empty weight filled with the
+  /// prescribed load), so listing every row showed sets that were typed into
+  /// and never done — while records, volume, progression and the finish dialog
+  /// all count confirmed sets only (104). A row from before 104 has no flag and
+  /// is read as done, as everywhere else.
   Future<List<Map<String, dynamic>>> getSessionSetLogs(String sessionId) async {
     {
       final data = await _supabase
@@ -299,7 +307,10 @@ class WorkoutService {
           // descending, which showed a past session's sets in reverse.
           .order('exercise_name', ascending: true)
           .order('set_number', ascending: true);
-      return List<Map<String, dynamic>>.from(data as List);
+      return [
+        for (final row in data as List)
+          if ((row as Map)['completed'] != false) Map<String, dynamic>.from(row),
+      ];
     }
   }
 

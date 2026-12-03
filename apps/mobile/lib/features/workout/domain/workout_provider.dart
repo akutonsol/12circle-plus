@@ -277,9 +277,22 @@ Future<Workout?> generateAiWorkout({int? minutes}) async {
 }
 
 // ── Workout session history ───────────────────────────────────────────────────
+/// How many sessions Workout History asks for at a time (C-APP-01).
+const workoutHistoryPageSize = 20;
+
+/// How many of the newest completed sessions Workout History shows. It grows a
+/// page at a time from "Show older sessions"; it was a fixed 20, so a member's
+/// 21st-newest workout and everything before it could never be reached from a
+/// screen titled "All completed sessions". Back to one page for each account.
+final workoutHistoryLimitProvider = StateProvider<int>((ref) {
+  ref.watch(currentUserProvider.select((u) => u?.id));
+  return workoutHistoryPageSize;
+});
+
 final workoutHistoryProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
   ref.watch(currentUserProvider);
-  return ref.watch(workoutServiceProvider).getWorkoutHistory();
+  final limit = ref.watch(workoutHistoryLimitProvider);
+  return ref.watch(workoutServiceProvider).getWorkoutHistory(limit: limit);
 });
 
 // ── Active workout in-memory state ────────────────────────────────────────────
