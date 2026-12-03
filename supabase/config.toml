@@ -120,6 +120,11 @@ verify_jwt = true
 [functions.enrich-exercise-videos]
 verify_jwt = true
 
+# RV4-1 / OD-43 (migration 220): copies an exercise's own media to the server-only published/
+# namespace with the service role; the caller must be signed in and allowed to write the source.
+[functions.bind-exercise-media]
+verify_jwt = true
+
 # ── Notifications and invites ────────────────────────────────────────────────
 [functions.send-invite-email]
 verify_jwt = true
