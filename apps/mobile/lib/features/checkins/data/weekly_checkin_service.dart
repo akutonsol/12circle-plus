@@ -13,6 +13,14 @@ import '../domain/checkin_known.dart';
 /// inline function type: ERR-G1 reads a parameter list up to the first `)`.
 typedef StillHolds = bool Function();
 
+/// DD-B3 (2026-12-02): told, once a weekly check-in is saved, whether THAT write
+/// named a coach -- the only case in which `trg_notify_coach_on_checkin` (migration
+/// 004) tells one. A resubmission, several active coaches, a failed coach lookup or
+/// no coach names none, and the screen must not say a coach was notified then.
+/// A typedef, and no brackets in the parameter list: the query-failure guard
+/// (ERR-G1) reads a declaration's parameters up to the first closing bracket.
+typedef CheckinSaved = void Function(bool coachNotified);
+
 class WeeklyCheckinService {
   final _supabase = Supabase.instance.client;
 
@@ -171,8 +179,6 @@ class WeeklyCheckinService {
   /// form that has been dropped (its member left) does not save even if the same
   /// member is back by then. Each read answers for whoever is signed in when it
   /// is sent, so one sent as somebody else would say there is no reviewed week.
-  static const _notSaved = (saved: false, coachNotified: false);
-
   Future<bool> submitWeeklyCheckin({
     required int mood,
     required int energy,
@@ -181,27 +187,12 @@ class WeeklyCheckinService {
     String? notes,
     String? expectedUid,
     StillHolds? stillHolds,
-  }) async =>
-      (await submitWeeklyCheckinOutcome(mood: mood, energy: energy, stress: stress, sleepHoursAvg: sleepHoursAvg, notes: notes, expectedUid: expectedUid, stillHolds: stillHolds)).saved;
-
-  /// DD-B3 (2026-12-02): the save's outcome, and whether THIS write named a
-  /// coach -- the only case in which `trg_notify_coach_on_checkin` (004) tells
-  /// one. A resubmission, a client with several active coaches, or a failed
-  /// coach lookup names none, so no coach is told; the screen must not say one
-  /// was.
-  Future<({bool saved, bool coachNotified})> submitWeeklyCheckinOutcome({
-    required int mood,
-    required int energy,
-    required int stress,
-    required double sleepHoursAvg,
-    String? notes,
-    String? expectedUid,
-    StillHolds? stillHolds,
+    CheckinSaved? onSaved, // DD-B3: see CheckinSaved
   }) async {
     final userId = expectedUid ?? _supabase.auth.currentUser?.id;
-    if (userId == null) return _notSaved;
+    if (userId == null) return false;
     bool holds() => _stillSignedIn(userId) && (stillHolds?.call() ?? true);
-    if (!holds()) return (saved: _refuseSubmit(), coachNotified: false);
+    if (!holds()) return _refuseSubmit();
 
     final now = DateTime.now();
     final info = _weekInfo(now);
@@ -209,11 +200,11 @@ class WeeklyCheckinService {
       mood: mood, energy: energy, stress: stress, sleepHoursAvg: sleepHoursAvg);
     final compliance = await _derivedCompliance(userId, info.weekStart, now);
     final weekStart = info.weekStart.toIso8601String().split('T')[0];
-    if (!holds()) return (saved: _refuseSubmit(), coachNotified: false);
+    if (!holds()) return _refuseSubmit();
     final (:reviewed, :coachId) = await _weekBeforeWrite(userId, weekStart, holds);
     // Before the PD8 check too: the account that arrived meanwhile is not told
     // about this member's week.
-    if (!holds()) return (saved: _refuseSubmit(), coachNotified: false);
+    if (!holds()) return _refuseSubmit();
     // PD8: a reviewed week cannot be resubmitted. The form can still be open
     // from before the review landed; writing it would overwrite the answers the
     // coach replied to and put the week back in the queue as `submitted`.
@@ -250,8 +241,9 @@ class WeeklyCheckinService {
       // reported its save failure through the sink; that obligation moves to the
       // writer that is actually live, instead of vanishing with the old file.
       reportError('WeeklyCheckinService.submitWeeklyCheckin', e);
-      return _notSaved;
+      return false;
     }
+    onSaved?.call(coachId != null);
     // Award 12 Circle Score check-in points (SCR-004) — idempotent. After the
     // save, and outside its try: the check-in is written whether or not these
     // land, and reporting it as unsaved invited a resubmission of a saved row.
@@ -272,7 +264,7 @@ class WeeklyCheckinService {
     } catch (e) {
       reportError('WeeklyCheckinService.submitWeeklyCheckin.weeklyPoints', e);
     }
-    return (saved: true, coachNotified: coachId != null);
+    return true;
   }
 
   bool _refuseSubmit() {

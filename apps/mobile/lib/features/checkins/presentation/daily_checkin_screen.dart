@@ -157,14 +157,15 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
     final bool ok;
     final bool coachNotified;
     try {
-      final outcome = await _weekly.submitWeeklyCheckinOutcome(
+      var notified = false;
+      ok = await _weekly.submitWeeklyCheckin(
         mood: _mood, energy: _energy, stress: _stress,
         sleepHoursAvg: _sleep, notes: _notesCtrl.text.trim(),
         expectedUid: _owner,
         stillHolds: () => _holds(epoch),
+        onSaved: (n) => notified = n,
       );
-      ok = outcome.saved;
-      coachNotified = outcome.coachNotified;
+      coachNotified = notified;
     } on StateError catch (e) {
       // PD8: the coach reviewed this week while the form was open. Nothing was
       // written, and trying again cannot succeed, so say so and show the week

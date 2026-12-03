@@ -132,9 +132,13 @@ Map<String, dynamic> _sent(_Server s) =>
 Future<bool> _submit() => WeeklyCheckinService().submitWeeklyCheckin(
     mood: 4, energy: 3, stress: 2, sleepHoursAvg: 7.5, notes: 'ok');
 
-Future<({bool saved, bool coachNotified})> _outcome() =>
-    WeeklyCheckinService().submitWeeklyCheckinOutcome(
-        mood: 4, energy: 1, stress: 5, sleepHoursAvg: 7.5, notes: 'ok');
+Future<({bool saved, bool coachNotified})> _outcome() async {
+  var notified = false;
+  final saved = await WeeklyCheckinService().submitWeeklyCheckin(
+      mood: 4, energy: 1, stress: 5, sleepHoursAvg: 7.5, notes: 'ok',
+      onSaved: (n) => notified = n);
+  return (saved: saved, coachNotified: notified);
+}
 
 // ── Review screen harness ────────────────────────────────────────────────────
 
@@ -304,7 +308,7 @@ void main() {
 
   // DD-B3 (2026-12-02): the success dialog said "Your coach has been notified
   // about your levels" whenever the levels were low, but a coach is told only
-  // when THIS write names one. The outcome now says whether it did.
+  // when THIS write names one. onSaved now says whether it did.
   group('DD-B3 the save says whether a coach was notified', () {
     test('first submission, one active coach: notified', () async {
       _server.bodies[_relationships] = [
