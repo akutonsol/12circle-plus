@@ -227,7 +227,11 @@ class AdminMetricsService {
   }) async {
     final id = await _db.rpc('admin_create_event', params: {
       'p_title': title,
-      'p_event_date': eventDate.toIso8601String(),
+      // C-APP-10 · the instant, in UTC. `p_event_date` is a timestamptz and a
+      // zoneless string is read as UTC: the date picker's local midnight went
+      // out as 00:00 UTC, which is the evening BEFORE west of UTC -- the event
+      // was listed to members a day early.
+      'p_event_date': eventDate.toUtc().toIso8601String(),
       if (description != null) 'p_description': description,
       if (location != null) 'p_location': location,
       if (maxCapacity != null) 'p_max_capacity': maxCapacity,
@@ -307,7 +311,7 @@ class AdminMetricsService {
         if (title != null) 'p_title': title,
         if (description != null) 'p_description': description,
         if (location != null) 'p_location': location,
-        if (eventDate != null) 'p_event_date': eventDate.toIso8601String(),
+        if (eventDate != null) 'p_event_date': eventDate.toUtc().toIso8601String(),
         if (maxCapacity != null) 'p_max_capacity': maxCapacity,
       });
 

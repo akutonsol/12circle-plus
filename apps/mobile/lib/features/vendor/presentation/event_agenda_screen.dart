@@ -16,9 +16,25 @@ const _white  = Colors.white;
 const _muted  = Color(0xFFCFC2D6);
 const _lilac  = Color(0xFFDDB7FF);
 
+/// [iso] (a timestamptz, read back in UTC) on the reader's own clock.
+@visibleForTesting
+String fmtSessionTime(String? iso) => _fmtTime(iso);
+
+/// The instant of [t] on [day], in UTC, for a timestamptz (C-APP-10). The
+/// session form sent a zoneless local time, read as UTC: a 9:00 session was
+/// stored as 9:00 UTC, and shown as 9:00 only because the list also read it
+/// back without converting -- to anyone in another zone, and to anything
+/// that treats `starts_at` as the instant it is, it was hours off.
+@visibleForTesting
+String? sessionInstant(DateTime day, TimeOfDay? t) => t == null
+    ? null
+    : DateTime(day.year, day.month, day.day, t.hour, t.minute)
+        .toUtc()
+        .toIso8601String();
+
 String _fmtTime(String? iso) {
   if (iso == null) return '';
-  final d = DateTime.tryParse(iso);
+  final d = DateTime.tryParse(iso)?.toLocal();
   if (d == null) return '';
   final h = d.hour % 12 == 0 ? 12 : d.hour % 12;
   final ap = d.hour < 12 ? 'AM' : 'PM';
@@ -192,8 +208,10 @@ class _EventAgendaScreenState extends ConsumerState<EventAgendaScreen> {
         : 'EventAgendaScreen.updateSession';
     final owner = _owner;
     if (stoppedFor(owner, origin, 'open the session editor')) return;
+    // The event's own day where the vendor is: the UTC date of the instant
+    // is the day before or after away from UTC (C-APP-10).
     final eventDate =
-        DateTime.tryParse(widget.event['event_date'] as String? ?? '') ??
+        DateTime.tryParse(widget.event['event_date'] as String? ?? '')?.toLocal() ??
             DateTime.now();
     final result = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
@@ -451,8 +469,8 @@ class _SessionEditorSheetState extends State<_SessionEditorSheet> {
     _speakerTitle =
         TextEditingController(text: e?['speaker_title'] as String? ?? '');
     _track = TextEditingController(text: e?['track'] as String? ?? '');
-    final s = DateTime.tryParse(e?['starts_at'] as String? ?? '');
-    final en = DateTime.tryParse(e?['ends_at'] as String? ?? '');
+    final s = DateTime.tryParse(e?['starts_at'] as String? ?? '')?.toLocal();
+    final en = DateTime.tryParse(e?['ends_at'] as String? ?? '')?.toLocal();
     if (s != null) _start = TimeOfDay.fromDateTime(s);
     if (en != null) _end = TimeOfDay.fromDateTime(en);
   }
@@ -467,12 +485,7 @@ class _SessionEditorSheetState extends State<_SessionEditorSheet> {
     super.dispose();
   }
 
-  String? _combine(TimeOfDay? t) {
-    if (t == null) return null;
-    final d = widget.day;
-    return DateTime(d.year, d.month, d.day, t.hour, t.minute)
-        .toIso8601String();
-  }
+  String? _combine(TimeOfDay? t) => sessionInstant(widget.day, t);
 
   Future<void> _pick(bool isStart) async {
     final t = await showTimePicker(
