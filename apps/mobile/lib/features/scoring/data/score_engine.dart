@@ -153,9 +153,12 @@ class ScoreEngine {
   Future<void> reviewCoachFeedback() => _award(
       category: 'coaching', action: 'review_feedback', points: 5,
       dedupKey: 'review_feedback:$_today');
-  Future<void> bookSession(String callId) => _award(
+  /// [callId]: the booked call (the reference a server can verify, E4).
+  /// [slotId]: the slot it holds. The award stays once per SLOT, as it always
+  /// was (`book:<slotId>`): a cancel and re-book of one slot scores once.
+  Future<void> bookSession(String callId, {required String slotId}) => _award(
       category: 'coaching', action: 'book_session', points: 15,
-      refType: 'call', refId: callId, dedupKey: 'book:$callId');
+      refType: 'call', refId: callId, dedupKey: 'book:$slotId');
   Future<void> attendSession(String callId) => _award(
       category: 'coaching', action: 'attend_session', points: 25,
       refType: 'call', refId: callId, dedupKey: 'attend:$callId');

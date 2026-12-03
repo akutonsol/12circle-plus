@@ -1,14 +1,14 @@
 {
   "summary": {
-    "authored": 206,
-    "range": "000–205",
+    "authored": 211,
+    "range": "000–210",
     "planAssignedRange": "123-131",
     "planFloor": 132,
     "qaRef": "eyqtldjqpgpljlqvpowh",
     "appliedThrough": 192,
     "preProgramme": 123,
     "preAssigned": 9,
-    "outsideByRule": 74,
+    "outsideByRule": 79,
     "unexplained": 0,
     "contiguous": true,
     "allDeclared": true
@@ -1452,7 +1452,42 @@
     },
     {
       "migration": "205",
-      "file": "supabase/migrations/205_published_exercise_media_binding.sql",
+      "file": "supabase/migrations/205_event_checkin_is_the_hosts.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "206",
+      "file": "supabase/migrations/206_coaching_call_parties.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "207",
+      "file": "supabase/migrations/207_workout_session_lifecycle_server_owned.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "208",
+      "file": "supabase/migrations/208_stripe_checkout_ledger.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "209",
+      "file": "supabase/migrations/209_notification_authorization.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "210",
+      "file": "supabase/migrations/210_published_exercise_media_binding.sql",
       "inManifest": true,
       "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
       "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"

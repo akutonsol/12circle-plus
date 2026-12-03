@@ -9,8 +9,10 @@
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
 -- environments.qa.pending["203"]. Numbered 203 after 202 so the sequence stays contiguous;
--- it depends on no migration after 113/192/193 (it adds one trigger on
--- coach_client_relationships and touches no data).
+-- it depends on no migration after 113/192 (it adds one trigger on coach_client_relationships and
+-- touches no data). Independent review A (A-12) applied it on QA's declared state (000-181 + 187-192,
+-- without 182-186 or 193): it applies cleanly there; the in-repo harness reads 193's activated_by in
+-- one row, so it runs only on 000-193+ (an adapted copy passes 35/35 on the QA-declared state).
 --
 -- THE DEFECT (supabase/tests/local/relationship_transitions_203_replay.sql, on 000-202)
 --   113's "relationship parties update" WITH CHECK lets the COACH write status 'active' on
@@ -44,6 +46,9 @@
 --
 -- Reversible: DROP TRIGGER trg_relationship_transitions ON public.coach_client_relationships;
 -- DROP FUNCTION public.enforce_relationship_transitions(); (touches no data).
+-- ROLL BACK 204 FIRST (and redeploy a stripe-webhook build that does not call it): 204 relies on this
+-- trigger to stamp and pin the end record, and nothing in the catalog stops 203 being dropped under a
+-- live 204 (review A, A-12).
 
 BEGIN;
 CREATE OR REPLACE FUNCTION public.enforce_relationship_transitions()

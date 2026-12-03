@@ -178,6 +178,12 @@ begin
   r := pg_temp.svc(c, K, pre);
   insert into res values ('A19 an active row with a stale pre-203 end time: the purchase is reported activated, not "left"',
     r='activated' and pg_temp.row(c,K) like 'active %', r||' '||pg_temp.row(c,K));
+
+  -- A21 review A, A-1: a coach buying its own package (create-checkout binds the buyer to the caller and
+  -- the coach to the package owner; nothing refuses caller = owner) never gets a relationship with itself
+  r := pg_temp.svc(K, K, now());
+  insert into res values ('A21 a self-purchase (client = coach) creates no relationship and is reported left',
+    r like 'left:%' and not exists (select 1 from public.coach_client_relationships where client_id=K and coach_id=K), r);
 end $$;
 
 -- A18 posture: SECURITY DEFINER with a pinned search_path; EXECUTE for service_role only

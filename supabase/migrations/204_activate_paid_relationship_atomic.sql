@@ -45,7 +45,8 @@ DO $precondition$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger
                   WHERE tgrelid = 'public.coach_client_relationships'::regclass
-                    AND tgname = 'trg_relationship_transitions' AND NOT tgisinternal)
+                    AND tgname = 'trg_relationship_transitions' AND NOT tgisinternal
+                    AND tgenabled IN ('O', 'A'))   -- review A, A-3: a DISABLED trigger is not 203
      OR to_regprocedure('public.enforce_relationship_transitions()') IS NULL THEN
     RAISE EXCEPTION 'migration 204 requires migration 203 (trg_relationship_transitions) to be applied first';
   END IF;
@@ -64,6 +65,12 @@ BEGIN
   IF p_client IS NULL OR p_coach IS NULL OR p_purchased_at IS NULL THEN
     RAISE EXCEPTION 'activate_paid_relationship: client, coach and purchase time are required'
       USING ERRCODE = '22004';
+  END IF;
+  -- Review A, A-1: a relationship has two parties (113's INSERT policy, coach_id <> client_id, which
+  -- this definer bypasses). A coach buying its own package must not create one. Answered as 'left:'
+  -- so the webhook records the payment for review and answers 200 instead of retrying for three days.
+  IF p_client = p_coach THEN
+    RETURN 'left: client and coach are the same account';
   END IF;
   INSERT INTO public.coach_client_relationships AS r (client_id, coach_id, status)
   VALUES (p_client, p_coach, 'active')

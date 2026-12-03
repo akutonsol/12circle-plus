@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/data/row_id.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
 import '../../scoring/data/score_engine.dart';
@@ -436,12 +437,16 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
     if (!_stillOwner(uid, 'booking')) return;
     final coachId = _coachId;
     if (uid == null || coachId == null) return;
+    // E4: the call's row id, so its award names the call (a reference-checking
+    // server refused the slot id this used to send, and the points were lost).
+    final callId = newRowId();
     try {
       // One write. The slot is marked booked by the database, which also refuses
       // a slot someone else has just taken (migration 187, 23505). The client's
       // own `is_booked = true` update matched zero rows -- a client cannot write
       // coach_availability -- so the slot stayed on offer and was booked twice.
       await _db.from('coaching_calls').insert({
+        'id'                 : callId,
         'client_id'          : uid,
         'coach_id'           : coachId,
         'availability_slot_id': slot['id'],
@@ -503,7 +508,8 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
     }
 
     if (!_stillOwner(uid, 'booking points')) return;
-    unawaited(ScoreEngine(forUid: uid).bookSession('${slot['id']}')); // +15
+    unawaited(ScoreEngine(forUid: uid)
+        .bookSession(callId, slotId: '${slot['id']}')); // +15, once per slot
     if (!mounted) return;
     _showSnack(notified ? 'Call booked! Your coach has been notified.' : 'Call booked!', _tert);
     _load();
