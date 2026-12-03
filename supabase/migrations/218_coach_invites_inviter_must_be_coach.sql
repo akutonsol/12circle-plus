@@ -37,8 +37,22 @@
 -- so neither half stops a self-registered coach (B5-R): see PROV_B5R_OPTION_A.
 -- Owner approval required (security migration). Not a product-rule change: 113 already
 -- says a relationship's coach must be a coach profile.
+--
+-- APPLY ORDER (Phase 5 hardening, review R1-3): REFUSES unless 194's accept_coach_invite(text) exists
+-- (this file redefines it); and 194 refuses once this body is live (re-applying 194 after this file
+-- would silently drop the coach-inviter and confirmed-email checks).
+-- Rollback note (review R1, cosmetic): also restore 001's table grants on coach_invites
+-- (GRANT INSERT, UPDATE ON public.coach_invites TO authenticated) when rolling back (3).
 
 BEGIN;
+
+DO $order$
+BEGIN
+  IF to_regprocedure('public.accept_coach_invite(text)') IS NULL THEN
+    RAISE EXCEPTION 'migration 218 requires migration 194 (public.accept_coach_invite(text)) to be applied first';
+  END IF;
+END
+$order$;
 
 -- (1)
 CREATE OR REPLACE FUNCTION public.accept_coach_invite(p_token text)

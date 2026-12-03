@@ -56,9 +56,37 @@
 --    WHERE c.scheduled_at <> s.slot_time OR c.duration_minutes <> s.duration_minutes;
 --   SELECT count(*) FROM coaching_calls WHERE availability_slot_id IS NULL AND status = 'scheduled';
 --
--- Reversible: re-run 206's CREATE OR REPLACE FUNCTION public.coaching_calls_parties().
+-- PHASE 5 HARDENING (2026-12-03, review R1-6 / R1-7 / R1-3; rows T14-T16 of the same harness):
+--   * meeting_link is the coach's: a client UPDATE of it is refused 42501 like the time fields
+--     (R1-6, dormant until OD-35 opens JOIN on meeting_link: a client could otherwise plant a
+--     phishing link the coach then opens). No app path lets a client write it.
+--     `notes` is NOT frozen: no app path writes it as the client either (grep: booking_screen.dart,
+--     checkin_screen.dart and home_screen.dart only read coaching_calls), but row T08 pins a
+--     client's notes write as a positive control; freezing notes is left to the lead/owner.
+--   * a client INSERT takes call_type from the slot (R1-7), exactly as the app derives it
+--     (booking_screen.dart _book: `slot['type'] ?? 'check_in'`).
+--   * APPLY ORDER (R1-3): this file redefines 206's trigger function and adds no trigger, so on a
+--     database without 206 it would leave a function nothing calls. It now REFUSES unless 206's
+--     trigger trg_coaching_calls_parties is present and enabled; and 206 refuses once this file's
+--     rule is in place (applying 206 afterwards would silently revert it).
+--
+-- Reversible: re-run 206's CREATE OR REPLACE FUNCTION public.coaching_calls_parties()
+-- (206's own order guard refuses while this body is live: drop the guard's marker by replacing
+-- the function first, i.e. run 206's CREATE OR REPLACE FUNCTION statement alone).
 
 BEGIN;
+
+DO $order$
+BEGIN
+  IF to_regprocedure('public.coaching_calls_parties()') IS NULL
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger
+                     WHERE tgrelid = 'public.coaching_calls'::regclass
+                       AND tgname = 'trg_coaching_calls_parties' AND NOT tgisinternal
+                       AND tgenabled IN ('O', 'A')) THEN
+    RAISE EXCEPTION 'migration 211 requires migration 206 (trg_coaching_calls_parties) to be applied first';
+  END IF;
+END
+$order$;
 
 CREATE OR REPLACE FUNCTION public.coaching_calls_parties()
 RETURNS trigger
@@ -68,6 +96,7 @@ AS $function$
 DECLARE
   v_uid uuid := (SELECT auth.uid());
   v_len integer;
+  v_type text;
 BEGIN
   IF v_uid IS NULL THEN
     RETURN NEW;                      -- internal / service-role path
@@ -89,11 +118,15 @@ BEGIN
       END IF;
       -- 211: the slot's length, as 187 takes the slot's time. (Every member reads slots:
       -- 118 "members read availability".)
-      SELECT s.duration_minutes INTO v_len
+      SELECT s.duration_minutes, s.type INTO v_len, v_type
         FROM public.coach_availability s
        WHERE s.id = NEW.availability_slot_id;
       IF FOUND AND v_len IS NOT NULL THEN
         NEW.duration_minutes := v_len;
+      END IF;
+      -- Phase 5 (R1-7): and the slot's type, as the app derives it (slot.type ?? 'check_in').
+      IF FOUND THEN
+        NEW.call_type := COALESCE(v_type, 'check_in');
       END IF;
     END IF;
     RETURN NEW;
@@ -113,6 +146,12 @@ BEGIN
        OR NEW.duration_minutes     IS DISTINCT FROM OLD.duration_minutes
        OR NEW.call_type            IS DISTINCT FROM OLD.call_type) THEN
     RAISE EXCEPTION 'a booked call keeps its slot''s time, length and type; cancel it and book another time'
+      USING ERRCODE = '42501';
+  END IF;
+  -- Phase 5 (R1-6): the meeting link is the coach's to set.
+  IF v_uid = OLD.client_id AND v_uid IS DISTINCT FROM OLD.coach_id
+     AND NEW.meeting_link IS DISTINCT FROM OLD.meeting_link THEN
+    RAISE EXCEPTION 'a call''s meeting link is set by the coach'
       USING ERRCODE = '42501';
   END IF;
 
@@ -135,7 +174,7 @@ REVOKE ALL ON FUNCTION public.coaching_calls_parties() FROM PUBLIC, anon, authen
 
 COMMENT ON FUNCTION public.coaching_calls_parties() IS
   '206: a call has two different parties, fixed for its life; a client inserts only a scheduled '
-  'call on one of the coach''s slots. 211: that call takes the slot''s length; its client cannot '
-  'change its slot, time, length or type, and may change its status only from scheduled to cancelled.';
+  'call on one of the coach''s slots. 211: that call takes the slot''s length and type; its client cannot '
+  'change its slot, time, length, type or meeting link, and may change its status only from scheduled to cancelled.';
 
 COMMIT;
