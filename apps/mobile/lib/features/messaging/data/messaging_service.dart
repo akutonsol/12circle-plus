@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/read_all_rows.dart' show postgrestMaxRows;
 
 /// Receives what a send caught when the message was NOT saved, so the caller
 /// can pick the connection hint (`isNetworkFailure`) or the try-later one.
@@ -260,24 +261,38 @@ class MessagingService {
   /// returned `[]` on failure, so a thread that did not load read as one with
   /// nothing in it — "Start the conversation!" — and a client concluded their
   /// coach had never replied. The chat screen states the failure instead.
+  ///
+  /// C-APP-12 · the NEWEST [chatHistoryRows], returned oldest first. PostgREST
+  /// answers at most `max_rows` (1000) rows, and this read the thread oldest
+  /// first: once a client and coach had exchanged 1000 messages, the chat
+  /// opened on the first 1000 ever sent and the latest ones -- everything said
+  /// since -- were never on screen.
   Future<List<Map<String, dynamic>>> getMessages(String conversationId) async {
     final data = await supabase
         .from('messages')
         .select()
         .eq('conversation_id', conversationId)
-        .order('sent_at', ascending: true);
-    return List<Map<String, dynamic>>.from(data);
+        .order('sent_at', ascending: false)
+        .limit(chatHistoryRows);
+    return List<Map<String, dynamic>>.from(data).reversed.toList();
   }
 
+  /// How many of a thread's latest messages the chat holds.
+  static const chatHistoryRows = postgrestMaxRows;
+
   Stream<List<Map<String, dynamic>>> messagesStream(String conversationId) {
-    // `ascending` must be stated: the stream's `.order()` defaults to descending,
-    // unlike the query's. This replaces what `getMessages` loaded, so the two have
-    // to agree, and the chat expects the newest message last.
+    // This replaces what `getMessages` loaded, so the two have to agree: the
+    // newest [chatHistoryRows] (C-APP-12), newest message last. Read newest
+    // first so the stream's limit keeps the latest rows as new ones arrive,
+    // then turned round for the chat. (`ascending` must be stated either way:
+    // the stream's `.order()` defaults to descending.)
     return supabase
         .from('messages')
         .stream(primaryKey: ['id'])
         .eq('conversation_id', conversationId)
-        .order('sent_at', ascending: true);
+        .order('sent_at', ascending: false)
+        .limit(chatHistoryRows)
+        .map((rows) => rows.reversed.toList());
   }
 
   Future<void> markAsRead(String conversationId) async {

@@ -208,12 +208,18 @@ void main() {
   setUp(() => _http.requests.clear());
 
   group('D1 oldest first, newest at the bottom', () {
-    test('the history load asks for oldest first', () async {
+    // C-APP-12 (pin updated, not relaxed): the history load asks for the
+    // NEWEST [MessagingService.chatHistoryRows], in a stated order, and hands
+    // them back oldest first -- what it returns is checked in
+    // test/unit/chat_opens_on_the_latest_messages_test.dart. Asked oldest first,
+    // a thread past PostgREST's 1000-row cap opened on its first 1000 messages.
+    test('the history load states its order and takes the newest page', () async {
       await MessagingService().getMessages(_conv);
 
       final read = _http.last('GET', '/rest/v1/messages');
       expect(read, isNotNull);
-      expect(read!.url.queryParameters['order'], startsWith('sent_at.asc'));
+      expect(read!.url.queryParameters['order'], startsWith('sent_at.desc'));
+      expect(read.url.queryParameters['limit'], '${MessagingService.chatHistoryRows}');
     });
 
     // A static guard, because the stream's ordering cannot be observed without a
@@ -225,7 +231,14 @@ void main() {
       final stream =
           RegExp(r'messagesStream\(.*?\n  \}', dotAll: true).firstMatch(source)![0]!;
 
-      expect(stream, contains("order('sent_at', ascending: true)"));
+      // C-APP-12 (pin updated, not relaxed): the stream now reads the NEWEST
+      // rows -- its order stated as descending so its limit keeps the latest
+      // as new ones arrive -- and turns them round, so what it emits is still
+      // oldest first. Every part of that is pinned: a stated order (never the
+      // SDK default), the limit it shares with getMessages, and the turn.
+      expect(stream, contains("order('sent_at', ascending: false)"));
+      expect(stream, contains('.limit(chatHistoryRows)'));
+      expect(stream, contains('rows.reversed'));
     });
 
     testWidgets('opening a long thread lands on the newest message', (t) async {
