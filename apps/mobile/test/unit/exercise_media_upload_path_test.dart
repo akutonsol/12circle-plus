@@ -6,7 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-// Migration 205 (published exercise media is bound to its record).
+// Migration 210 (published exercise media is bound to its record).
 //
 // The server now refuses to overwrite the object behind a published exercise
 // and accepts only canonical references into the exercise's own folder:
@@ -17,7 +17,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 // the row is repointed — the row write is where publishing is reviewed.
 //
 // The canonical pattern below is the SQL one from
-// supabase/migrations/205_published_exercise_media_binding.sql
+// supabase/migrations/210_published_exercise_media_binding.sql
 // (exercise_storage_refs_ok), so a name the app builds is one the server
 // accepts.
 
@@ -127,7 +127,7 @@ void main() {
       final name = _objectName(req);
       expect(_canonical.hasMatch(name), isTrue, reason: name);
       expect(name, isNot('exercises/$_id/image.jpg'),
-          reason: 'the fixed name is what 205 locks once published');
+          reason: 'the fixed name is what 210 locks once published');
       expect(req.headers['x-upsert'], 'false',
           reason: 'never overwrite: the object behind a published URL is immutable');
       expect(url, endsWith('/exercise-media/$name'));

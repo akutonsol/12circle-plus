@@ -1,4 +1,4 @@
--- Migration 205 regression: published exercise media is bound to its record. LOCAL REPLAY only
+-- Migration 210 regression: published exercise media is bound to its record. LOCAL REPLAY only
 -- (loopback scratch DB; one transaction, always ROLLED BACK).
 --
 -- Storage operations are issued the way Supabase Storage issues its permission probe -- as the
@@ -107,7 +107,7 @@ do $ap$ begin if to_regclass('public.coach_eligibility') is not null then
 --   XA  A's, private, image in its own folder (control: the owner keeps full control)
 --   XP  platform (coach_id null), global + approved, image in its own folder
 --   XE  A's, global + approved, used for the edit -> re-review flow
---   XL  A's, private, LEGACY non-canonical reference (written with triggers off, as pre-205 data)
+--   XL  A's, private, LEGACY non-canonical reference (written with triggers off, as pre-210 data)
 insert into public.custom_exercises(id,coach_id,name,visibility,submission_status,image_url,video_variants) values
   ('a2050000-0000-0000-0000-00000000a0a9','a2050000-0000-0000-0000-0000000000a1','sp205 XG','global','approved',
    'https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2050000-0000-0000-0000-00000000a0a9/image.jpg',
@@ -262,7 +262,7 @@ begin
   perform pg_temp.inv('CTL-10 an image-transformation URL for its own object is accepted', pg_temp.ok1(r), r);
   r := pg_temp.probe(A, format('update public.custom_exercises set video_variants=%L::jsonb where id=%L',
          '[{"url":"https://vimeo.com/123","label":"Advanced","type":"vimeo"}]', idA));
-  perform pg_temp.inv('CTL-11 an outside (YouTube/Vimeo) video URL is not judged by 205', pg_temp.ok1(r), r);
+  perform pg_temp.inv('CTL-11 an outside (YouTube/Vimeo) video URL is not judged by 210', pg_temp.ok1(r), r);
   r := pg_temp.probe(A, format('update public.custom_exercises set description=''edited'' where id=%L', idL));
   perform pg_temp.inv('CTL-12 an unrelated edit of a legacy row is not blocked', pg_temp.ok1(r), r);
   r := pg_temp.probe(A, format(setimg, PUB||XA||'image.jpg?t=1', idA));

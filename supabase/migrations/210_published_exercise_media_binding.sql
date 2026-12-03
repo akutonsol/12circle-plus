@@ -1,14 +1,14 @@
--- Migration 205. Published exercise media is bound to its record: the stored object behind a
+-- Migration 210. Published exercise media is bound to its record: the stored object behind a
 -- published (or under-review) exercise cannot be replaced, moved, deleted or pre-planted by anyone
 -- but a content editor, and an exercise row can only point at storage it owns.
 -- (Storage/publishing engineering run, 2026-12-03; P4 storage review finding PUB-1 and closures
 -- (a) and (b) of STORAGE_PUBLISHING_P4_2026-12-03.md section 6.)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["205"]. Depends on 199 (exercise-media write policies; this file only
+-- environments.qa.pending["210"]. Depends on 199 (exercise-media write policies; this file only
 -- ADDS restrictive policies, so it holds whatever body 199's can_write_exercise_media ends up with).
 --
--- THE DEFECTS (supabase/tests/local/storage_publish_205_replay.sh, FAIL rows on 000-204)
+-- THE DEFECTS (supabase/tests/local/storage_publish_210_replay.sh, FAIL rows on 000-209)
 --   PUB-1  After an exercise is approved for every user, its author overwrites the object its
 --          image_url / video_variants point at (Storage's upsert, or a move or delete+re-upload).
 --          The row is untouched, so no review, trigger or audit sees it, and every user is served

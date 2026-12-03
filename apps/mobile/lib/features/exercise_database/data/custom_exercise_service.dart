@@ -1267,7 +1267,7 @@ class CustomExerciseService {
 
   /// The object path for a newly uploaded exercise image or video.
   ///
-  /// Migration 205 binds a published exercise to the objects its row points
+  /// Migration 210 binds a published exercise to the objects its row points
   /// at: once an exercise is global and under review or approved, the object
   /// behind its URL can no longer be overwritten (only a content editor may),
   /// and a row may only reference `exercises/<its own id>/<file>` with a file
