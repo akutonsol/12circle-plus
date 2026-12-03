@@ -7,8 +7,9 @@
 #   client_data_access_220_replay.sh --build NNN     first (re)build $QAX_DB from shim.sql + migrations 000-NNN
 #                                                    (NNN=219: the decision-free rows FAIL, the reproduction;
 #                                                    NNN=220: every row PASSes)
-#   OD42=none|history  assert the OD-42 variant too (none: apply the draft
-#                      supabase/proposed/od42/PROV_OD42_V2_no_access.sql first; history: the candidate)
+#   OD42=none|history|v3  assert the OD-42 variant too (none: apply supabase/proposed/od42/
+#                      PROV_OD42_V2_no_access.sql first; v3: PROV_OD42_V3_suspended_keeps_history.sql;
+#                      history: the candidate = V1). The draft is applied to $QAX_DB and stays there.
 #   MATRIX=1           also print the INFO|M| access matrix rows
 #
 #   exit 0 every assertion PASSed   1 an assertion FAILed   2 a credential is set
@@ -42,10 +43,17 @@ SQL
 fi
 
 variant="${OD42:-candidate}"
-if [[ "$variant" == "none" ]]; then
-  "${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$REPO/supabase/proposed/od42/PROV_OD42_V2_no_access.sql" "$DB" >/dev/null 2>&1 \
-    || { echo "VARIANT|PROV_OD42_V2_no_access.sql did not apply" >&2; exit 7; }
-  echo "VARIANT|OD-42 draft V2 (no access after end/suspension) applied to $DB"
+draft=""
+case "$variant" in
+  none) draft="PROV_OD42_V2_no_access.sql" ;;
+  v3)   draft="PROV_OD42_V3_suspended_keeps_history.sql" ;;
+  candidate|history) ;;
+  *) echo "OD42 must be none|history|v3" >&2; exit 7 ;;
+esac
+if [[ -n "$draft" ]]; then
+  "${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$REPO/supabase/proposed/od42/$draft" "$DB" >/dev/null 2>&1 \
+    || { echo "VARIANT|$draft did not apply" >&2; exit 7; }
+  echo "VARIANT|OD-42 draft $draft applied to $DB"
 fi
 
 out=$("${PSQL[@]}" -v od42="$variant" -f "$HERE/client_data_access_220_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }

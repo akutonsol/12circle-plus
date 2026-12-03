@@ -28,6 +28,7 @@
 -- the rows keyed to it. Printed as INFO; asserted only when the variant is named:
 --   psql -v od42=none     (draft PROV_OD42_V2_no_access.sql applied)   S/E read nothing keyed
 --   psql -v od42=history  (the candidate's behaviour, = draft V1)      S/E keep reading keyed rows
+--   psql -v od42=v3       (draft PROV_OD42_V3_suspended_keeps_history.sql) S reads keyed rows, E none
 -- W (a never-active relationship that ended) is INFO in every mode: a cancelled row with no
 -- activated_by is indistinguishable from a pre-193 ended relationship (see the 220 header).
 --
@@ -423,11 +424,14 @@ select 'WF01 a program author cannot write weekly feedback about a client it doe
 -- OD-42 (owner): ended and suspended coaches' reads of rows keyed to them
 insert into res
 select 'OD42-'||(select v from cfg where k='od42')||' '||m.tbl||' read by '||m.st,
-       case (select v from cfg where k='od42') when 'none' then m.r::int = 0 else m.r::int > 0 end,
+       case (select v from cfg where k='od42')
+         when 'none' then m.r::int = 0
+         when 'v3'   then (m.st = 'S') = (m.r::int > 0)
+         else m.r::int > 0 end,
        'rows='||m.r
   from mx m join surf s on s.tbl = m.tbl
  where m.op = 'read' and m.st in ('S','E') and s.kind = 'keyed'
-   and (select v from cfg where k='od42') in ('none','history');
+   and (select v from cfg where k='od42') in ('none','history','v3');
 
 -- Output -----------------------------------------------------------------------------------
 select 'INFO|M|'||m.tbl||'|'||m.op||'|'||m.st||'|'||m.r from mx m order by m.tbl, m.op, m.st;
