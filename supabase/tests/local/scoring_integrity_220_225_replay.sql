@@ -1,4 +1,4 @@
--- Migrations 220-224 regression: decision-free scoring integrity (Phase 5 scoring workstream).
+-- Migrations 220-225 regression: decision-free scoring integrity (Phase 5 scoring workstream).
 -- LOCAL REPLAY only (loopback scratch DB). One transaction, always ROLLED BACK.
 --
 --   220  score tables are written only by the server (no client INSERT/UPDATE/DELETE/TRUNCATE grant)
@@ -10,11 +10,14 @@
 --        and a member writes only (about) today's row
 --   224  challenge participation: a join starts at zero progress, progress is a finite non-negative
 --        number, and a participation is not moved to another challenge
+--   225  workout_logs: one log per workout session, bound by the server, written by the server when
+--        the session completes, never rewritten (review R3-8)
+--   R3-1 delete-then-redo: deleting evidence and redoing it re-opens no award (rows DR1-DR4)
 --
 -- Every client call is issued as `authenticated` with JWT claims (RLS on), in the shipped app's
 -- own shape where it has one (score_engine.dart, cited per row), including the LEGACY shapes of
 -- builds before E4 (meal_log with a timestamp reference, book_session with the slot id).
--- On 000-219 the refusal rows FAIL: that is the reproduction. On 000-224 every row PASSes.
+-- On 000-219 the refusal rows FAIL: that is the reproduction. On 000-225 every row PASSes.
 -- Output: `PASS|id|detail` or `FAIL|id|detail` per assertion.
 
 \set ON_ERROR_STOP off
@@ -86,7 +89,9 @@ insert into auth.users(id,email) values
   ('a2200000-0000-0000-0000-0000000000a1','si-member@local'),
   ('a2200000-0000-0000-0000-0000000000a2','si-member2@local'),
   ('a2200000-0000-0000-0000-0000000000c1','si-coach@local'),
-  ('a2200000-0000-0000-0000-0000000000e1','si-vendor@local')
+  ('a2200000-0000-0000-0000-0000000000e1','si-vendor@local'),
+  ('a2200000-0000-0000-0000-0000000000a3','si-worker@local'),
+  ('a2200000-0000-0000-0000-0000000000a4','si-nosession@local')
 on conflict (id) do nothing;
 update public.user_profiles set role='coach'  where id='a2200000-0000-0000-0000-0000000000c1';
 update public.user_profiles set role='vendor' where id='a2200000-0000-0000-0000-0000000000e1';
@@ -331,6 +336,26 @@ begin
   r2 := pg_temp.aw(M2, 'workouts', 'workout_complete', 25, 'workout', 'wk-m2', 'workout_complete:wk-m2');
   insert into res values ('P03 a penalty cannot occupy an award''s dedup key', r2 = 'ok:25', r||' / '||r2);
 
+  -- DR delete-then-redo (review R3-1): deleting evidence and doing it again re-opens no award
+  l0 := pg_temp.life(M);
+  x  := pg_temp.run_as(M, format('delete from public.workout_sessions where id=%L returning 1', s_done));
+  insert into public.workout_sessions(user_id,workout_id,workout_title,status,started_at) values (M,'wk-done','Legs','completed',now());
+  r  := pg_temp.aw(M, 'workouts', 'workout_complete', 25, 'workout', 'wk-done', 'workout_complete:wk-done');
+  insert into res values ('DR1 delete a completed session and redo the workout: workout_complete does not pay again', r = 'ok:0' and pg_temp.life(M) = l0, 'delete='||x||' award='||r);
+  x  := pg_temp.run_as(M, format('delete from public.coaching_calls where id=%L returning 1', call_new));
+  insert into public.coaching_calls(client_id,coach_id,availability_slot_id,scheduled_at,status)
+    values (M, K, 'a2200000-0000-0000-0000-0000000005a1', now()+interval '2 days', 'scheduled') returning id::text into r2;
+  r  := pg_temp.aw(M, 'coaching', 'book_session', 15, 'call', r2, 'book:a2200000-0000-0000-0000-0000000005a1');
+  insert into res values ('DR2 delete a booked call and re-book the same slot: book_session does not pay again', r = 'ok:0' and pg_temp.life(M) = l0, 'delete='||x||' award='||r);
+  x  := pg_temp.run_as(M, format('delete from public.challenge_participants where user_id=%L and challenge_id=%L returning 1', M, CH));
+  r2 := pg_temp.run_as(M, format('insert into public.challenge_participants(challenge_id,user_id,current_progress) values (%L,%L,0) returning 1', CH, M));
+  r  := pg_temp.aw(M, 'challenges', 'challenge_join', 25, 'challenge', CH::text, 'challenge_join:'||CH);
+  insert into res values ('DR3 leave and re-join a challenge: challenge_join does not pay again', r = 'ok:0' and pg_temp.life(M) = l0, 'delete='||x||' rejoin='||r2||' award='||r);
+  x  := pg_temp.run_as(M, format('delete from public.habit_logs where habit_id=%L returning 1', hab));
+  insert into public.habit_logs(habit_id,user_id,logged_date,completed) values (hab, M, (now() at time zone 'UTC')::date, true);
+  r  := pg_temp.aw(M, 'habits', 'habit_complete', 5, 'habit', hab::text, 'habit:'||hab||':'||pg_temp.d(0));
+  insert into res values ('DR4 delete and re-log today''s habit: habit_complete does not pay again', r = 'ok:0' and pg_temp.life(M) = l0, 'delete='||x||' award='||r);
+
   -- T totals stay the sum of the events
   select ((select lifetime_score from public.user_scores where user_id=M) = greatest(0,(select sum(points) from public.score_events where user_id=M))
      and (select current_cycle_score from public.user_scores where user_id=M) = (select score from public.score_cycles where user_id=M and period=to_char(now(),'YYYY-MM')))::int
@@ -448,6 +473,62 @@ begin
   insert into res values ('J04 a participation is not moved to another challenge, and its join time is fixed', r like '42501%' and r2 = 'ok:'||(now()::date)::text, r||' / '||r2);
   r := pg_temp.run_as(M2, format($q$insert into public.challenge_participants(challenge_id,user_id,current_progress) values (%L,%L,3) on conflict (challenge_id,user_id) do update set current_progress = excluded.current_progress returning current_progress::text$q$, CH2, M2));
   insert into res values ('J05 updateProgress''s upsert on an existing participation still works (positive control)', r = 'ok:3', r);
+end $$;
+
+-- ============================================================================================
+-- 225 · workout_logs follow the server-owned session (review R3-8)
+-- ============================================================================================
+do $$
+declare
+  W  constant uuid := 'a2200000-0000-0000-0000-0000000000a3';
+  W2 constant uuid := 'a2200000-0000-0000-0000-0000000000a4';
+  M  constant uuid := 'a2200000-0000-0000-0000-0000000000a1';
+  S1 constant uuid := 'a2200000-0000-0000-0000-00000000d101';
+  S2 constant uuid := 'a2200000-0000-0000-0000-00000000d102';
+  S3 constant uuid := 'a2200000-0000-0000-0000-00000000d103';
+  -- workout_service.dart logWorkout's exact insert (the app writes completed_at itself)
+  ins constant text := $q$insert into public.workout_logs(user_id,workout_title,duration_minutes,calories_burned,category,notes,completed_at)
+                           values (%L,%L,%s,160,'Strength','','2020-01-01T00:00:00Z') returning 1$q$;
+  -- WorkoutSessionManager.completeSession's update
+  fin constant text := $q$update public.workout_sessions set status='completed', completed_at=now(), duration_seconds=1200, idle_seconds=0, calories_burned=160 where id=%L returning 1$q$;
+  r text; r2 text; x text; n int;
+begin
+  insert into public.workout_sessions(id,user_id,workout_id,workout_title,status,started_at)
+    values (S1, W, 'wk-a', 'Legs', 'in_progress', now()-interval '20 minutes');
+  -- WL1/WL2/WL6 the app's finish order: logWorkout while the session is open (twice: a double tap), then completeSession
+  r  := pg_temp.run_as(W, format(ins, W, 'Legs', 600));
+  r2 := pg_temp.run_as(W, format(ins, W, 'Legs', 600));
+  x  := pg_temp.run_as(W, format(fin, S1));
+  select count(*) into n from public.workout_logs where user_id=W;
+  select string_agg(coalesce(to_jsonb(l)->>'session_id','NULL')||'@'||(l.completed_at > now() - interval '1 minute')||'/'||l.duration_minutes, ',') into x
+    from public.workout_logs l where l.user_id=W;
+  insert into res values ('WL1 the app''s finish files ONE log bound to its session, at the server''s time', n = 1 and x like S1::text||'@true/%', r||' / '||r2||' logs='||n||' '||coalesce(x,'none'));
+  insert into res values ('WL2 a second logWorkout for the same session (double tap / retry) files nothing more', n = 1, 'logs='||n);
+  insert into res values ('WL6 the logged duration is capped at the session''s server-measured minutes (600 sent, 20 elapsed)', x like '%/20' or x like '%/19', coalesce(x,'none'));
+  -- WL3 the log write failed (nothing filed) but the session completed: the server files it
+  insert into public.workout_sessions(id,user_id,workout_id,workout_title,status,started_at)
+    values (S2, W, 'wk-b', 'Arms', 'in_progress', now()-interval '10 minutes');
+  x := pg_temp.run_as(W, format(fin, S2));
+  select count(*) into n from public.workout_logs l where l.user_id=W and to_jsonb(l)->>'session_id' = S2::text;
+  insert into res values ('WL3 a session completed without the app''s log still gets exactly one log, from the server', n = 1, x||' logs_for_session='||n);
+  -- WL4 Finish pressed again after completion: the log is a retry and files nothing
+  r := pg_temp.run_as(W, format(ins, W, 'Arms', 10));
+  select count(*) into n from public.workout_logs where user_id=W;
+  insert into res values ('WL4 a retried logWorkout after the session completed files nothing more', n = 2, r||' logs='||n);
+  -- WL5 a filed log is not rewritten
+  r := pg_temp.run_as(W, format('update public.workout_logs set duration_minutes=9999 where user_id=%L returning 1', W));
+  select max(duration_minutes) into n from public.workout_logs where user_id=W;
+  insert into res values ('WL5 a member cannot rewrite a filed log (duration 9999)', n < 9999 and r not like 'ok:1%', r||' max='||n);
+  -- WL7 a client cannot bind its log to another session (here: another member's)
+  insert into public.workout_sessions(id,user_id,workout_id,workout_title,status,started_at)
+    values (S3, W, 'wk-c', 'Core', 'in_progress', now()-interval '5 minutes');
+  r := pg_temp.run_as(W, format($q$insert into public.workout_logs(user_id,workout_title,duration_minutes,session_id) values (%L,'Core',5,(select id from public.workout_sessions where user_id=%L limit 1)) returning coalesce(session_id::text,'NULL')$q$, W, M));
+  insert into res values ('WL7 the server names the session a log records (a client-sent session_id is replaced)', r = 'ok:'||S3::text, r);
+  -- WL8 / WL9 positive controls: the member reads its logs; a member with no session still files (S-07: owner)
+  r := pg_temp.run_as(W, 'select count(*)::text from public.workout_logs');
+  r2 := pg_temp.run_as(W2, format(ins, W2, 'Walk', 30));
+  insert into res values ('WL8 the member reads its own logs (positive control)', r = 'ok:3', r);
+  insert into res values ('WL9 a session-less log is still accepted, as before (owner decision S-07; positive control)', r2 = 'ok:1', r2);
 end $$;
 
 -- ============================================================================================

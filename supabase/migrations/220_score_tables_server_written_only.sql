@@ -4,7 +4,7 @@
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under environments.qa.pending["220"].
 -- Depends on: 035 (score tables), 116/117 (their read policies). No function, policy or data change.
 --
--- THE DEFECT (supabase/tests/local/scoring_integrity_220_224_replay.sql, rows S01 and S04)
+-- THE DEFECT (supabase/tests/local/scoring_integrity_220_225_replay.sql, rows S01 and S04)
 --   score_events, score_cycles, user_scores, user_badges and badges are derived, server-written
 --   tables: every write is award_points / penalize_points (SECURITY DEFINER, as the owner). RLS has
 --   no write policy on any of them, so a client INSERT/UPDATE/DELETE is already refused -- but the

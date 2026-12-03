@@ -10,7 +10,7 @@
 --   207 + 215 (workout session lifecycle is the server's), 217 (client action items), 221 (the
 --   minimum-app-build gate, called first; OFF by default).
 --
--- THE DEFECT (supabase/tests/local/scoring_integrity_220_224_replay.sql, rows A01-A11, W01-W05, N01-N03,
+-- THE DEFECT (supabase/tests/local/scoring_integrity_220_225_replay.sql, rows A01-A11, W01-W05, N01-N03,
 --   HB1-HB2, C01, E01-E02, G01-G03, I01, B01-B04, P01-P03; every refusal row FAILs on 000-219):
 --   award_points(p_category, p_action, p_points, p_ref_type, p_ref_id, p_dedup_key) is granted to
 --   every signed-in member and trusts all six arguments: the points (1,000,000 in one call), the

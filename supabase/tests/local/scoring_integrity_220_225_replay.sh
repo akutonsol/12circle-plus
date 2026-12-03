@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Runs scoring_integrity_220_224_replay.sql (+ three concurrency rows) against a LOOPBACK scratch replay.
+# Runs scoring_integrity_220_225_replay.sql (+ three concurrency rows) against a LOOPBACK scratch replay.
 # LOCAL EVIDENCE ONLY. Refuses any non-loopback target and any QA/production credential.
 #
-#   scoring_integrity_220_224_replay.sh              run against an existing replay ($QAX_DB, default lr)
-#   scoring_integrity_220_224_replay.sh --build NNN  first (re)build $QAX_DB from shim.sql + migrations 000-NNN
+#   scoring_integrity_220_225_replay.sh              run against an existing replay ($QAX_DB, default lr)
+#   scoring_integrity_220_225_replay.sh --build NNN  first (re)build $QAX_DB from shim.sql + migrations 000-NNN
 #                                            (NNN=219 is the pre-fix replay -- the refusal rows FAIL, which
-#                                            is the reproduction -- and NNN=224 the post-fix one)
+#                                            is the reproduction -- and NNN=225 the post-fix one)
 #
 #   exit 0 every assertion PASSed   1 an assertion FAILed   2 a credential is set
 #   3 no server   5 psql failed   6 too few results   7 build failed
@@ -20,7 +20,7 @@ DB="${QAX_DB:-lr}"
 "${PSQL[@]}" -c 'select 1' postgres >/dev/null 2>&1 || { echo "NO-SERVER|127.0.0.1 unreachable" >&2; exit 3; }
 
 if [[ "${1:-}" == "--build" ]]; then
-  through="${2:?--build needs a migration version, e.g. 224}"
+  through="${2:?--build needs a migration version, e.g. 225}"
   "${PSQL[@]}" -c "drop database if exists $DB" -c "create database $DB" postgres >/dev/null
   "${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$HERE/shim.sql" "$DB" >/dev/null 2>&1 || { echo "BUILD|shim.sql failed" >&2; exit 7; }
   "${PSQL[@]}" -v ON_ERROR_STOP=1 "$DB" >/dev/null <<'SQL' || { echo "BUILD|default privileges failed" >&2; exit 7; }
@@ -37,7 +37,7 @@ SQL
   echo "BUILT|$DB = shim + platform default privileges + migrations 000-$through"
 fi
 
-out=$("${PSQL[@]}" -f "$HERE/scoring_integrity_220_224_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
+out=$("${PSQL[@]}" -f "$HERE/scoring_integrity_220_225_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
 if grep -q 'ERROR' <<<"$out"; then grep 'ERROR' <<<"$out" | head -5 >&2; echo "PSQL-ERROR|a statement outside run_as() failed" >&2; exit 5; fi
 res=$(printf '%s\n' "$out" | grep -E '^(PASS|FAIL)\|' || true)
 
@@ -87,6 +87,6 @@ res+=$'\n'"$ok|K3 two meals, four racing legacy meal awards: exactly two paid|me
 
 printf '%s\n' "$res"
 n=$(printf '%s\n' "$res" | grep -c . || true)
-(( n >= ${MIN_RESULTS:-63} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
+(( n >= ${MIN_RESULTS:-76} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
 ! printf '%s\n' "$res" | grep -q '^FAIL|' || exit 1
 echo "ALL $n PASSED"

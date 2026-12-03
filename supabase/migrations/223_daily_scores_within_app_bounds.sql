@@ -5,7 +5,7 @@
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under environments.qa.pending["223"].
 -- Depends on: 001 (daily_scores, "users manage own scores" FOR ALL), 136 (coach read policy).
 --
--- THE DEFECT (supabase/tests/local/scoring_integrity_220_224_replay.sql, rows D01-D07)
+-- THE DEFECT (supabase/tests/local/scoring_integrity_220_225_replay.sql, rows D01-D07)
 --   daily_scores is written by the member's app (coach/data/score_service.dart _updatePointsOf: a
 --   read-merge-upsert of five components and their total) under "users manage own scores" FOR ALL,
 --   and read by the member's coach (dashboard, coach leaderboard, compliance). Nothing bounds it: a
