@@ -50,11 +50,13 @@ class _StrengthProgressionScreenState extends ConsumerState<StrengthProgressionS
             Row(children: [
               NamedIconButton(
                 label: 'Back',
-                onTap: () => context.pop(),
+                // P5-APP-05: opened with go (or cold), there is nothing to pop.
+                onTap: () => context.canPop() ? context.pop() : context.go('/train'),
                 child: const Icon(Icons.arrow_back_ios_new_rounded, color: _primary, size: 20)),
               const SizedBox(width: 14),
-              const Text('Strength Progression',
-                style: TextStyle(color: _white, fontSize: 20, fontWeight: FontWeight.w700)),
+              const Expanded(child: Text('Strength Progression',
+                maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: _white, fontSize: 20, fontWeight: FontWeight.w700))),
             ]),
             const SizedBox(height: 4),
             Text('Track your personal records over time',
