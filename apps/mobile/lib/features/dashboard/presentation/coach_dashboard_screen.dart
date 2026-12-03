@@ -57,6 +57,9 @@ const _notifMaxRetry = Duration(minutes: 1);
 /// .streamNotifications), the stream is opened again when it ends, backing off
 /// while it keeps failing; the error still reaches the consumers in between,
 /// and `ref.invalidate` (the sheet's Try again) opens a fresh one at once.
+/// How many of the coach's newest notifications the dashboard keeps live (N9).
+const coachNotificationsShown = 50;
+
 final coachNotificationsProvider = StreamProvider<List<Map<String, dynamic>>>((ref) {
   // QAX-SES-01: recompute for whoever is signed in now, not whoever was.
   // P0-FL-59f: by id only, and the rows are marked as theirs.
@@ -69,6 +72,9 @@ final coachNotificationsProvider = StreamProvider<List<Map<String, dynamic>>>((r
         .stream(primaryKey: ['id'])
         .eq('recipient_id', uid)
         .order('created_at', ascending: false)
+        // N9 · bounded: the newest [coachNotificationsShown], newest first. It
+        // read EVERY notice the coach ever had, on open and on each reconnect.
+        .limit(coachNotificationsShown)
         .map((rows) => ownedBy(owner, List<Map<String, dynamic>>.from(rows))),
     origin: 'coachNotificationsProvider',
   ).handleError((Object e, StackTrace st) {
@@ -196,12 +202,17 @@ final coachClientsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) as
         .from('workout_program_assignments')
         .select('client_id, workout_programs(name)')
         .inFilter('client_id', clientIds)
-        .eq('status', 'active');
-    final programOf = <String, String>{
-      for (final a in (assigned as List))
-        a['client_id'] as String:
-            ((a['workout_programs'] as Map?)?['name'] as String?) ?? 'Program',
-    };
+        .eq('status', 'active')
+        // N6 · newest assignment first (ties by id), and the FIRST one per
+        // client is kept: with two active assignments the roster named
+        // whichever row the server happened to return last.
+        .order('assigned_at', ascending: false)
+        .order('id', ascending: false);
+    final programOf = <String, String>{};
+    for (final a in (assigned as List)) {
+      programOf.putIfAbsent(a['client_id'] as String,
+          () => ((a['workout_programs'] as Map?)?['name'] as String?) ?? 'Program');
+    }
     return [
       for (final c in List<Map<String, dynamic>>.from(data))
         {...c, 'program_name': programOf[c['id']]},

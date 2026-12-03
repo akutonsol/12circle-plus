@@ -183,7 +183,9 @@ class ScoreEngine {
   }
 
   Future<List<Map<String, dynamic>>> allBadges() async {
-    final rows = await _db.from('badges').select().order('sort_order');
+    // N8 · ascending, stated: postgrest-dart orders DESCENDING when `ascending`
+    // is omitted, so the badge shelf was listed last-to-first.
+    final rows = await _db.from('badges').select().order('sort_order', ascending: true);
     return List<Map<String, dynamic>>.from(rows);
   }
 

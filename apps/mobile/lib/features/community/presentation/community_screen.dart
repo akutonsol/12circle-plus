@@ -11,7 +11,7 @@ import '../../../shared/theme/app_background.dart';
 import '../../../core/animations/app_animations.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart'
     show couldntMessage;
-import '../data/models/post_model.dart' show PostType;
+import '../data/models/post_model.dart' show CommunityPost, PostType;
 import '../domain/community_provider.dart';
 import '../domain/post_type_choice.dart';
 import 'widgets/create_post_sheet.dart';
@@ -255,11 +255,7 @@ class _CommunityScreenState extends ConsumerState<CommunityScreen>
                 data: (posts) => posts.isEmpty
                   ? const Center(child: Text('No posts yet. Be the first to share!',
                       style: TextStyle(color: AppColors.textTertiary, fontSize: 14)))
-                  : ListView.builder(
-                      padding: const EdgeInsets.symmetric(horizontal: 24),
-                      itemCount: posts.length,
-                      itemBuilder: (context, index) => PostCard(post: posts[index], index: index),
-                    ),
+                  : _FeedList(posts: posts),
               ),
               ListView(
                 padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -574,4 +570,35 @@ class _LoadFailure extends StatelessWidget {
           ),
         ),
       );
+}
+
+/// The feed, newest first, with a "Load more posts" footer while older posts
+/// may remain (N5; the same footer as Workout History's "Show older sessions").
+class _FeedList extends ConsumerWidget {
+  final List<CommunityPost> posts;
+  const _FeedList({required this.posts});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final feed = ref.watch(postNotifierProvider.notifier);
+    final more = feed.hasMore;
+    return ListView.builder(
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      itemCount: posts.length + (more ? 1 : 0),
+      itemBuilder: (context, index) => index < posts.length
+          ? PostCard(post: posts[index], index: index)
+          : Center(
+              child: feed.loadingMore
+                  ? const Padding(
+                      padding: EdgeInsets.all(12),
+                      child: SizedBox(width: 20, height: 20,
+                        child: CircularProgressIndicator(
+                          color: AppColors.purple, strokeWidth: 2)))
+                  : TextButton(
+                      onPressed: () => ref.read(postNotifierProvider.notifier).loadMore(),
+                      child: const Text('Load more posts',
+                        style: TextStyle(color: AppColors.purple,
+                          fontWeight: FontWeight.w600)))),
+    );
+  }
 }

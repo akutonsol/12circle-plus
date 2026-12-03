@@ -1128,10 +1128,27 @@ class CustomExerciseService {
   ///
   /// null = no such row. P0-FL-50a · a failed read throws (after being
   /// recorded) instead of looking like "nothing to refresh".
+  ///
+  /// N11 · a slug is unique per author (`uq_custom_exercises_coach_slug`), not
+  /// overall, so a private copy can share a global exercise's slug.
+  /// `maybeSingle()` then threw on the two rows. Now: the caller's own row,
+  /// else the global one, else the newest other row visible -- never a throw
+  /// for there being more than one.
   Future<ExerciseDetail?> getExerciseBySlug(String slug) async {
     try {
-      final row = await _db.from('custom_exercises').select().eq('slug', slug).maybeSingle();
-      return row == null ? null : ExerciseDetail.fromJson(row);
+      final rows = List<Map<String, dynamic>>.from(await _db
+          .from('custom_exercises')
+          .select()
+          .eq('slug', slug)
+          .order('created_at', ascending: false)
+          .order('id', ascending: true)
+          .limit(50));
+      if (rows.isEmpty) return null;
+      final uid = _uid;
+      final row = rows.firstWhere((r) => uid != null && r['coach_id'] == uid,
+          orElse: () => rows.firstWhere((r) => r['visibility'] == 'global',
+              orElse: () => rows.first));
+      return ExerciseDetail.fromJson(row);
     } catch (e, st) {
       reportError('CustomExerciseService.getExerciseBySlug', e, st);
       rethrow;

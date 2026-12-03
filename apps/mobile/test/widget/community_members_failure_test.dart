@@ -107,7 +107,7 @@ class _Feed extends LiveCommunityService {
   int reads = 0;
   final written = <String>[];
   @override
-  Future<List<CommunityPost>> getPosts({int limit = 30}) async {
+  Future<List<CommunityPost>> getPosts({int limit = 30, CommunityPost? before}) async {
     reads++;
     if (fails) throw Exception('feed read failed');
     return written.map(_post).toList();

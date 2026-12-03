@@ -70,7 +70,7 @@ class _Svc extends LiveCommunityService {
   Completer<void>? joinGate;
   final calls = <String>[];
   @override
-  Future<List<CommunityPost>> getPosts({int limit = 30}) async => const [];
+  Future<List<CommunityPost>> getPosts({int limit = 30, CommunityPost? before}) async => const [];
   @override
   Future<bool> joinGroup(String groupId) async {
     calls.add('join:$groupId');
