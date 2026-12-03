@@ -1,14 +1,14 @@
 {
   "summary": {
-    "authored": 211,
-    "range": "000–210",
+    "authored": 214,
+    "range": "000–213",
     "planAssignedRange": "123-131",
     "planFloor": 132,
     "qaRef": "eyqtldjqpgpljlqvpowh",
     "appliedThrough": 192,
     "preProgramme": 123,
     "preAssigned": 9,
-    "outsideByRule": 79,
+    "outsideByRule": 82,
     "unexplained": 0,
     "contiguous": true,
     "allDeclared": true
@@ -1488,6 +1488,27 @@
     {
       "migration": "210",
       "file": "supabase/migrations/210_published_exercise_media_binding.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "211",
+      "file": "supabase/migrations/211_coaching_call_time_is_the_slots.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "212",
+      "file": "supabase/migrations/212_coach_availability_is_coaches.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "213",
+      "file": "supabase/migrations/213_team_membership_audit_no_client_id.sql",
       "inManifest": true,
       "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
       "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
