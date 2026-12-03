@@ -39,8 +39,20 @@ supabase functions deploy stripe-webhook --no-verify-jwt   # Stripe sends no Sup
 2. Stripe → Developers → Webhooks → Add endpoint → paste that URL.
 3. Select events:
    - `checkout.session.completed`
+   - `checkout.session.async_payment_succeeded`
+   - `checkout.session.async_payment_failed`
    - `customer.subscription.updated`
    - `customer.subscription.deleted`
+
+   The two `async_payment_*` events are REQUIRED once the webhook build that uses migration 208
+   is deployed: a session that completes `unpaid` (ACH, SEPA and other delayed methods, if the
+   account offers them) grants nothing at completion and is granted only when
+   `checkout.session.async_payment_succeeded` arrives. Without that subscription such a customer
+   pays and never receives access (the session stays `awaiting_payment` in
+   `public.stripe_checkout_ledger`). Apply migration 208 before deploying that build.
+   Ops: `select * from public.stripe_checkout_ledger where needs_review` lists purchases where
+   money was taken but something was not granted (with the reason); what to do about each is an
+   owner/ops decision.
 4. Copy the signing secret (`whsec_…`) and set it:
 ```bash
 supabase secrets set STRIPE_WEBHOOK_SECRET=whsec_REPLACE_ME

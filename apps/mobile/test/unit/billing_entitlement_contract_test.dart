@@ -58,6 +58,13 @@ Directory _repoRoot() {
 String _edgeFn(String name) =>
     File('${_repoRoot().path}/supabase/functions/$name/index.ts').readAsStringSync();
 
+/// stripe-webhook's checkout grants live in checkout_fulfilment.mjs (moved out
+/// of index.ts on 2026-12-03 so they are unit-tested); index.ts imports it and
+/// hands it every checkout event. Pins on WHAT the webhook grants read both.
+String _stripeWebhookSource() =>
+    '${_edgeFn('stripe-webhook')}\n'
+    '${File('${_repoRoot().path}/supabase/functions/stripe-webhook/checkout_fulfilment.mjs').readAsStringSync()}';
+
 String _migration(int n) {
   final dir = Directory('${_repoRoot().path}/supabase/migrations');
   for (final f in dir.listSync().whereType<File>()) {
@@ -132,7 +139,7 @@ void main() {
     });
 
     test('the webhook classifies every recurring kind create-checkout can emit', () {
-      final hook = _edgeFn('stripe-webhook');
+      final hook = _stripeWebhookSource();
       // create-checkout emits `package_monthly` (not `package`) for the
       // recurring package leg; the webhook must classify it as a subscription
       // or a monthly coaching plan silently grants nothing.
@@ -217,7 +224,7 @@ void main() {
     test('the paywall copy and the webhook limits map agree', () {
       final ui = _mobileFile(
           'lib/features/payments/presentation/coach_plan_screen.dart');
-      final hook = _edgeFn('stripe-webhook');
+      final hook = _stripeWebhookSource();
 
       expect(ui, contains('Up to 25 clients'));
       expect(ui, contains('Up to 100 clients'));
@@ -308,7 +315,10 @@ void main() {
   // ACTIVE GUARD — webhook surface vs. the endpoint it is configured against.
   // ══════════════════════════════════════════════════════════════════════════
   group('K/WEBHOOK — handled events and the documented subscription agree', () {
-    test('the handler switches on exactly three Stripe events', () {
+    // Widened 2026-12-03 (W2-PAY remediation): a Checkout session that completes
+    // 'unpaid' (delayed payment methods) now grants on the async success event
+    // and records the async failure, so those two events joined the set.
+    test('the handler switches on exactly five Stripe events', () {
       final hook = _edgeFn('stripe-webhook');
       final cases = RegExp(r"case '([a-z_.]+)':")
           .allMatches(hook)
@@ -318,6 +328,8 @@ void main() {
           cases,
           {
             'checkout.session.completed',
+            'checkout.session.async_payment_succeeded',
+            'checkout.session.async_payment_failed',
             'customer.subscription.updated',
             'customer.subscription.deleted',
           },
@@ -330,6 +342,8 @@ void main() {
       final runbook = _repoFile('supabase/STRIPE_SETUP.md');
       for (final ev in [
         'checkout.session.completed',
+        'checkout.session.async_payment_succeeded',
+        'checkout.session.async_payment_failed',
         'customer.subscription.updated',
         'customer.subscription.deleted',
       ]) {

@@ -96,7 +96,7 @@ evidence="EVIDENCE|the pre-204 read-then-upsert after a client end in between|fi
 drop
 
 if [[ $has_fn == 0 ]]; then
-  for id in W0 W1 W2 W3 W4 W5 W6; do res+=$'\n'"FAIL|$id|activate_paid_relationship does not exist (pre-204)"; done
+  for id in W0 W0b W1 W2 W3 W4 W5 W6; do res+=$'\n'"FAIL|$id|activate_paid_relationship does not exist (pre-204)"; done
 else
   # W1 the client's end holds the row; a purchase from before it arrives meanwhile -> the end stands
   copy active; out=$( (client_end 2 & sleep 0.5; activate "now() - interval '1 hour'" 0; wait) 2>&1 ); f=$(row)
@@ -148,11 +148,18 @@ SQL
   n=$("${PSQL[@]}" "$R" -c "select count(*) from pg_proc where proname='activate_paid_relationship'")
   [[ $err == *"requires migration 203"* && $n == 0 ]] && ok=PASS || ok=FAIL
   res+=$'\n'"$ok|W0 migration 204 refuses to apply without 203's trigger, and creates nothing|fn=$n"; drop
+  # W0b review A, A-3: a DISABLED 203 trigger is not 203 -- 204 refuses to apply there too
+  copy none
+  "${PSQL[@]}" "$R" >/dev/null 2>&1 -c "drop function public.activate_paid_relationship(uuid,uuid,timestamptz)" -c "alter table public.coach_client_relationships disable trigger trg_relationship_transitions"
+  err=$("${PSQL[@]}" -v ON_ERROR_STOP=1 -f "${M204:-$REPO/supabase/migrations/204_activate_paid_relationship_atomic.sql}" "$R" 2>&1) || true
+  n=$("${PSQL[@]}" "$R" -c "select count(*) from pg_proc where proname='activate_paid_relationship'")
+  [[ $err == *"requires migration 203"* && $n == 0 ]] && ok=PASS || ok=FAIL
+  res+=$'\n'"$ok|W0b migration 204 refuses to apply while 203's trigger exists but is DISABLED|fn=$n"; drop
 fi
 
 printf '%s\n' "$evidence"
 printf '%s\n' "$res"
 n=$(printf '%s\n' "$res" | grep -c . || true)
-(( n >= ${MIN_RESULTS:-28} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
+(( n >= ${MIN_RESULTS:-30} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
 ! printf '%s\n' "$res" | grep -q '^FAIL|' || exit 1
 echo "ALL $n PASSED"
