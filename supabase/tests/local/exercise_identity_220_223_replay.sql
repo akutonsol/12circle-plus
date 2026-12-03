@@ -229,6 +229,7 @@ begin
   perform pg_temp.run_as(C, format(ins, S, C, 'Zq Twin', 'e2200000-0000-0000-0000-00000000d001', 4, 100, true, 'pr:4'));
   perform pg_temp.run_as(C, format(ins, S, C, 'Zq Twin', null, 5, 150, true, 'pr:5'));
   x := pg_temp.v(format(key_of, 'pr:5'));
+  update public.notifications set created_at = now() - interval '3 hours' where recipient_id = C;  -- past the 2 h de-dup
   execute format(prs, C) into n;
   perform pg_temp.run_as(C, format(ins, S, C, 'Zq Twin', 'e2200000-0000-0000-0000-00000000d001', 6, 140, true, 'pr:6'));
   execute format(prs, C) into m;
