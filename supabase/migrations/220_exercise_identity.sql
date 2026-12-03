@@ -8,7 +8,7 @@
 -- only). Additive: one nullable column, functions, two triggers, two partial indexes, and a
 -- backfill that only fills NULLs. No existing value is rewritten; no id changes.
 --
--- THE DEFECT (supabase/tests/local/exercise_identity_220_222_replay.sql, rows ID*, PR*, PX*)
+-- THE DEFECT (supabase/tests/local/exercise_identity_220_223_replay.sql, rows ID*, PR*, PX*)
 --   Every reference to an exercise outside the library is its NAME:
 --   * workout_set_logs.exercise_id is untyped text holding a library uuid, a bundled Dart id
 --     ('ch1') or the prescription's instance id ('ex-bench-press-0') -- whatever the app's

@@ -1,5 +1,5 @@
--- Legacy data for the 220 backfill rows (BF*) of exercise_identity_220_222_replay.sql.
--- LOCAL REPLAY only. Loaded by exercise_identity_220_222_replay.sh --build on a scratch replay
+-- Legacy data for the 220 backfill rows (BF*) of exercise_identity_220_223_replay.sql.
+-- LOCAL REPLAY only. Loaded by exercise_identity_220_223_replay.sh --build on a scratch replay
 -- built through 219 (i.e. BEFORE 220-222 are applied), and COMMITTED there, so the backfill in
 -- 220 meets rows written the way the app writes them today: a name, and an `exercise_id` that
 -- is an instance id, a library uuid, or absent.

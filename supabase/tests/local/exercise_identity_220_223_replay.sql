@@ -6,10 +6,12 @@
 --        PR*  personal records by key: one exercise across spellings, legacy rows counted once,
 --             no re-announcement on a re-save or a cascade, PR flag read from the keyed row
 --        PX*  prescriptions and the plan generator carry exercise_id; 10 generator names do not
---        BF*  the backfill of legacy rows (needs exercise_identity_220_222_legacy.sql loaded
+--        BF*  the backfill of legacy rows (needs exercise_identity_220_223_legacy.sql loaded
 --             BEFORE 220 -- the .sh --build does that; without it these rows are TOO-FEW)
 --   221  RV*  no approval except a recorded human review; the decision audit; readiness
 --   222  SG*  platform slugs unique and present
+--   223  VW*  one readability rule: the `exercises` view, team exercises' children, and the
+--             non-SEC-R3 engine readers (rank_exercises, validate_week, movement_graph)
 --
 -- Client writes are issued as `authenticated` with JWT claims (RLS on); the service path as
 -- `service_role` with no JWT. Every refusal is checked by the table's state and has a positive
@@ -85,8 +87,17 @@ insert into auth.users(id,email) values
   ('e2200000-0000-0000-0000-0000000000c1','e220-coach@local'),
   ('e2200000-0000-0000-0000-0000000000e1','e220-editor@local'),
   ('e2200000-0000-0000-0000-0000000000a1','e220-admin@local'),
-  ('e2200000-0000-0000-0000-0000000000b3','e220-gen@local')
+  ('e2200000-0000-0000-0000-0000000000b3','e220-gen@local'),
+  ('e2200000-0000-0000-0000-0000000000c2','e220-coach2@local'),
+  ('e2200000-0000-0000-0000-0000000000b4','e220-member@local')
 on conflict (id) do nothing;
+update public.user_profiles set role='coach' where id='e2200000-0000-0000-0000-0000000000c2';
+do $elig$ begin if to_regclass('public.coach_eligibility') is not null then
+  execute $q$insert into public.coach_eligibility(coach_id, status) values
+               ('e2200000-0000-0000-0000-0000000000c1','approved')
+             on conflict (coach_id) do update set status = 'approved'$q$; end if; end $elig$;
+insert into public.coach_client_relationships(coach_id,client_id,status,initiated_by)
+values ('e2200000-0000-0000-0000-0000000000c1','e2200000-0000-0000-0000-0000000000b1','active','coach');
 update public.user_profiles set role='coach' where id='e2200000-0000-0000-0000-0000000000c1';
 update public.user_profiles set role='content_manager' where id='e2200000-0000-0000-0000-0000000000e1';
 update public.user_profiles set role='admin' where id='e2200000-0000-0000-0000-0000000000a1';
@@ -108,6 +119,18 @@ insert into public.custom_exercises(id,coach_id,name,slug,visibility,submission_
   ('e2200000-0000-0000-0000-00000000d008',null,'Zq-NoPR','zq-nopr','global','approved'),
   ('e2200000-0000-0000-0000-00000000d009','e2200000-0000-0000-0000-0000000000c1','Zq Coach Own','zq-coach-own','private',null);
 update public.custom_exercises set supports_pr_tracking=false where id='e2200000-0000-0000-0000-00000000d008';
+-- visibility fixtures (223): K2's private draft, K's team exercise with children, graph nodes
+insert into public.custom_exercises(id,coach_id,name,slug,visibility,submission_status,description,movement_pattern) values
+  ('e2200000-0000-0000-0000-00000000d020','e2200000-0000-0000-0000-0000000000c2','Zq K2 Secret Draft','zq-k2-secret','private',null,'secret notes','hip hinge'),
+  ('e2200000-0000-0000-0000-00000000d021','e2200000-0000-0000-0000-0000000000c1','Zq K Team Move','zq-k-team','team',null,'team notes',null);
+insert into public.exercise_media(exercise_id,media_type,url) values ('e2200000-0000-0000-0000-00000000d021','image','https://example.test/x.png');
+insert into public.exercise_tags(exercise_id,tag,tag_type) values ('e2200000-0000-0000-0000-00000000d021','zq','goal');
+insert into public.exercise_intelligence(exercise_id) values ('e2200000-0000-0000-0000-00000000d020');
+insert into public.movement_nodes(id,node_type,slug,name,ref_id) values
+  ('e2200000-0000-0000-0000-00000000e001','exercise','zq-k2-secret','Zq K2 Secret Draft','e2200000-0000-0000-0000-00000000d020'),
+  ('e2200000-0000-0000-0000-00000000e002','exercise','zq-exact-node','Zq Exact','e2200000-0000-0000-0000-00000000d005');
+insert into public.movement_edges(from_node,to_node,relationship) values
+  ('e2200000-0000-0000-0000-00000000e002','e2200000-0000-0000-0000-00000000e001','progression');
 
 do $t$
 declare
@@ -117,6 +140,8 @@ declare
   A uuid := 'e2200000-0000-0000-0000-0000000000a1';
   G uuid := 'e2200000-0000-0000-0000-0000000000b3';
   L uuid := 'e2200000-0000-0000-0000-0000000000b2';
+  K2 uuid := 'e2200000-0000-0000-0000-0000000000c2';
+  MEMB uuid := 'e2200000-0000-0000-0000-0000000000b4';
   S uuid := 'e2200000-0000-0000-0000-00000000a5b1';
   PUSH uuid; GOB uuid; BACK uuid; RDL uuid;
   r text; x text; x2 text; n int; m int; j jsonb;
@@ -354,6 +379,39 @@ begin
     '083 marked seeded rows "published" with no human review; readiness says so: '||x);
   x := pg_temp.val_as(E, '(select count(*)||''/''||count(*) filter (where total = reviewed + seeded + missing) from public.exercise_content_readiness_summary(false))');
   perform pg_temp.ok('RV16', x = '10/10', 'the summary has 10 fields and each adds up: '||x);
+
+  -- ── VW: one readability rule (223) ────────────────────────────────────────────────────
+  x := pg_temp.val_as(C, '(select count(*)||''/''||coalesce(max(description),''-'') from public.exercises where id=''e2200000-0000-0000-0000-00000000d020'')');
+  perform pg_temp.ok('VW01', x = '0/-', 'R3-3: another coach''s private draft is not readable through the exercises view: '||x);
+  x := pg_temp.val_as(C, format('(select count(*) from public.exercises where id=%L)', PUSH));
+  perform pg_temp.ok('VW02', x = '1', 'positive control: the published library reads through the view: '||x);
+  x := pg_temp.val_as(K2, '(select count(*) from public.exercises where id=''e2200000-0000-0000-0000-00000000d020'')')
+       || '/' || pg_temp.val_as(E, '(select count(*) from public.exercises where id=''e2200000-0000-0000-0000-00000000d020'')');
+  perform pg_temp.ok('VW03', x = '1/1', 'the owner and a content editor still read it through the view (owner/editor): '||x);
+  r := pg_temp.run_service('update public.exercises set ai_confidence=10 where id=''e2200000-0000-0000-0000-00000000d020''');
+  perform pg_temp.ok('VW04', r = 'ok/n=1', 'the service role (enrich functions) still reads and updates through the view: '||r);
+  x := pg_temp.val_as(C, '(select count(*) from public.custom_exercises where id=''e2200000-0000-0000-0000-00000000d021'')') || '/' ||
+       pg_temp.val_as(C, '(select count(*) from public.exercise_media where exercise_id=''e2200000-0000-0000-0000-00000000d021'')') || '/' ||
+       pg_temp.val_as(C, '(select count(*) from public.exercise_tags where exercise_id=''e2200000-0000-0000-0000-00000000d021'')');
+  perform pg_temp.ok('VW05', x = '1/1/1', 'R3-16: a coach''s client sees its team exercise AND its media and tags (row/media/tags): '||x);
+  x := pg_temp.val_as(MEMB, '(select count(*) from public.custom_exercises where id=''e2200000-0000-0000-0000-00000000d021'')') || '/' ||
+       pg_temp.val_as(MEMB, '(select count(*) from public.exercise_media where exercise_id=''e2200000-0000-0000-0000-00000000d021'')') || '/' ||
+       pg_temp.val_as(MEMB, '(select count(*) from public.exercises where id=''e2200000-0000-0000-0000-00000000d021'')');
+  perform pg_temp.ok('VW06', x = '0/0/0', 'a member who is not that coach''s client sees none of it (row/media/view): '||x);
+  x := pg_temp.val_as(A, '(select count(*) from public.custom_exercises where id=''e2200000-0000-0000-0000-00000000d020'')');
+  perform pg_temp.ok('VW07', x = '1', 'positive control: an admin still reads a private exercise: '||x);
+  x := pg_temp.val_as(C, '(select count(*) from public.rank_exercises(''{}''::jsonb, 50) r where r.exercise_id=''e2200000-0000-0000-0000-00000000d020'')');
+  perform pg_temp.ok('VW08', x = '0', 'R3-15: rank_exercises does not return another coach''s private exercise: '||x);
+  x := pg_temp.val_as(K2, '(select count(*) from public.rank_exercises(''{}''::jsonb, 50) r where r.exercise_id=''e2200000-0000-0000-0000-00000000d020'')');
+  perform pg_temp.ok('VW09', x = '1', 'positive control: its owner still ranks it: '||x);
+  x := pg_temp.val_as(C, '(public.movement_graph(''e2200000-0000-0000-0000-00000000d020'')->>''node'') is null');
+  perform pg_temp.ok('VW10', x = 'true', 'R3-15: movement_graph of an unreadable exercise is empty: '||x);
+  x := pg_temp.val_as(C, 'jsonb_array_length(public.movement_graph(''e2200000-0000-0000-0000-00000000d005'')->''relationships'')')
+       || '/' || pg_temp.val_as(K2, 'jsonb_array_length(public.movement_graph(''e2200000-0000-0000-0000-00000000d005'')->''relationships'')');
+  perform pg_temp.ok('VW11', x = '0/1', 'an edge to an unreadable exercise is dropped (member/owner of the target): '||x);
+  x := pg_temp.val_as(C, $q$(public.validate_week('[["e2200000-0000-0000-0000-00000000d020"],["e2200000-0000-0000-0000-00000000d020"]]'::jsonb)->>'spinal_days')$q$)
+       || '/' || pg_temp.val_as(K2, $q$(public.validate_week('[["e2200000-0000-0000-0000-00000000d020"],["e2200000-0000-0000-0000-00000000d020"]]'::jsonb)->>'spinal_days')$q$);
+  perform pg_temp.ok('VW12', x = '0/2', 'R3-15: validate_week ignores an unreadable id (member/owner): '||x);
 
   -- ── SG: platform slugs ────────────────────────────────────────────────────────────────
   r := pg_temp.svc('insert into public.custom_exercises(coach_id,name,slug,visibility,submission_status) values (null,''Push-Up copy'',''push-up'',''global'',''approved'')');

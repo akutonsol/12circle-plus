@@ -1,14 +1,14 @@
 {
   "summary": {
-    "authored": 223,
-    "range": "000–222",
+    "authored": 224,
+    "range": "000–223",
     "planAssignedRange": "123-131",
     "planFloor": 132,
     "qaRef": "eyqtldjqpgpljlqvpowh",
     "appliedThrough": 192,
     "preProgramme": 123,
     "preAssigned": 9,
-    "outsideByRule": 91,
+    "outsideByRule": 92,
     "unexplained": 0,
     "contiguous": true,
     "allDeclared": true
@@ -1572,6 +1572,13 @@
     {
       "migration": "222",
       "file": "supabase/migrations/222_platform_exercise_slug_unique.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "223",
+      "file": "supabase/migrations/223_exercise_visibility_one_rule.sql",
       "inManifest": true,
       "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
       "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"

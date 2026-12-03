@@ -21,7 +21,7 @@
 --        client visibility of CONTENT is an owner decision (OD-34); this migration does not
 --        change who sees what.
 --
--- THE DEFECTS (supabase/tests/local/exercise_identity_220_222_replay.sql, rows RV*)
+-- THE DEFECTS (supabase/tests/local/exercise_identity_220_223_replay.sql, rows RV*)
 --   RV-1 enrich-exercise-content (service role) writes AI text with content_status 'approved'
 --        whenever the model reports confidence > 90 -- the model grades its own output and
 --        the row reads as approved with no human involved. (The function is fixed in this

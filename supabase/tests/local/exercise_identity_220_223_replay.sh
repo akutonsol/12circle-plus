@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Runs exercise_identity_220_222_replay.sql against a LOOPBACK scratch replay. LOCAL EVIDENCE ONLY.
+# Runs exercise_identity_220_223_replay.sql against a LOOPBACK scratch replay. LOCAL EVIDENCE ONLY.
 # Refuses any non-loopback target and any QA/production credential.
 #
-#   exercise_identity_220_222_replay.sh              run against an existing replay ($QAX_DB, default lr)
-#   exercise_identity_220_222_replay.sh --build NNN  first (re)build $QAX_DB from shim.sql + migrations
-#                                                    000-NNN, loading exercise_identity_220_222_legacy.sql
+#   exercise_identity_220_223_replay.sh              run against an existing replay ($QAX_DB, default lr)
+#   exercise_identity_220_223_replay.sh --build NNN  first (re)build $QAX_DB from shim.sql + migrations
+#                                                    000-NNN, loading exercise_identity_220_223_legacy.sql
 #                                                    (rows written the way the app writes them today)
 #                                                    after 219 and BEFORE 220, so 220's backfill meets
-#                                                    them. NNN=219 is the pre-fix replay -- the 220-222
-#                                                    rows FAIL, which is the reproduction -- and NNN=222
+#                                                    them. NNN=219 is the pre-fix replay -- the 220-223
+#                                                    rows FAIL, which is the reproduction -- and NNN=223
 #                                                    the post-fix one.
 #   After a --build through >= 222 it also proves 222's refusal: on a throw-away copy with a
 #   duplicated platform slug, applying 222 must fail and create nothing (row SG04).
@@ -47,13 +47,13 @@ alter default privileges in schema public grant all on functions to anon, authen
 SQL
   pre="$through"; [[ "$pre" > "219" ]] && pre="219"
   apply_range "" "$pre"
-  "${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$HERE/exercise_identity_220_222_legacy.sql" "$DB" >/dev/null 2>&1 \
+  "${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$HERE/exercise_identity_220_223_legacy.sql" "$DB" >/dev/null 2>&1 \
     || { echo "BUILD|legacy fixture failed" >&2; exit 7; }
   apply_range "$pre" "$through"
   echo "BUILT|$DB = shim + platform default privileges + migrations 000-$pre + legacy fixture + migrations to $through"
 fi
 
-out=$("${PSQL[@]}" -f "$HERE/exercise_identity_220_222_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
+out=$("${PSQL[@]}" -f "$HERE/exercise_identity_220_223_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
 if grep -q 'ERROR' <<<"$out"; then grep 'ERROR' <<<"$out" | head -5 >&2; echo "PSQL-ERROR|a statement outside the helpers failed" >&2; exit 5; fi
 res=$(printf '%s\n' "$out" | grep -E '^(PASS|FAIL)\|' || true)
 
@@ -79,6 +79,6 @@ fi
 
 printf '%s\n' "$res"
 n=$(printf '%s\n' "$res" | grep -c . || true)
-(( n >= ${MIN_RESULTS:-56} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
+(( n >= ${MIN_RESULTS:-68} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
 ! printf '%s\n' "$res" | grep -q '^FAIL|' || exit 1
 echo "ALL $n PASSED"

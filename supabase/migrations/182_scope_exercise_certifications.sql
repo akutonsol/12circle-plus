@@ -11,8 +11,11 @@
 -- `exercise_certifications` (086:14) declares no security_invoker, so it runs as
 -- its OWNER and `custom_exercises` RLS (005:45-62, 050:10-17) does not apply.
 -- It also reads `custom_exercises` DIRECTLY (086:33) -- NOT through the
--- `exercises` view -- so the existing QAX-SEC-06 fix for `exercises` cannot
--- close this, and this migration does not touch `exercises`.
+-- `exercises` view -- so a fix to `exercises` could not close this, and this
+-- migration does not touch `exercises`. (Correction, review R3-3, 2026-12-03:
+-- no QAX-SEC-06 fix for `exercises` existed as a migration -- only the simulation
+-- supabase/tests/qa_exhaustion/fixsim/QAX-SEC-06.sql. The view half is closed by
+-- migration 223_exercise_visibility_one_rule.sql.)
 --
 -- WHY THE PREDICATE LIVES IN THE VIEW BODY, NOT IN A GRANT:
 -- 112:35-51 sweeps EVERY view in public -- `REVOKE ALL ... FROM PUBLIC, anon,

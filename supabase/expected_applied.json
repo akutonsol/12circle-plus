@@ -166,7 +166,7 @@
           "gate": "Owner approval of the 194 batch; apply with 218. QA and production application NOT approved; credentials rotated first; no other live-qa job running."
         },
         "220": {
-          "reason": "OD-34 foundation: a stable exercise key. workout_set_logs.library_exercise_id (typed uuid FK, ON DELETE SET NULL) set by trigger from the app's existing write (exercise_id when it is a library uuid, else an exact/normalised unambiguous name match); personal records compared by key (legacy unkeyed rows of the same name counted once; no re-announcement on a re-save); prescriptions and the plan generator carry exercise_id; backfill fills NULLs only (ambiguous/unmatched stay NULL and are counted). Evidence: supabase/tests/local/exercise_identity_220_222_replay.sh.",
+          "reason": "OD-34 foundation: a stable exercise key. workout_set_logs.library_exercise_id (typed uuid FK, ON DELETE SET NULL) set by trigger from the app's existing write (exercise_id when it is a library uuid, else an exact/normalised unambiguous name match); personal records compared by key (legacy unkeyed rows of the same name counted once; no re-announcement on a re-save); prescriptions and the plan generator carry exercise_id; backfill fills NULLs only (ambiguous/unmatched stay NULL and are counted). Evidence: supabase/tests/local/exercise_identity_220_223_replay.sh.",
           "gate": "Owner approval (OD-34 stable identity; migration + backfill of set logs and program_workouts). QA and production application NOT approved; credentials rotated first; no other live-qa job running."
         },
         "221": {
@@ -176,6 +176,10 @@
         "222": {
           "reason": "OD-34 / D-APP-7: platform exercise slugs (coach_id NULL) unique and present -- the portable cross-environment key. Refuses (and creates nothing) if duplicates or blank slugs exist; merging duplicates is an owner decision.",
           "gate": "Owner approval (OD-34 unique slug). Separate from 220/221 so it can be held back. QA and production application NOT approved."
+        },
+        "223": {
+          "reason": "Review R3-3/R3-15/R3-16 (QAX-SEC-06 view half): one readability rule for exercises. exercise_readable() gains 005's team arm and is the single custom_exercises read policy; the `exercises` view carries exercise_readable OR is_content_editor OR a non-client role in its body (survives the 112 grant sweep); rank_exercises, validate_week and movement_graph stop returning exercises the caller cannot read. score_exercise/build_workout/generate_warmup (SEC-R3 engine path) untouched. Evidence: supabase/tests/local/exercise_identity_220_223_replay.sh rows VW*.",
+          "gate": "Owner approval of the P5 security batch. QA and production application NOT approved; credentials rotated first; no other live-qa job running."
         }
       }
     }
