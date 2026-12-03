@@ -300,6 +300,166 @@ begin
   perform pg_temp.inv('EDIT-4 the old, no longer referenced object can be cleaned up by the author', pg_temp.ok1(r), r);
 end $$;
 
+-- ══ review 4 (RV4-2/3/4/5): rows added with the in-place edit of 210 ══════════════════════════
+-- Fixtures (migration owner, as existing data):
+--   XN  A's, global + approved; carries image_url, a YouTube video_variant and a video_assets url
+--       in its own folder; its description and tags QUOTE outside URLs (not media).
+--   C1  A's, private, one child media row with an outside URL (added while private)
+--   C2  A's, private, a LEGACY child row pointing into another exercise's folder (pre-210 data)
+--   C3  A's, private, a child row with an empty URL
+--   C4  A's, private, a child row whose URL its video_variants carry (control)
+--   C5  A's, private, a child row in its own folder that the row does not carry
+insert into public.custom_exercises(id,coach_id,name,visibility,submission_status,image_url,video_variants,video_assets,description,tags) values
+  ('a2100000-0000-0000-0000-0000000000f1','a2050000-0000-0000-0000-0000000000a1','rv4 XN','global','approved',
+   'https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2100000-0000-0000-0000-0000000000f1/image.jpg',
+   '[{"url":"https://www.youtube.com/watch?v=abc","label":"Beginner","type":"youtube"}]',
+   '[{"url":"https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2100000-0000-0000-0000-0000000000f1/va.mp4","type":"demo"}]',
+   'Tip: see https://evil.example/x.mp4 for more', array['https://evil.example/t.mp4']);
+insert into public.custom_exercises(id,coach_id,name,visibility,submission_status,image_url,video_variants) values
+  ('a2100000-0000-0000-0000-0000000000c1','a2050000-0000-0000-0000-0000000000a1','rv4 C1','private',null,null,'[]'),
+  ('a2100000-0000-0000-0000-0000000000c2','a2050000-0000-0000-0000-0000000000a1','rv4 C2','private',null,null,'[]'),
+  ('a2100000-0000-0000-0000-0000000000c3','a2050000-0000-0000-0000-0000000000a1','rv4 C3','private',null,null,'[]'),
+  ('a2100000-0000-0000-0000-0000000000c4','a2050000-0000-0000-0000-0000000000a1','rv4 C4','private',null,null,
+   '[{"url":"https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2100000-0000-0000-0000-0000000000c4/v.mp4","label":"Tutorial","type":"upload"}]'),
+  ('a2100000-0000-0000-0000-0000000000c5','a2050000-0000-0000-0000-0000000000a1','rv4 C5','private',null,null,'[]');
+insert into public.exercise_media(exercise_id,media_type,url) values
+  ('a2100000-0000-0000-0000-0000000000c1','video','https://evil.example/pre.mp4'),
+  ('a2100000-0000-0000-0000-0000000000c3','video',''),
+  ('a2100000-0000-0000-0000-0000000000c4','video','https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2100000-0000-0000-0000-0000000000c4/v.mp4'),
+  ('a2100000-0000-0000-0000-0000000000c5','video','https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2100000-0000-0000-0000-0000000000c5/extra.mp4');
+set local session_replication_role = replica;
+insert into public.exercise_media(exercise_id,media_type,url) values
+  ('a2100000-0000-0000-0000-0000000000c2','video','https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2050000-0000-0000-0000-00000000a0aa/image.jpg');
+set local session_replication_role = origin;
+
+do $rv4$
+declare
+  A constant uuid := 'a2050000-0000-0000-0000-0000000000a1';
+  M constant uuid := 'a2050000-0000-0000-0000-0000000000e9';
+  idN constant text := 'a2100000-0000-0000-0000-0000000000f1';
+  idC1 constant text := 'a2100000-0000-0000-0000-0000000000c1';
+  idC2 constant text := 'a2100000-0000-0000-0000-0000000000c2';
+  idC3 constant text := 'a2100000-0000-0000-0000-0000000000c3';
+  idC4 constant text := 'a2100000-0000-0000-0000-0000000000c4';
+  idC5 constant text := 'a2100000-0000-0000-0000-0000000000c5';
+  idG constant text := 'a2050000-0000-0000-0000-00000000a0a9';
+  idA constant text := 'a2050000-0000-0000-0000-00000000a0aa';
+  idP constant text := 'a2050000-0000-0000-0000-00000000a0ff';
+  XN constant text := 'exercises/a2100000-0000-0000-0000-0000000000f1/';
+  XA constant text := 'exercises/a2050000-0000-0000-0000-00000000a0aa/';
+  XG constant text := 'exercises/a2050000-0000-0000-0000-00000000a0a9/';
+  H constant text := 'https://proj.supabase.co';
+  PUB constant text := 'https://proj.supabase.co/storage/v1/object/public/exercise-media/';
+  setimg constant text := 'update public.custom_exercises set image_url=%L where id=%L';
+  addm constant text := 'insert into public.exercise_media(exercise_id,media_type,url) values (%L,''video'',%L)';
+  pub_pending constant text := 'update public.custom_exercises set visibility=''global'', submission_status=''pending'' where id=%L';
+  pub_approved constant text := 'update public.custom_exercises set visibility=''global'', submission_status=''approved'' where id=%L';
+  refs text[]; labels text[]; i int; r text; ok boolean;
+begin
+  -- ── RV4-2: spellings a URL consumer normalises are judged as what they resolve to ─────────
+  refs := array[
+    H||'/storage/./v1/object/public/avatar%73/'||A||'/avatar.jpg',
+    H||'/%73torage/v1/object/public/exercise%2Dmedia/'||XA||'image.jpg',
+    H||'/storage//v1/object/public/coach-media/coach-transformations/'||A||'/1.jpg',
+    H||'/foo/storage/x/../v1/object/public/avatars/'||A||'/a.jpg',
+    H||'/%2573torage/v1/object/public/avatars/'||A||'/a.jpg',
+    H||'/storage\v1/object/public/avatars/'||A||'/a.jpg',
+    H||E'/sto\nrage/v1/object/public/avatars/'||A||'/a.jpg',
+    H||E'/%73torage/v1/object/public/exercise-me\tdia/'||XA||'image.jpg',
+    H||'/%73torage/v1/object/public/exercise%2Dmedia/%65xercises/'||substr(XN, 11)||'image.jpg'];
+  labels := array['dot segment + %73 (own avatar)','%73torage + exercise%2Dmedia (another exercise''s folder)',
+                  'repeated slash (own coach-media)','x/.. segment hiding the anchor (avatars)',
+                  'double-encoded %2573 (avatars)','backslash for slash (avatars)','newline inside the URL (avatars)',
+                  'tab inside the bucket name (another exercise''s folder)','escaped spelling of its OWN folder'];
+  for i in 1..array_length(refs,1) loop
+    r := pg_temp.probe(A, format(setimg, refs[i], idN));
+    perform pg_temp.inv('RV4-2-'||lpad(i::text,2,'0')||' non-canonical spelling refused (23514): '||labels[i], r = '23514', r);
+  end loop;
+  r := pg_temp.probe(A, format('update public.custom_exercises set video_variants=%L::jsonb where id=%L',
+        json_build_array(json_build_object('url', H||'/storage/./v1/object/public/avatars/'||A||'/a.mp4','type','upload'))::text, idN));
+  perform pg_temp.inv('RV4-2-10 a normalised foreign reference inside video_variants is refused (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format('insert into public.custom_exercises(coach_id,name,visibility,image_url) values (%L,''rv4 new'',''private'',%L)',
+        A, H||'/%73torage/v1/object/public/exercise%2Dmedia/'||XG||'image.jpg'));
+  perform pg_temp.inv('RV4-2-11 nor can a new exercise be created with one (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(addm, idA, H||'/%73torage/v1/object/public/exercise%2Dmedia/'||XG||'image.jpg'));
+  perform pg_temp.inv('RV4-2-12 nor can a media row carry one, even on a private exercise (23514)', r = '23514', r);
+  r := pg_temp.probe(M, format(setimg, H||'/storage/./v1/object/public/exercise-media/'||XG||'image.jpg', idP));
+  perform pg_temp.inv('RV4-2-13 content editors are bound too (admin, platform exercise, dot segment) (23514)', r = '23514', r);
+  -- malformed escapes: refused as non-canonical, never an unhandled error
+  r := pg_temp.probe(A, format(setimg, H||'/%73torage/v1/object/public/exercise%2Dmedia/'||XN||'image%G1.jpg', idN));
+  perform pg_temp.inv('RV4-2-M1 a malformed escape (%G1) in an escaped reference to its own folder is refused 23514', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, H||'/%73torage/v1/object/public/exercise%2Dmedia/'||XN||'image.jpg%', idN));
+  perform pg_temp.inv('RV4-2-M2 a lone trailing % is refused 23514', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, H||'/%73torage/v1/object/public/exercise%2Dmedia/'||XN||'image%00.jpg', idN));
+  perform pg_temp.inv('RV4-2-M3 an escaped NUL (%00) is refused 23514, not a decoding error', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, H||'/%73torage/v1/object/public/exercise%2Dmedia/'||XN||'image%C3%28.jpg', idN));
+  perform pg_temp.inv('RV4-2-M4 an escaped invalid UTF-8 sequence (%C3%28) is refused 23514', r = '23514', r);
+  begin
+    perform public.media_text_normalised(x)
+       from unnest(array['%', '%%', '%0', '%zz', '%00', '%FF%FE', '%%3%', repeat('%25', 50) || '41', E'\\..\\%2e%2E/', '']) x;
+    ok := true; r := 'no error';
+  exception when others then ok := false; r := sqlstate;
+  end;
+  perform pg_temp.inv('RV4-2-M5 media_text_normalised never raises on malformed or hostile escapes', ok, r);
+  -- controls: escapes and percent signs OUTSIDE storage references are not judged
+  r := pg_temp.probe(A, format('update public.custom_exercises set description=%L where id=%L', 'Push 100% effort, 50%zz, %00 and %', idN));
+  perform pg_temp.inv('CTL-RV4-2a a description with stray % / malformed escapes on a published exercise is accepted', pg_temp.ok1(r), r);
+  r := pg_temp.probe(A, format(setimg, PUB||XN||'image-v2.jpg?t=a%2F..%2Fb', idN));
+  perform pg_temp.inv('CTL-RV4-2b a canonical reference with an escaped query string is accepted', pg_temp.ok1(r), r);
+  r := pg_temp.probe(A, format('update public.custom_exercises set video_variants=%L::jsonb where id=%L',
+        '[{"url":"https://vimeo.com/123?h=a%20b","label":"Advanced","type":"vimeo"}]', idN));
+  perform pg_temp.inv('CTL-RV4-2c an outside URL with escapes is still not judged by 210', pg_temp.ok1(r), r);
+
+  -- ── RV4-3: publishing re-checks the media rows added while private ───────────────────────
+  r := pg_temp.probe(A, format(pub_pending, idC1));
+  perform pg_temp.inv('RV4-3-1 an exercise with an outside media row (added while private) cannot be submitted (42501)', r = '42501', r);
+  r := pg_temp.probe(A, format(pub_approved, idC1));
+  perform pg_temp.inv('RV4-3-2 nor published as approved (42501)', r = '42501', r);
+  r := pg_temp.probe(A, format(pub_pending, idC2));
+  perform pg_temp.inv('RV4-3-3 a LEGACY media row pointing into another exercise''s folder blocks publishing (23514)', r = '23514', r);
+  r := pg_temp.probe(M, format(pub_approved, idC2));
+  perform pg_temp.inv('RV4-3-4 ... for a content editor too (rule 1 binds everyone) (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(pub_pending, idC3));
+  perform pg_temp.inv('RV4-3-5 an empty-URL media row blocks publishing (42501)', r = '42501', r);
+  r := pg_temp.probe(A, format(pub_pending, idC5));
+  perform pg_temp.inv('RV4-3-6 an own-folder media row the record does not carry blocks publishing (42501)', r = '42501', r);
+  r := pg_temp.probe(A, format(pub_pending, idC4));
+  perform pg_temp.inv('CTL-RV4-3a an exercise whose media rows carry only its own URLs is submitted', pg_temp.ok1(r), r);
+  r := pg_temp.probe(M, format(pub_approved, idC1));
+  perform pg_temp.inv('CTL-RV4-3b a content editor may publish with an outside media row (rule 3 exempts editors)', pg_temp.ok1(r), r);
+  r := pg_temp.act(A, format('delete from public.exercise_media where exercise_id=%L', idC1));
+  perform pg_temp.inv('CTL-RV4-3c the author removes the outside media row of its private exercise', pg_temp.ok1(r), r);
+  r := pg_temp.act(A, format(pub_pending, idC1));
+  perform pg_temp.inv('CTL-RV4-3d ... and then submits it', pg_temp.ok1(r), r);
+
+  -- ── RV4-4: rule 3 is exact equality with a URL the record carries as media ───────────────
+  r := pg_temp.probe(A, format(addm, idN, 'https://evil.example/x.mp4'));
+  perform pg_temp.inv('RV4-4-1 a URL only QUOTED in the description is not carried media (42501)', r = '42501', r);
+  r := pg_temp.probe(A, format(addm, idN, 'https://evil.example/t.mp4'));
+  perform pg_temp.inv('RV4-4-2 nor one quoted in tags (42501)', r = '42501', r);
+  r := pg_temp.probe(A, format(addm, idN, ''));
+  perform pg_temp.inv('RV4-4-3 an empty URL is refused on a published exercise (42501)', r = '42501', r);
+  r := pg_temp.probe(A, format(addm, idN, 'https://www.youtube.com/watch?v=ab'));
+  perform pg_temp.inv('RV4-4-4 a PREFIX of a carried URL is not carried (42501)', r = '42501', r);
+  r := pg_temp.probe(A, format(addm, idN, PUB||XN||'image'));
+  perform pg_temp.inv('RV4-4-5 nor a prefix of its own image_url (42501)', r = '42501', r);
+  r := pg_temp.probe(A, format(addm, idN, PUB||XN||'image.jpg'));
+  perform pg_temp.inv('CTL-RV4-4a a media row equal to image_url is accepted', pg_temp.ok1(r), r);
+  r := pg_temp.probe(A, format(addm, idN, 'https://www.youtube.com/watch?v=abc'));
+  perform pg_temp.inv('CTL-RV4-4b a media row equal to a video_variants url is accepted', pg_temp.ok1(r), r);
+  r := pg_temp.probe(A, format(addm, idN, PUB||XN||'va.mp4'));
+  perform pg_temp.inv('CTL-RV4-4c a media row equal to a video_assets url is accepted', pg_temp.ok1(r), r);
+  r := pg_temp.probe(A, format('select public.sync_exercise_relations(%L::uuid, %L::jsonb)', idN,
+        json_build_object('primary_muscles', json_build_array('quads'),
+                          'video_assets', json_build_array(json_build_object('url', PUB||XN||'va.mp4', 'type', 'demo')))::text));
+  perform pg_temp.inv('CTL-RV4-4d the app''s sync (video_assets the record carries) still works on a published exercise', r like 'ok:%', r);
+
+  -- ── RV4-5 (not blocked; see 210's header): deleting media rows of a published exercise ───
+  r := pg_temp.probe(A, format('delete from public.exercise_media where exercise_id=%L', idG));
+  perform pg_temp.obs('OBS-RV4-5 the author deletes the media rows of its approved exercise (sync_exercise_relations does this on every save)',
+                      case when r like 'ok:%' and r <> 'ok:0' then 'ALLOWED' else 'REFUSED' end, r);
+end $rv4$;
+
 -- H: shim fidelity for what this harness relies on (Supabase Storage, see shim.sql)
 insert into res values ('H1 shim fidelity: (bucket_id, name) is unique for the current version, so upsert conflicts as on Supabase', 'INV',
   exists (select 1 from pg_indexes where schemaname='storage' and tablename='objects' and indexname='idx_objects_current_version'), 'idx_objects_current_version');
