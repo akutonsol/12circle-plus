@@ -103,8 +103,15 @@ create table if not exists storage.objects (
   bucket_id text references storage.buckets(id), name text, owner uuid,
   metadata jsonb, created_at timestamptz default now());
 alter table storage.objects enable row level security;
-create or replace function storage.foldername(name text) returns text[] language sql immutable as
-$$ select string_to_array(name,'/') $$;
+-- Supabase's own definition (storage-api): the FOLDERS of the path, without the file name.
+-- The shim used to return every part, file name included, so a policy that reads the last folder
+-- or the folder count (chat media) refused on the shim for the wrong reason -- a refusal tested here
+-- proved nothing (phase 4 storage review, 2026-12-03).
+create or replace function storage.foldername(name text) returns text[] language plpgsql immutable as
+$$ declare _parts text[]; begin
+  select string_to_array(name, '/') into _parts;
+  return _parts[1:array_length(_parts, 1) - 1];
+end $$;
 
 -- ── pg_cron surface. Migration 076 calls schedule/unschedule and reads cron.job. ──
 create table if not exists cron.job (jobid bigserial primary key, schedule text, command text, jobname text);
