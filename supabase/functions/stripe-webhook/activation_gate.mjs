@@ -36,3 +36,41 @@ export function activationDecision(rel, purchasedAtSeconds) {
   }
   return { activate: true, reason: 'purchase after any end' };
 }
+
+/**
+ * Read, decide and write as one tested unit (independent review F, F5: when only the rule was
+ * tested, five mutants of the read/decide/write code in index.ts disabled the gate with every
+ * test green). Behaviour is the code that lived in index.ts, moved here unchanged.
+ *
+ * Not atomic: the read and the upsert are two requests, so a client end committed between them
+ * is overwritten (review F, F4). Closing that needs a server-side activation function, which is
+ * a migration awaiting owner approval.
+ *
+ * @param {any} db a supabase-js client (service role)
+ * @param {string} clientId
+ * @param {string} coachId
+ * @param {number} purchasedAtSeconds Stripe session.created (Unix seconds)
+ * @param {{warn: Function}} [log]
+ * @returns {Promise<{activate: boolean, reason: string}>}
+ */
+export async function activatePaidRelationship(db, clientId, coachId, purchasedAtSeconds, log = console) {
+  const { data: rel, error } = await db
+    .from('coach_client_relationships')
+    .select('status, cancelled_at')
+    .eq('client_id', clientId)
+    .eq('coach_id', coachId)
+    .maybeSingle();
+  if (error) throw new Error(`read relationship failed: ${error.message}`);
+  const decision = activationDecision(rel, purchasedAtSeconds);
+  if (!decision.activate) {
+    log.warn('stripe-webhook: relationship left as it is:', decision.reason, { clientId, coachId });
+    return decision;
+  }
+  const { error: writeError } = await db.from('coach_client_relationships').upsert({
+    client_id: clientId,
+    coach_id: coachId,
+    status: 'active',
+  }, { onConflict: 'client_id,coach_id' });
+  if (writeError) throw new Error(`activate relationship failed: ${writeError.message ?? writeError}`);
+  return decision;
+}
