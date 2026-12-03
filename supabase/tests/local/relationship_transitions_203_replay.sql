@@ -43,6 +43,15 @@ insert into auth.users(id,email,email_confirmed_at) values
 on conflict (id) do nothing;
 update public.user_profiles set role='coach'
  where id in ('2b300000-0000-0000-0000-0000000000c1','2b300000-0000-0000-0000-0000000000c2');
+-- When the B5-R option B/C draft is present (coach_eligibility exists), a coach must be approved
+-- before any relationship with it can become active; this harness tests the state machine, not
+-- vetting, so its coaches are approved. A no-op on the migrations as authored.
+do $elig$ begin
+  if to_regclass('public.coach_eligibility') is not null then
+    execute $q$insert into public.coach_eligibility(coach_id, status) select id, 'approved' from public.user_profiles where role = 'coach'
+               on conflict (coach_id) do update set status = 'approved'$q$;
+  end if;
+end $elig$;
 insert into public.weekly_checkins(user_id, week_number, week_start_date, status, notes)
 values ('2b300000-0000-0000-0000-0000000000d1', 1, current_date, 'submitted', 'r203 private note');
 

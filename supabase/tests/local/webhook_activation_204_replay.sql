@@ -53,6 +53,15 @@ select ('2c400000-0000-0000-0000-0000000000'||lpad(n::text,2,'0'))::uuid, 'w204-
   from generate_series(1,30) n
 on conflict (id) do nothing;
 update public.user_profiles set role='coach' where id = '2c400000-0000-0000-0000-000000000001';
+-- When the B5-R option B/C draft is present (coach_eligibility exists), a coach must be approved
+-- before any relationship with it can become active; this harness tests the state machine, not
+-- vetting, so its coaches are approved. A no-op on the migrations as authored.
+do $elig$ begin
+  if to_regclass('public.coach_eligibility') is not null then
+    execute $q$insert into public.coach_eligibility(coach_id, status) select id, 'approved' from public.user_profiles where role = 'coach'
+               on conflict (coach_id) do update set status = 'approved'$q$;
+  end if;
+end $elig$;
 
 do $$
 declare

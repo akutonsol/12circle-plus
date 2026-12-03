@@ -51,6 +51,7 @@ copy(){ # $1 starting status, or none
   "${PSQL[@]}" "$R" >/dev/null <<SQL
 insert into auth.users(id,email) values ('$K','w204-race-coach@local'),('$C','w204-race-client@local');
 update public.user_profiles set role='coach' where id='$K';
+do \$elig\$ begin if to_regclass('public.coach_eligibility') is not null then execute \$q\$insert into public.coach_eligibility(coach_id, status) select id, 'approved' from public.user_profiles where role = 'coach' on conflict (coach_id) do update set status = 'approved'\$q\$; end if; end \$elig\$;
 SQL
   [[ $1 != none ]] && "${PSQL[@]}" "$R" >/dev/null -c "insert into public.coach_client_relationships(client_id,coach_id,status,initiated_by) values ('$C','$K','$1','client')"
   return 0

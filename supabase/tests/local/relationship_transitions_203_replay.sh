@@ -52,6 +52,7 @@ for shape in update upsert; do for start in pending active; do for order in clie
   "${PSQL[@]}" "$R" >/dev/null <<SQL
 insert into auth.users(id,email) values ('$K','r203-race-coach@local'),('$C','r203-race-client@local');
 update public.user_profiles set role='coach' where id='$K';
+do \$elig\$ begin if to_regclass('public.coach_eligibility') is not null then execute \$q\$insert into public.coach_eligibility(coach_id, status) select id, 'approved' from public.user_profiles where role = 'coach' on conflict (coach_id) do update set status = 'approved'\$q\$; end if; end \$elig\$;
 insert into public.coach_client_relationships(client_id,coach_id,status,initiated_by) values ('$C','$K','$start','client');
 SQL
   as(){ "${PSQL[@]}" "$R" >/dev/null 2>&1 <<SQL
