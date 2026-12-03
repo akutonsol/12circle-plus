@@ -14,6 +14,7 @@ import '../../workout/presentation/widgets/section_load_failure.dart'
 import '../data/models/post_model.dart' show CommunityPost, PostType;
 import '../domain/community_provider.dart';
 import '../domain/post_type_choice.dart';
+import 'widgets/community_safety_sheets.dart';
 import 'widgets/create_post_sheet.dart';
 import 'widgets/post_card.dart';
 
@@ -171,6 +172,13 @@ class _CommunityScreenState extends ConsumerState<CommunityScreen>
                         Flexible(
                           child: const Text('Community', style: TextStyle(color: AppColors.white, fontSize: 28, fontWeight: FontWeight.bold))
                               .fadeSlideIn(),
+                        ),
+                        // OD-33 · the member's own block list, with Unblock.
+                        IconButton(
+                          key: const Key('blocked-members'),
+                          tooltip: 'Blocked members',
+                          icon: const Icon(Icons.block, color: AppColors.textTertiary),
+                          onPressed: () => openBlockedMembers(context),
                         ),
                         ElevatedButton.icon(
                           onPressed: _showCreatePost,
@@ -424,6 +432,10 @@ class _MembersTab extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final membersAsync = ref.watch(liveMembersProvider);
+    final me = Supabase.instance.client.auth.currentUser?.id;
+    final blocked = {
+      for (final b in ref.watch(blockedMembersProvider).valueOrNull ?? const []) b.id
+    };
     // P0-FL-8: each failed members read is recorded once, when it settles
     // into an error — not on every rebuild (or tab switch) that shows it.
     ref.listen(liveMembersProvider, (previous, next) {
@@ -504,6 +516,20 @@ class _MembersTab extends ConsumerWidget {
                       style: TextStyle(
                         color: AppColors.purple,
                         fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.5))),
+                if (blocked.contains(m['id']))
+                  const Padding(
+                    padding: EdgeInsets.only(left: 8),
+                    child: Text('Blocked',
+                        style: TextStyle(color: AppColors.textTertiary, fontSize: 11))),
+                // OD-33 · Report / Block (or Unblock) a member. Not on oneself.
+                if (m['id'] is String && m['id'] != me)
+                  IconButton(
+                    key: Key('member-actions-${m['id']}'),
+                    tooltip: 'Options for $name',
+                    icon: const Icon(Icons.more_horiz, color: AppColors.textTertiary),
+                    onPressed: () => showMemberActions(context, ref,
+                        memberId: m['id'] as String, name: name),
+                  ),
               ]),
             ).animate(delay: Duration(milliseconds: i * 40))
                 .fadeIn(duration: 300.ms)

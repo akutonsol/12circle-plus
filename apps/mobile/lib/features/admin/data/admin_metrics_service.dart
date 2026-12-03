@@ -204,6 +204,27 @@ class AdminMetricsService {
   Future<void> resolveReport(String reportId) =>
       _db.rpc('admin_resolve_report', params: {'p_report_id': reportId});
 
+  /// OD-33 · acts on a reported target in ONE call (`admin_act_on_reports`, 221):
+  /// `dismiss` leaves the content as it is, `hide` hides it (a [reason] is
+  /// required — 170 refuses a hide without one), `restore` makes it visible again;
+  /// every open report on the target is closed with that outcome, and each step is
+  /// written to the append-only `moderation_actions` trail. `SECURITY DEFINER`, and it
+  /// re-checks `admin_can('Community','update')` itself. Returns the reports closed.
+  ///
+  /// It replaces [moderate] + [resolveReport] for the queue: that pair was two calls
+  /// (a hide could land with its report left open), and the queue's Hide sent no
+  /// reason, so 170 refused every hide made from the app.
+  Future<int> actOnReports(String targetType, String targetId, String action,
+      {String? reason}) async {
+    final n = await _db.rpc('admin_act_on_reports', params: {
+      'p_target_type': targetType,
+      'p_target_id': targetId,
+      'p_action': action,
+      'p_reason': reason,
+    });
+    return (n as num?)?.toInt() ?? 0;
+  }
+
   Future<bool> canCreateEvents() async {
     final r = await _db
         .rpc('admin_can', params: {'p_area': 'Events', 'p_verb': 'create'});

@@ -377,25 +377,52 @@ class _ReportRow extends ConsumerWidget {
   Future<void> _confirm(
       BuildContext context, WidgetRef ref, String label, String? state) async {
     final destructive = state != null;
+    // OD-33 · a hide states why: 170 refuses a hide without a reason, and the queue
+    // used to send none, so every hide from here was refused. The reason is written to
+    // the post and to the append-only moderation trail (221), never shown to members.
+    final reason = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setDialog) => AlertDialog(
         backgroundColor: AdminColors.colorBgSurface,
         title: Text(destructive ? 'Hide this content?' : 'Dismiss this report?',
             style: const TextStyle(
                 color: AdminColors.colorTextPrimary,
                 fontSize: AdminDims.typeCardTitleSize)),
-        content: Text(
-          destructive
-              // Says exactly what changes and what does not. 170 never writes `content`.
-              ? 'The ${report.targetType ?? 'content'} will be hidden from everyone except '
-                  'its author and the Community admins. Its text is not altered or '
-                  'deleted, and the change is audited.'
-              : 'The report is marked resolved. The reported '
-                  '${report.targetType ?? 'content'} is left exactly as it is.',
-          style: const TextStyle(
-              color: AdminColors.colorTextSecondary,
-              fontSize: AdminDims.typeSmallSize),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              destructive
+                  // Says exactly what changes and what does not. 170 never writes `content`.
+                  ? 'The ${report.targetType ?? 'content'} will be hidden from everyone except '
+                      'its author and the Community admins. Its text is not altered or '
+                      'deleted, and the change is audited.'
+                  : 'Every open report on this ${report.targetType ?? 'content'} is marked '
+                      'resolved. The reported ${report.targetType ?? 'content'} is left '
+                      'exactly as it is.',
+              style: const TextStyle(
+                  color: AdminColors.colorTextSecondary,
+                  fontSize: AdminDims.typeSmallSize),
+            ),
+            if (destructive) ...[
+              const SizedBox(height: AdminDims.space4),
+              TextField(
+                key: const Key('moderation-reason'),
+                controller: reason,
+                maxLength: 1000,
+                onChanged: (_) => setDialog(() {}),
+                style: const TextStyle(
+                    color: AdminColors.colorTextPrimary,
+                    fontSize: AdminDims.typeSmallSize),
+                decoration: const InputDecoration(
+                  labelText: 'Reason (required)',
+                  labelStyle: TextStyle(color: AdminColors.colorTextMuted),
+                ),
+              ),
+            ],
+          ],
         ),
         actions: [
           TextButton(
@@ -404,22 +431,27 @@ class _ReportRow extends ConsumerWidget {
                 style: TextStyle(color: AdminColors.colorTextMuted)),
           ),
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
+            onPressed: destructive && reason.text.trim().isEmpty
+                ? null
+                : () => Navigator.of(ctx).pop(true),
             child: Text(destructive ? 'Hide' : 'Dismiss',
                 style: const TextStyle(
                     color: AdminColors.colorBrandAccent,
                     fontWeight: FontWeight.w700)),
           ),
         ],
-      ),
+      )),
     );
+    // Not disposed here: the dialog's field may still be animating out.
+    final why = reason.text.trim();
     if (ok != true) return;
     final svc = ref.read(adminMetricsServiceProvider);
     try {
-      if (destructive) {
-        await svc.moderate(report.targetType!, report.targetId!, state);
-      }
-      await svc.resolveReport(report.id!);
+      // ONE call (221): the content change and the closing of every open report on
+      // it land together or not at all.
+      await svc.actOnReports(report.targetType!, report.targetId!,
+          destructive ? 'hide' : 'dismiss',
+          reason: why.isEmpty ? null : why);
       ref.invalidate(adminOpenReportsProvider);
       ref.invalidate(adminCommunityOverviewProvider);
     } catch (e, st) {

@@ -44,6 +44,11 @@ class CommunityPost {
   final String? groupName;
   bool isLiked;
 
+  /// 170's moderation_state as the server returned it. Another member's hidden
+  /// post never reaches the app (row-level security); the AUTHOR still reads
+  /// their own (CAP-1-1), and the card says it is hidden.
+  final String moderationState;
+
   CommunityPost({
     required this.id,
     required this.userId,
@@ -59,7 +64,20 @@ class CommunityPost {
     this.groupId,
     this.groupName,
     this.isLiked = false,
+    this.moderationState = 'visible',
   });
+
+  /// Hidden by a moderator: only its author (and the Admin layer) can read it.
+  bool get hiddenByModerators => moderationState != 'visible';
+
+  /// The same post with [comments] instead.
+  CommunityPost withComments(List<PostComment> comments) => CommunityPost(
+        id: id, userId: userId, userName: userName, userRole: userRole,
+        userAvatar: userAvatar, content: content, type: type,
+        imageUrls: imageUrls, reactions: reactions, comments: comments,
+        createdAt: createdAt, groupId: groupId, groupName: groupName,
+        isLiked: isLiked, moderationState: moderationState,
+      );
 
   int get likeCount => reactions.where((r) => r.type == ReactionType.like).length;
   int get fireCount => reactions.where((r) => r.type == ReactionType.fire).length;
