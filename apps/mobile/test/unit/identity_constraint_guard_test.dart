@@ -374,11 +374,17 @@ void main() {
       // edit cannot quietly remove another.
       for (final target in [
         "onConflict: 'stripe_subscription_id'",
-        "onConflict: 'client_id,coach_id'",
         "onConflict: 'event_id,user_id'",
       ]) {
         expect(webhook, contains(target));
       }
+      // The relationship activation moved, unchanged, into activation_gate.mjs
+      // (independent review F, F5) so it can be tested against a fake client.
+      // Its conflict target is pinned there, and the handler must still go
+      // through it.
+      expect(webhook, contains('await activatePaidRelationship(db, clientId, coachId, purchasedAt);'));
+      expect(_read('supabase/functions/stripe-webhook/activation_gate.mjs'),
+          contains("onConflict: 'client_id,coach_id'"));
     });
   });
 
