@@ -25,7 +25,9 @@ set -euo pipefail
 #
 # ── WHY ADDENDUM B MUST KEEP PASSING ───────────────────────────────────────
 #
-# D-3's group resolves the AUTHORITATIVE helper definitions, which live in 134. Deleting 132
+# D-3's group resolves the AUTHORITATIVE helper definitions, which live in 134 (is_team_lead_of)
+# and, since the core run of 2026-12-03, 209 (may_notify; the test was renamed from "... is 134"
+# to "... is the recorded one" and this pin follows it). Deleting 132
 # must not disturb it — and this harness requires that, because if Addendum B failed too the
 # control would be demonstrating a blast radius rather than a reversion. The two halves of
 # this guard assert different things and the control is where that becomes visible.
@@ -41,7 +43,7 @@ TEST="$ROOT/apps/mobile/test/unit/team_membership_lifecycle_guard_test.dart"
 # The assertion count that must execute and fail. Twelve tests read 132's text; Addendum B
 # and the D-2 fixture group do not, and must survive.
 MIN_FAILURES=12
-ADDENDUM_B='the definition IN FORCE is 134'
+ADDENDUM_B='the definition IN FORCE is the recorded one'
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
@@ -151,7 +153,7 @@ print('    no (setUpAll) failure — the eager-read trap stays removed')
 #     still PASS. The coverage ratchet must FAIL, because the definer set really did change
 #     (102,132,134 -> 102,134) — a ratchet that stayed green when a defining migration was
 #     deleted would not be a ratchet.
-property_tests = [n for (n, _, _) in visible.values() if 'the definition IN FORCE is 134' in n]
+property_tests = [n for (n, _, _) in visible.values() if 'the definition IN FORCE is the recorded one' in n]
 ratchet_tests = [n for (n, _, _) in visible.values()
                  if 'the set of migrations redefining it is exactly as recorded' in n]
 if len(property_tests) < 2:
