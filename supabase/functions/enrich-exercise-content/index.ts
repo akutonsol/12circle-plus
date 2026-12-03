@@ -133,8 +133,10 @@ Deno.serve(async (req: Request) => {
         if (!ai) { failed++; results.push({ id: ex.id, name: ex.name, error: 'unparseable' }); continue; }
         const confidence = Math.max(0, Math.min(100, Number(ai.confidence) || 0));
         // Editorial workflow: AI content is a review candidate, not live content.
-        // High confidence auto-approves; otherwise it queues for a human editor.
-        const contentStatus = confidence > 90 ? 'approved' : 'under_review';
+        // It ALWAYS queues for a human editor (record_exercise_review, migration
+        // 221). It used to auto-approve above confidence 90 -- the model grading its
+        // own output; the database now refuses 'approved' from the service role.
+        const contentStatus = 'under_review';
         const patch: Record<string, unknown> = {
           instructions: asArr(ai.instructions),
           coaching_cues: asArr(ai.coaching_cues),
