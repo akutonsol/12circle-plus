@@ -8,6 +8,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import Stripe from 'https://esm.sh/stripe@16.12.0?target=deno';
 import { currentSubscription } from './current_subscription.mjs';
+import { activationDecision } from './activation_gate.mjs';
 
 const STRIPE_SECRET_KEY = Deno.env.get('STRIPE_SECRET_KEY') ?? '';
 const WEBHOOK_SECRET = Deno.env.get('STRIPE_WEBHOOK_SECRET') ?? '';
@@ -275,10 +276,10 @@ async function activateRelationship(clientId: string, coachId: string, purchased
     .eq('coach_id', coachId)
     .maybeSingle();
   if (error) throw new Error(`read relationship failed: ${error.message}`);
-  if (rel?.status === 'cancelled' && rel.cancelled_at &&
-      new Date(rel.cancelled_at).getTime() > purchasedAt * 1000) {
-    console.warn('stripe-webhook: purchase predates the cancellation; relationship left cancelled',
-      { clientId, coachId });
+  // The rule lives in activation_gate.mjs (tested); cancelled_at is server-owned after 203.
+  const decision = activationDecision(rel, purchasedAt);
+  if (!decision.activate) {
+    console.warn('stripe-webhook: relationship left as it is:', decision.reason, { clientId, coachId });
     return;
   }
   await must(db.from('coach_client_relationships').upsert({
