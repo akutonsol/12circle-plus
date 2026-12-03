@@ -515,7 +515,18 @@ void main() {
         '129_notification_contract_and_pr_timing.sql',
         '132_team_membership_lifecycle.sql',
         '134_search_path_pin_canonical_form.sql',
+        // Recorded 2026-12-03 (core run): 209 rebuilds may_notify with the F2/F3 arms behind
+        // notify_policy() switches. Re-checked below against 209 as the definition in force:
+        // search_path pinned, and the team arm (inline, verbatim from 134) requires ACTIVE.
+        '209_notification_authorization.sql',
       ],
+    };
+
+    // Where each helper's definition in force lives. A new redefinition must update this
+    // too -- the same coverage ratchet as expectedDefiners.
+    const expectedInForce = <String, String>{
+      'is_team_lead_of': '134_search_path_pin_canonical_form.sql',
+      'may_notify': '209_notification_authorization.sql',
     };
 
     for (final helper in expectedDefiners.keys) {
@@ -527,10 +538,10 @@ void main() {
                 'what "guard coverage" means here.');
       });
 
-      test('$helper · the definition IN FORCE is 134, and it is readable', () {
+      test('$helper · the definition IN FORCE is the recorded one, and it is readable', () {
         final auth = authoritativeOf(helper, corpus);
         expect(auth, isNotNull, reason: '$helper is no longer defined by any migration');
-        expect(auth!.file, '134_search_path_pin_canonical_form.sql',
+        expect(auth!.file, expectedInForce[helper],
             reason: 'the authoritative definition has moved to ${auth.file}. The guard now '
                 'judges that file — confirm it preserves every property below.');
         // A body that extracted to almost nothing would satisfy the property checks

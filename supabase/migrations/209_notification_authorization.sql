@@ -174,7 +174,22 @@ CREATE OR REPLACE FUNCTION public.may_notify(recipient uuid)
 AS $function$
   SELECT (SELECT auth.uid()) IS NULL
       OR recipient = (SELECT auth.uid())
-      OR public.notify_counterparty(recipient)
+      -- The coaching-tie arms are written INLINE, verbatim from 134, rather than through
+      -- notify_counterparty(): the SEC-W1 guard (team_membership_lifecycle_guard_test.dart)
+      -- proves D1(ii) -- only an ACTIVE team membership opens a channel -- against the body of
+      -- the may_notify definition in force. notify_counterparty() carries the same three arms
+      -- for the member-insert trigger; keep the two in step.
+      OR EXISTS (SELECT 1 FROM public.coach_client_relationships r
+                  WHERE (r.coach_id  = (SELECT auth.uid()) AND r.client_id = recipient)
+                     OR (r.client_id = (SELECT auth.uid()) AND r.coach_id  = recipient))
+      OR EXISTS (SELECT 1 FROM public.coaching_calls c
+                  WHERE (c.coach_id  = (SELECT auth.uid()) AND c.client_id = recipient)
+                     OR (c.client_id = (SELECT auth.uid()) AND c.coach_id  = recipient))
+      -- WAVE 1 (D1(ii)): only an ACTIVE membership creates a notify channel.
+      OR EXISTS (SELECT 1 FROM public.coach_team_members t
+                  WHERE t.status = 'active'
+                    AND ((t.coach_id  = (SELECT auth.uid()) AND t.member_id = recipient)
+                      OR (t.member_id = (SELECT auth.uid()) AND t.coach_id  = recipient)))
       -- Any shared conversation (118). Unused by every app flow; the cplus-run v6 draft
       -- removes it (review E E2). Kept here so this migration changes no truth value.
       OR public.shares_conversation_with(recipient)
