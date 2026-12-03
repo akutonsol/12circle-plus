@@ -5,13 +5,16 @@
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
 -- environments.qa.pending["206"]. Adds one BEFORE INSERT OR UPDATE trigger; changes no policy.
 --
--- THE DEFECT (supabase/tests/local/scoring_evidence_205_207_replay.sql, rows C01-C07, C12)
+-- THE DEFECT (supabase/tests/local/scoring_evidence_205_207_replay.sql, rows C01-C07, C12, C16, C17)
 --   coaching_calls' write policies are "calls_participant_access" / "Coach and client can see
 --   calls" FOR ALL USING (client_id = auth.uid() OR (coach_id = auth.uid() AND
 --   is_active_coach_of(client_id))). 195's trigger requires Coach-Guided access for a client
 --   booking -- but skips the check when the caller is ALSO the coach. So:
 --     * a member with no coach inserts calls with ITSELF as the coach, already 'completed'
 --       (P4 F07: +15 book_session and +25 attend_session per call, any number of calls);
+--     * the same in the app's exact booking shape ('scheduled', on a slot): any member can
+--       offer ITSELF slots ("Coaches manage own availability" FOR ALL has no role check) and
+--       book them as its own client; a coach can book its own slots as its own client;
 --     * a client with access inserts calls that already took place, or at any time it likes
 --       outside the coach's offered slots;
 --     * a client UPDATEs its own call to 'completed' (self-attested attendance), re-opens a

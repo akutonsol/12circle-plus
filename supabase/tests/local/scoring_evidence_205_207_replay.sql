@@ -61,7 +61,8 @@ insert into public.coach_availability(id,coach_id,slot_time,is_booked) values
   ('e5c00000-0000-0000-0000-0000000005a1','e5c00000-0000-0000-0000-0000000000c1', now()+interval '2 days', false),
   ('e5c00000-0000-0000-0000-0000000005a2','e5c00000-0000-0000-0000-0000000000c1', now()+interval '3 days', false),
   ('e5c00000-0000-0000-0000-0000000005a3','e5c00000-0000-0000-0000-0000000000c1', now()+interval '4 days', false),
-  ('e5c00000-0000-0000-0000-0000000005a4','e5c00000-0000-0000-0000-0000000000c1', now()+interval '6 days', false);
+  ('e5c00000-0000-0000-0000-0000000005a4','e5c00000-0000-0000-0000-0000000000c1', now()+interval '6 days', false),
+  ('e5c00000-0000-0000-0000-0000000005a5','e5c00000-0000-0000-0000-0000000000c1', now()+interval '7 days', false);
 
 -- ============================================================================================
 -- 205 · event check-in is the host's
@@ -204,6 +205,16 @@ begin
   -- C14 a member without access to the coach still cannot book (195, unchanged guard)
   r := pg_temp.run_as(M, format($q$insert into public.coaching_calls(client_id,coach_id,availability_slot_id,scheduled_at,status) values (%L,%L,%L,now()+interval '6 days','scheduled')$q$, M, K, 'e5c00000-0000-0000-0000-0000000005a4'));
   insert into res values ('C14 a member with no Coach-Guided access cannot book (195, unchanged guard)', r like '42501%', r);
+  -- C16 a member with no coach offers ITSELF a slot ("Coaches manage own availability" has no role
+  --     check) and books it as its own client: slot, 'scheduled' -- the app's exact booking shape
+  r := pg_temp.run_as(M, format($q$insert into public.coach_availability(id,coach_id,slot_time) values ('e5c00000-0000-0000-0000-0000000005b1',%L,now()+interval '1 day')$q$, M));
+  x := pg_temp.run_as(M, format($q$insert into public.coaching_calls(client_id,coach_id,availability_slot_id,scheduled_at,status) values (%L,%L,'e5c00000-0000-0000-0000-0000000005b1',now()+interval '1 day','scheduled')$q$, M, M));
+  select count(*) into n from public.coaching_calls where client_id=M and coach_id=M and availability_slot_id='e5c00000-0000-0000-0000-0000000005b1';
+  insert into res values ('C16 a member cannot book its own self-made slot as its own client', n=0 and x like '42501%', 'slot:'||r||' book:'||x||' self_calls='||n);
+  -- C17 a coach books one of its own slots as its own client
+  x := pg_temp.run_as(K, format($q$insert into public.coaching_calls(client_id,coach_id,availability_slot_id,scheduled_at,status) values (%L,%L,%L,now()+interval '7 days','scheduled')$q$, K, K, 'e5c00000-0000-0000-0000-0000000005a5'));
+  select count(*) into n from public.coaching_calls where client_id=K and coach_id=K and availability_slot_id='e5c00000-0000-0000-0000-0000000005a5';
+  insert into res values ('C17 a coach cannot book its own slot as its own client', n=0 and x like '42501%', x||' self_calls='||n);
   -- C15 positive: the service path may still write any call shape
   insert into public.coaching_calls(client_id,coach_id,scheduled_at,status) values (C, K, now()-interval '2 days', 'completed');
   insert into res values ('C15 the service path is unchanged (positive control)', true, 'inserted');
