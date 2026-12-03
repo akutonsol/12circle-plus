@@ -1,13 +1,13 @@
--- Migration 205. Notification authorization is enforced by the database on EVERY path that
+-- Migration 209. Notification authorization is enforced by the database on EVERY path that
 -- creates a notification, not only on a member's direct insert. (Core run 2026-12-03,
 -- notification-security brief; cplus-run/core/REPORT_NOTIFY.md has the full path inventory.)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["205"]. Requires 193 (activated_by; it refuses to apply without it) and
--- nothing else after 192. Replay-verified (supabase/tests/local/notify_205_replay.sh) on 000-205,
--- on 000-205 without 185, and on the QA shape 000-192 minus 182-186, plus 193 and 205.
+-- environments.qa.pending["209"]. Requires 193 (activated_by; it refuses to apply without it) and
+-- nothing else after 192. Replay-verified (supabase/tests/local/notify_209_replay.sh) on 000-209,
+-- on 000-209 without 185, and on the QA shape 000-192 minus 182-186, plus 193 and 209.
 --
--- THE DEFECTS (each is a FAIL row of notify_205_replay.sh on 000-204)
+-- THE DEFECTS (each is a FAIL row of notify_209_replay.sh on 000-208)
 --   N-1  A member's direct insert chose the type, title, body and data of a notification
 --        delivered to somebody else. may_notify() decided only WHO may be notified, so any
 --        counterparty -- and, through may_notify's conversation arm, anyone at all, because any
@@ -75,7 +75,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns
                   WHERE table_schema = 'public' AND table_name = 'coach_client_relationships'
                     AND column_name = 'activated_by') THEN
-    RAISE EXCEPTION 'migration 205 requires migration 193 (coach_client_relationships.activated_by)';
+    RAISE EXCEPTION 'migration 209 requires migration 193 (coach_client_relationships.activated_by)';
   END IF;
 END
 $requires$;
@@ -89,7 +89,7 @@ ALTER TABLE public.notifications
 COMMENT ON COLUMN public.notifications.actor_id IS
   'The member whose own insert created this row; NULL for a system path (triggers, '
   'insert_notification, the service role). Set by trg_notifications_member_insert; a value '
-  'the writer supplies is discarded (migration 205).';
+  'the writer supplies is discarded (migration 209).';
 
 -- ---------------------------------------------------------------------------
 -- 2. Owner-decision switches. ALL ON = today's behaviour. Not callable by members.
@@ -111,7 +111,7 @@ $function$;
 REVOKE ALL ON FUNCTION public.notify_policy(text) FROM PUBLIC, anon, authenticated;
 COMMENT ON FUNCTION public.notify_policy(text) IS
   'Owner-decision switches for the notification arms that let a member reach somebody it has '
-  'no coaching tie with (F2a/F2b/F2c/F3, migration 205). true = today''s behaviour.';
+  'no coaching tie with (F2a/F2b/F2c/F3, migration 209). true = today''s behaviour.';
 
 -- ---------------------------------------------------------------------------
 -- 3. may_notify, restated from named arms. Truth table identical to 134.
@@ -189,7 +189,7 @@ COMMENT ON FUNCTION public.may_notify(uuid) IS
   '(relationship row, call, active team membership), a shared conversation, or -- each behind '
   'its notify_policy() switch -- a commented post (F2a) or a shared class (F2b). Gates a '
   'member''s direct notification insert (118 F-03; arms from 129/132; restated from named arms '
-  'by 205, truth table unchanged). An allowlist: never widen it to true.';
+  'by 209, truth table unchanged). An allowlist: never widen it to true.';
 
 -- ---------------------------------------------------------------------------
 -- 4. Server-side text for a member's direct insert to somebody else (N-1).
@@ -400,7 +400,7 @@ DECLARE
 BEGIN
   v_coach_id := NEW.coach_id;
   IF v_coach_id IS NULL THEN RETURN NEW; END IF;
-  -- 205 (N-2): coach_id is the client's to write; only its active coach is told.
+  -- 209 (N-2): coach_id is the client's to write; only its active coach is told.
   IF NOT EXISTS (SELECT 1 FROM coach_client_relationships r
                   WHERE r.client_id = NEW.user_id AND r.coach_id = v_coach_id
                     AND r.status = 'active') THEN
@@ -437,7 +437,7 @@ AS $function$
 DECLARE
   v_reviewer_name text;
 BEGIN
-  -- 205 (N-3): coach_id is the reviewer's to write.
+  -- 209 (N-3): coach_id is the reviewer's to write.
   IF NOT EXISTS (SELECT 1 FROM coach_client_relationships r
                   WHERE r.client_id = NEW.client_id AND r.coach_id = NEW.coach_id) THEN
     RETURN NEW;
@@ -472,7 +472,7 @@ AS $function$
 BEGIN
   -- Don't notify the client about items they created for themselves
   IF NEW.created_by = 'coach' OR NEW.created_by = 'ai' THEN
-    -- 205 (N-5)
+    -- 209 (N-5)
     IF (SELECT auth.uid()) IS NOT NULL
        AND NEW.client_id <> (SELECT auth.uid())
        AND NOT (NEW.coach_id = (SELECT auth.uid()) AND public.is_active_coach_of(NEW.client_id)) THEN
@@ -504,7 +504,7 @@ DECLARE
 BEGIN
   IF NEW.status = 'completed' AND OLD.status IS DISTINCT FROM 'completed'
      AND NEW.coach_id IS NOT NULL
-     -- 205 (N-4): coach_id is the client's to write on its own item.
+     -- 209 (N-4): coach_id is the client's to write on its own item.
      AND EXISTS (SELECT 1 FROM coach_client_relationships r
                   WHERE r.client_id = NEW.client_id AND r.coach_id = NEW.coach_id) THEN
     SELECT COALESCE(first_name, email, 'A client')
@@ -538,7 +538,7 @@ BEGIN
   FROM challenges WHERE id = NEW.challenge_id;
 
   IF v_coach_id IS NULL OR v_coach_id = NEW.user_id THEN RETURN NEW; END IF;
-  -- 205: F2c switch (owner decision). Off = only a joiner with a coaching tie is announced.
+  -- 209: F2c switch (owner decision). Off = only a joiner with a coaching tie is announced.
   IF NOT public.notify_policy('challenge_join')
      AND (SELECT auth.uid()) IS NOT NULL
      AND NOT public.notify_counterparty(v_coach_id) THEN
@@ -571,7 +571,7 @@ DECLARE
   v_recipient_id uuid;
   v_sender_name  text;
 BEGIN
-  -- The OTHER participant -- none when the sender is not in the conversation (205, N-6).
+  -- The OTHER participant -- none when the sender is not in the conversation (209, N-6).
   SELECT CASE
     WHEN participant_1 = NEW.sender_id THEN participant_2
     WHEN participant_2 = NEW.sender_id THEN participant_1
@@ -582,7 +582,7 @@ BEGIN
   IF v_recipient_id IS NULL OR v_recipient_id = NEW.sender_id THEN
     RETURN NEW;
   END IF;
-  -- 205: F3 switch (owner decision). Off = a DM notifies only a recipient with a coaching tie.
+  -- 209: F3 switch (owner decision). Off = a DM notifies only a recipient with a coaching tie.
   IF NOT public.notify_policy('direct_message_stranger')
      AND (SELECT auth.uid()) IS NOT NULL
      AND NOT public.notify_counterparty(v_recipient_id) THEN

@@ -1,5 +1,5 @@
--- Migration 205 replay: every path that creates a notification, arm by arm. LOOPBACK, ROLLED BACK.
--- Runs on 000-204 (the FAIL rows there are the defects 205 fixes) and on 000-205 (all PASS).
+-- Migration 209 replay: every path that creates a notification, arm by arm. LOOPBACK, ROLLED BACK.
+-- Runs on 000-208 (the FAIL rows there are the defects 209 fixes) and on 000-209 (all PASS).
 -- PASS/FAIL rows are security assertions or positive controls; INFO rows MEASURE today's behaviour of
 -- an arm whose policy is an owner decision (F2a/F2b/F2c/F3/F10, coach<->coach) and are not judged.
 -- Never re-applies a migration file (a mutant would survive vacuously).
@@ -230,7 +230,7 @@ begin
   r := pg_temp.ins(K, CE, 'program_assigned','x','x'); j := pg_temp.fresh(CE);
   insert into res values ('INFO-F10 an ex-coach (client ended it) still notifies that client', null, r||' delivered='||jsonb_array_length(j));
   r := pg_temp.ins(KS, CS, 'session_cancelled','x','x'); j := pg_temp.fresh(CS);
-  insert into res values ('INFO-S1 a suspended coach with no call: "session cancelled" (refused by 205; with an old call it passes until v6)', null, r);
+  insert into res values ('INFO-S1 a suspended coach with no call: "session cancelled" (refused by 209; with an old call it passes until v6)', null, r);
 
   -- calls arm, 185-dependent: without 185 a coach may create a call with anyone
   r2 := pg_temp.run_as(K, format($q$insert into public.coaching_calls(coach_id,client_id,scheduled_at) values (%L,%L,now()+interval '5 days')$q$, K, V));
@@ -244,10 +244,10 @@ begin
   r := pg_temp.run_as(CL, format($q$update public.coaching_calls set status='cancelled' where id=%L$q$, cid));
   insert into res values ('D18 (positive) a client still cancels its own call (status only, the app''s one update)', r='ok:1', r);
   if not has205 then
-    insert into res values ('SW-F2a switching the community arm off refuses the comment notification', false, 'no notify_policy (pre-205)'),
-                           ('SW-F2b switching the class arm off removes the co-booker channel', false, 'no notify_policy (pre-205)'),
-                           ('SW-F2c switching challenge_join off silences a stranger''s join, not a client''s', false, 'no notify_policy (pre-205)'),
-                           ('SW-F3 switching stranger DMs off silences a stranger''s DM, not a client''s', false, 'no notify_policy (pre-205)');
+    insert into res values ('SW-F2a switching the community arm off refuses the comment notification', false, 'no notify_policy (pre-209)'),
+                           ('SW-F2b switching the class arm off removes the co-booker channel', false, 'no notify_policy (pre-209)'),
+                           ('SW-F2c switching challenge_join off silences a stranger''s join, not a client''s', false, 'no notify_policy (pre-209)'),
+                           ('SW-F3 switching stranger DMs off silences a stranger''s DM, not a client''s', false, 'no notify_policy (pre-209)');
   else
     execute replace(pol, $q$WHEN 'community_comment'       THEN true$q$, $q$WHEN 'community_comment'       THEN false$q$);
     r := pg_temp.ins(ST, V, 'community','New Comment','Someone commented on your post.'); j := pg_temp.fresh(V);

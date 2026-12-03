@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Runs notify_205_replay.sql (every path that creates a notification, arm by arm) against a LOOPBACK
+# Runs notify_209_replay.sql (every path that creates a notification, arm by arm) against a LOOPBACK
 # scratch replay, plus one static row: every notification type the Flutter app sends to another
-# member has a server template in migration 205. LOCAL EVIDENCE ONLY.
+# member has a server template in migration 209. LOCAL EVIDENCE ONLY.
 # Refuses any non-loopback target and any QA/production credential.
 #
-#   notify_205_replay.sh                 run against an existing replay ($QAX_DB, default lr)
-#   notify_205_replay.sh --build NNN     first (re)build $QAX_DB from shim.sql + migrations 000-NNN
-#                                        (204 = pre-fix: the FAIL rows are the defects; 205 = post-fix)
+#   notify_209_replay.sh                 run against an existing replay ($QAX_DB, default lr)
+#   notify_209_replay.sh --build NNN     first (re)build $QAX_DB from shim.sql + migrations 000-NNN
+#                                        (208 = pre-fix: the FAIL rows are the defects; 209 = post-fix)
 #   QAX_SKIP="185"                       with --build, leave these versions out (QA does not have 182-186)
 #   QAX_EXTRA="a.sql b.sql"              with --build, apply these files after the migrations (e.g. a draft)
 #
@@ -23,7 +23,7 @@ DB="${QAX_DB:-lr}"
 "${PSQL[@]}" -c 'select 1' postgres >/dev/null 2>&1 || { echo "NO-SERVER|127.0.0.1 unreachable" >&2; exit 3; }
 
 if [[ "${1:-}" == "--build" ]]; then
-  through="${2:?--build needs a migration version, e.g. 205}"
+  through="${2:?--build needs a migration version, e.g. 209}"
   "${PSQL[@]}" -c "drop database if exists $DB" -c "create database $DB" postgres >/dev/null
   "${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$HERE/shim.sql" "$DB" >/dev/null 2>&1 || { echo "BUILD|shim.sql failed" >&2; exit 7; }
   "${PSQL[@]}" -v ON_ERROR_STOP=1 "$DB" >/dev/null <<'SQL' || { echo "BUILD|default privileges failed" >&2; exit 7; }
@@ -45,15 +45,15 @@ SQL
   echo "BUILT|$DB = shim + platform default privileges + migrations 000-$through${skipped:+ minus$skipped}${QAX_EXTRA:+ + $QAX_EXTRA}"
 fi
 
-out=$("${PSQL[@]}" -f "$HERE/notify_205_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
+out=$("${PSQL[@]}" -f "$HERE/notify_209_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
 if grep -q 'ERROR' <<<"$out"; then grep 'ERROR' <<<"$out" | head -5 >&2; echo "PSQL-ERROR|a statement outside the helpers failed" >&2; exit 5; fi
 res=$(printf '%s\n' "$out" | grep -E '^(PASS|FAIL|INFO)\|' || true)
 
 # STATIC: every type a Flutter writer sends (a `'type': '...'` inside a notifications insert, or a
-# notifyUser(type: ...)) is either a server template in 205's notification_member_template or is
+# notifyUser(type: ...)) is either a server template in 209's notification_member_template or is
 # only ever sent to the writer itself (insertTestNotification). A new writer whose type the server
 # does not know would be refused silently (the writers are best-effort): this row turns red first.
-M205="${M205:-$REPO/supabase/migrations/205_notification_authorization.sql}"
+M205="${M205:-$REPO/supabase/migrations/209_notification_authorization.sql}"
 app_types=$(cd "$REPO/apps/mobile/lib" && grep -rhoE -A8 "from\('notifications'\)\.insert\(\{" --include='*.dart' . 2>/dev/null \
   | grep -oE "'type' *: *'[a-z_]+'" | grep -oE "'[a-z_]+'$" | tr -d "'" ; \
   cd "$REPO/apps/mobile/lib" && grep -rhoE -A3 "notifyUser\(" --include='*.dart' . | grep -oE "type: *'[a-z_]+'" | grep -oE "'[a-z_]+'" | tr -d "'")
@@ -69,7 +69,7 @@ else
   res+=$'\n'"FAIL|APP-00 every notification type the Flutter app sends to another member has a server template|types=$n_app missing:${missing:- none}"
 fi
 
-# W0: 205 refuses to apply where 193's activated_by is missing, and creates nothing (throwaway copy).
+# W0: 209 refuses to apply where 193's activated_by is missing, and creates nothing (throwaway copy).
 R="${DB}_w0_$$"
 if "${PSQL[@]}" -c "drop database if exists $R" -c "create database $R template $DB" postgres >/dev/null 2>&1; then
   "${PSQL[@]}" "$R" >/dev/null 2>&1 -c "drop trigger if exists trg_notifications_member_insert on public.notifications" \
@@ -78,10 +78,10 @@ if "${PSQL[@]}" -c "drop database if exists $R" -c "create database $R template 
   err=$("${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$M205" "$R" 2>&1) || true   # the refusal IS the expected outcome
   n0=$("${PSQL[@]}" "$R" -c "select count(*) from pg_proc where proname='notification_member_template'")
   [[ $err == *"requires migration 193"* && $n0 == 0 ]] && ok=PASS || ok=FAIL
-  res+=$'\n'"$ok|W0 migration 205 refuses to apply without 193's activated_by, and creates nothing|fn=$n0"
+  res+=$'\n'"$ok|W0 migration 209 refuses to apply without 193's activated_by, and creates nothing|fn=$n0"
   "${PSQL[@]}" -c "drop database if exists $R" postgres >/dev/null 2>&1
 else
-  res+=$'\n'"FAIL|W0 migration 205 refuses to apply without 193's activated_by|could not copy $DB"
+  res+=$'\n'"FAIL|W0 migration 209 refuses to apply without 193's activated_by|could not copy $DB"
 fi
 
 printf '%s\n' "$res"
