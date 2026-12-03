@@ -30,7 +30,9 @@ class LiveCommunityService {
       await _db.from('post_comments')
           .select('*, public_profiles!user_id(first_name, last_name)')
           .inFilter('post_id', postIds)
-          .order('created_at'));
+          // Oldest first, stated (C-APP-11): postgrest-dart orders DESCENDING
+          // when `ascending` is omitted, so each thread read newest first.
+          .order('created_at', ascending: true));
 
     return data.map<CommunityPost>((p) {
       final profile = p['public_profiles'] as Map<String, dynamic>? ?? {};

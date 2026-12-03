@@ -60,7 +60,19 @@ class CustomExerciseService {
     }
   }
 
-  /// Tracking flags for an exercise matching [name] in the global library.
+  /// An `ilike` pattern that matches [name] itself, case-insensitively, and
+  /// nothing else: LIKE's wildcards in the name are escaped.
+  ///
+  /// C-APP-09 · these lookups matched `%name%` and took whichever row came
+  /// first, unordered: "Squat" is part of 40 library names and "Plank" of
+  /// several, so the workout guide could play another movement's form video
+  /// (Front Squat's for "Squat") and the set tracker took another exercise's
+  /// tracking flags (Side Plank's for "Plank"). A name with no exact entry now
+  /// gets the defaults / the guide's next video source instead.
+  static String exactNamePattern(String name) =>
+      name.trim().replaceAllMapped(RegExp(r'[\\%_]'), (m) => '\\${m[0]}');
+
+  /// Tracking flags for the exercise named [name] in the global library.
   /// Defaults to supporting both when there's no matching record.
   Future<({bool rpe, bool pr})> metaForName(String name) async {
     final n = name.trim();
@@ -71,7 +83,7 @@ class CustomExerciseService {
           .select('supports_rpe_tracking, supports_pr_tracking')
           .eq('visibility', 'global')
           .eq('submission_status', 'approved')
-          .ilike('name', '%$n%')
+          .ilike('name', exactNamePattern(n))
           .limit(1);
       if ((rows as List).isNotEmpty) {
         final r = rows.first as Map;
@@ -89,8 +101,9 @@ class CustomExerciseService {
     return (rpe: true, pr: true);
   }
 
-  /// First video URL for an exercise matching [name] in the global library
+  /// First video URL for the exercise named [name] in the global library
   /// (coach/admin uploaded), or null. Used by the in-workout Exercise Guide.
+  /// Exact name only (C-APP-09, [exactNamePattern]).
   Future<String?> findVideoForName(String name) async {
     final n = name.trim();
     if (n.isEmpty) return null;
@@ -100,7 +113,7 @@ class CustomExerciseService {
           .select('name, video_variants')
           .eq('visibility', 'global')
           .eq('submission_status', 'approved')
-          .ilike('name', '%$n%')
+          .ilike('name', exactNamePattern(n))
           .limit(5);
       for (final r in (rows as List)) {
         final vv = r['video_variants'];

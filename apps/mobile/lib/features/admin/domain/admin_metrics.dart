@@ -930,7 +930,9 @@ class AdminEventRow {
         id: r['id'] as String?,
         title: r['title'] as String?,
         location: r['location'] as String?,
-        eventDate: _date(r['event_date']),
+        // The admin's own day (C-APP-10): the UTC date of the instant is the
+        // day before / after for an admin away from UTC.
+        eventDate: _date(r['event_date'])?.toLocal(),
         endDate: _date(r['end_date']),
         hostName: r['host_name'] as String?,
         maxCapacity: (r['max_capacity'] as num?)?.toInt(),

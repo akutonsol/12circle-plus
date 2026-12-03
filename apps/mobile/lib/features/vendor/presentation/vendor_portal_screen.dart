@@ -19,9 +19,13 @@ const _muted  = Color(0xFFCFC2D6);
 const _mint   = Color(0xFF6FFBBE);
 const _amber  = Color(0xFFFFD479);
 
+/// [iso] (a timestamptz, read back in UTC) on the reader's own clock.
+@visibleForTesting
+String fmtVendorEventDate(String? iso) => _fmtDate(iso);
+
 String _fmtDate(String? iso) {
   if (iso == null) return '—';
-  final d = DateTime.tryParse(iso);
+  final d = DateTime.tryParse(iso)?.toLocal();
   if (d == null) return '—';
   const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   final h = d.hour % 12 == 0 ? 12 : d.hour % 12;
@@ -697,7 +701,7 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
         TextEditingController(text: e?['max_capacity']?.toString() ?? '');
     _price = TextEditingController(
         text: ((e?['price'] as num?)?.toDouble() ?? 0).toStringAsFixed(0));
-    _date = DateTime.tryParse(e?['event_date'] as String? ?? '') ??
+    _date = DateTime.tryParse(e?['event_date'] as String? ?? '')?.toLocal() ??
         DateTime.now().add(const Duration(days: 7));
     _isFree = e?['is_free'] as bool? ?? true;
   }
@@ -842,7 +846,9 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
                       'title': _title.text.trim(),
                       'description': _desc.text.trim(),
                       'location': _location.text.trim(),
-                      'event_date': _date.toIso8601String(),
+                      // C-APP-10 · the instant picked, in UTC: zoneless, the
+                      // vendor's local 7 pm was stored as 7 pm UTC.
+                      'event_date': _date.toUtc().toIso8601String(),
                       'max_capacity': int.tryParse(_capacity.text.trim()),
                       'is_free': _isFree,
                       'price': _isFree

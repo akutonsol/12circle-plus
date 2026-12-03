@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/read_all_rows.dart';
 import 'models/exercise_model.dart';
 import 'models/workout_model.dart';
 import 'models/workout_log_model.dart';
@@ -289,6 +290,14 @@ class WorkoutService {
     }
   }
 
+  /// The sets a past session RECORDS as done, for Workout History.
+  ///
+  /// C-APP-02 · `completed = false` rows are left out. Editing a set writes its
+  /// row before the client confirms it (an empty weight filled with the
+  /// prescribed load), so listing every row showed sets that were typed into
+  /// and never done — while records, volume, progression and the finish dialog
+  /// all count confirmed sets only (104). A row from before 104 has no flag and
+  /// is read as done, as everywhere else.
   Future<List<Map<String, dynamic>>> getSessionSetLogs(String sessionId) async {
     {
       final data = await _supabase
@@ -299,7 +308,10 @@ class WorkoutService {
           // descending, which showed a past session's sets in reverse.
           .order('exercise_name', ascending: true)
           .order('set_number', ascending: true);
-      return List<Map<String, dynamic>>.from(data as List);
+      return [
+        for (final row in data as List)
+          if ((row as Map)['completed'] != false) Map<String, dynamic>.from(row),
+      ];
     }
   }
 
@@ -320,7 +332,8 @@ class WorkoutService {
     final uid = _uid;
     if (uid == null) return [];
     try {
-      final rows = await _supabase
+      // Every set, not the first 1000 (C-APP-04).
+      final rows = await readAllRows(() => _supabase
           .from('workout_set_logs')
           .select('weight_kg, reps, logged_at')
           .eq('user_id', uid)
@@ -329,9 +342,10 @@ class WorkoutService {
           // Explicit direction — the default is descending. The rows are
           // regrouped by date and re-sorted below, so this only makes the
           // stated "sorted by date asc" contract true of the query as well.
-          .order('logged_at', ascending: true);
+          .order('logged_at', ascending: true)
+          .order('id', ascending: true));
       final grouped = <String, Map<String, dynamic>>{};
-      for (final row in (rows as List)) {
+      for (final row in rows) {
         // The member's own day (#81's rule): the first ten characters are the
         // UTC date, so an evening session in New York was plotted on tomorrow
         // and one that crossed UTC midnight became two points.
@@ -358,12 +372,13 @@ class WorkoutService {
     final uid = _uid;
     if (uid == null) return [];
     try {
-      final rows = await _supabase
+      final rows = await readAllRows(() => _supabase
           .from('workout_set_logs')
           .select('exercise_name')
           .eq('user_id', uid)
-          .eq('completed', true);
-      final names = (rows as List).map((r) => r['exercise_name'] as String? ?? '').toSet().toList();
+          .eq('completed', true)
+          .order('id', ascending: true));
+      final names = rows.map((r) => r['exercise_name'] as String? ?? '').toSet().toList();
       names.sort();
       return names;
     } catch (e, st) {
@@ -403,12 +418,14 @@ class WorkoutService {
   Future<int> getCurrentStreak() async {
     final uid = _uid;
     if (uid == null) return 0;
-    final data = await _supabase
+    // Every workout (C-APP-05): the newest 30 rows capped the streak at 30
+    // days -- fewer for a member who trains twice a day.
+    final data = await readAllRows(() => _supabase
         .from('workout_logs')
         .select('completed_at')
         .eq('user_id', uid)
         .order('completed_at', ascending: false)
-        .limit(30);
+        .order('id', ascending: false));
     // The rule the coach's view of this client, the habit streak and the
     // activity streak keep: consecutive LOCAL days, a day with two sessions is
     // one day, and the run must reach today or yesterday. This loop accepted a
@@ -421,15 +438,23 @@ class WorkoutService {
   Future<int> getTotalWorkoutCount() async {
     final uid = _uid;
     if (uid == null) return 0;
-    final data = await _supabase.from('workout_logs').select('id').eq('user_id', uid);
-    return (data as List).length;
+    // Counted past the first 1000 (C-APP-04).
+    final data = await readAllRows(() => _supabase
+        .from('workout_logs')
+        .select('id')
+        .eq('user_id', uid)
+        .order('id', ascending: true));
+    return data.length;
   }
 
   /// Completion rate over last 30 days: completed / (completed + abandoned)
   Future<double> getCompletionRate() async {
     final uid = _uid;
     if (uid == null) return 0;
-    final cutoff = DateTime.now().subtract(const Duration(days: 30)).toIso8601String();
+    // A UTC instant: a zoneless string is read as UTC, which moved the 30-day
+    // window by the member's offset from UTC.
+    final cutoff =
+        DateTime.now().subtract(const Duration(days: 30)).toUtc().toIso8601String();
     final rows = await _supabase
         .from('workout_sessions')
         .select('status')
@@ -452,13 +477,14 @@ class WorkoutService {
     final uid = _uid;
     if (uid == null) return [];
     try {
-      final data = await _supabase
+      // Every confirmed set, not an arbitrary first 1000 (C-APP-04).
+      final rows = await readAllRows(() => _supabase
           .from('workout_set_logs')
           .select('exercise_name, weight_kg, reps')
           .eq('user_id', uid)
           .eq('completed', true)
-          .gt('weight_kg', 0);
-      final rows = List<Map<String, dynamic>>.from(data as List);
+          .gt('weight_kg', 0)
+          .order('id', ascending: true));
       final prs = <String, Map<String, dynamic>>{};
       for (final row in rows) {
         final name = row['exercise_name'] as String;
@@ -478,13 +504,14 @@ class WorkoutService {
   Future<double> getTotalVolumeLifted() async {
     final uid = _uid;
     if (uid == null) return 0;
-    final data = await _supabase
+    final data = await readAllRows(() => _supabase
         .from('workout_set_logs')
         .select('weight_kg, reps')
         .eq('user_id', uid)
-        .eq('completed', true);
+        .eq('completed', true)
+        .order('id', ascending: true));
     double total = 0;
-    for (final row in (data as List)) {
+    for (final row in data) {
       total += ((row['weight_kg'] as num?)?.toDouble() ?? 0) * ((row['reps'] as int?) ?? 0);
     }
     return total;
@@ -506,13 +533,13 @@ class WorkoutService {
 
   Future<List<Map<String, dynamic>>> getClientPersonalRecords(String clientId) async {
     try {
-      final data = await _supabase
+      final rows = await readAllRows(() => _supabase
           .from('workout_set_logs')
           .select('exercise_name, weight_kg, reps')
           .eq('user_id', clientId)
           .eq('completed', true)
-          .gt('weight_kg', 0);
-      final rows = List<Map<String, dynamic>>.from(data as List);
+          .gt('weight_kg', 0)
+          .order('id', ascending: true));
       final prs = <String, Map<String, dynamic>>{};
       for (final row in rows) {
         final name = row['exercise_name'] as String;

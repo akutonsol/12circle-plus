@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../shared/widgets/app_scaffold.dart';
-import '../data/workout_service.dart';
 import '../domain/load_format.dart';
 import '../domain/workout_provider.dart';
 
@@ -23,7 +22,7 @@ class _C {
 // Provider for per-session set logs (keyed by sessionId)
 final _sessionLogsProvider = FutureProvider.family<List<Map<String, dynamic>>, String>(
   (ref, sessionId) async {
-    return WorkoutService().getSessionSetLogs(sessionId);
+    return ref.watch(workoutServiceProvider).getSessionSetLogs(sessionId);
   },
 );
 
@@ -33,6 +32,7 @@ class WorkoutHistoryScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final historyAsync = ref.watch(workoutHistoryProvider);
+    final limit = ref.watch(workoutHistoryLimitProvider);
 
     return AppScaffold(
       showBackButton: true,
@@ -51,20 +51,45 @@ class WorkoutHistoryScreen extends ConsumerWidget {
 
         // ── Sessions list ──
         Expanded(
+          // Kept on screen while a further page is read (C-APP-01).
           child: historyAsync.when(
+            skipLoadingOnReload: true,
             loading: () => const Center(
               child: CircularProgressIndicator(color: _C.brand, strokeWidth: 2)),
             error: (e, _) => Center(
-              child: Text('Could not load history',
-                style: TextStyle(color: _C.muted.withValues(alpha: 0.5)))),
-            data: (sessions) => sessions.isEmpty
-                ? _EmptyState()
-                : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
-                    itemCount: sessions.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 12),
-                    itemBuilder: (ctx, i) =>
-                        _SessionCard(session: sessions[i])),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Text('Could not load history',
+                  style: TextStyle(color: _C.muted.withValues(alpha: 0.5))),
+                TextButton(
+                  onPressed: () => ref.invalidate(workoutHistoryProvider),
+                  child: const Text('Try again',
+                    style: TextStyle(color: _C.primary))),
+              ])),
+            data: (sessions) {
+              if (sessions.isEmpty) return _EmptyState();
+              // A full page may have more behind it; fewer means that was all.
+              final more = sessions.length >= limit;
+              return ListView.separated(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
+                itemCount: sessions.length + (more ? 1 : 0),
+                separatorBuilder: (_, __) => const SizedBox(height: 12),
+                itemBuilder: (ctx, i) => i < sessions.length
+                    ? _SessionCard(session: sessions[i])
+                    : Center(
+                        child: historyAsync.isLoading
+                            ? const Padding(
+                                padding: EdgeInsets.all(12),
+                                child: SizedBox(width: 20, height: 20,
+                                  child: CircularProgressIndicator(
+                                    color: _C.brand, strokeWidth: 2)))
+                            : TextButton(
+                                onPressed: () => ref
+                                    .read(workoutHistoryLimitProvider.notifier)
+                                    .state = limit + workoutHistoryPageSize,
+                                child: const Text('Show older sessions',
+                                  style: TextStyle(color: _C.primary,
+                                    fontWeight: FontWeight.w600)))));
+            },
           )),
       ]),
     );
@@ -177,12 +202,24 @@ class _SessionLogs extends ConsumerWidget {
             child: Text('No per-set data recorded',
               style: TextStyle(color: _C.muted.withValues(alpha: 0.5), fontSize: 12)));
         }
-        // Group by exercise_name
+        // One section per exercise INSTANCE (C-APP-03): a workout may
+        // prescribe a movement twice, and grouping by name merged the two
+        // into one list numbered 1 2 3 1 2 3. Rows from before instance ids
+        // fall back to the name. Sections follow the order they were done.
         final grouped = <String, List<Map<String, dynamic>>>{};
+        final names = <String, String>{};
+        final firstAt = <String, String>{};
         for (final log in logs) {
           final name = log['exercise_name'] as String? ?? 'Exercise';
-          grouped.putIfAbsent(name, () => []).add(log);
+          final key = log['exercise_instance_id'] as String? ?? 'name:$name';
+          grouped.putIfAbsent(key, () => []).add(log);
+          names.putIfAbsent(key, () => name);
+          final at = log['logged_at'] as String? ?? '';
+          final seen = firstAt[key];
+          if (seen == null || at.compareTo(seen) < 0) firstAt[key] = at;
         }
+        final order = grouped.keys.toList()
+          ..sort((a, b) => firstAt[a]!.compareTo(firstAt[b]!));
         return Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           child: Column(
@@ -190,8 +227,8 @@ class _SessionLogs extends ConsumerWidget {
             children: [
               Divider(color: _C.outlineVar.withValues(alpha: 0.4)),
               const SizedBox(height: 8),
-              ...grouped.entries.map((entry) => _ExerciseLogSection(
-                name: entry.key, sets: entry.value)),
+              for (final key in order)
+                _ExerciseLogSection(name: names[key]!, sets: grouped[key]!),
             ]));
       });
   }

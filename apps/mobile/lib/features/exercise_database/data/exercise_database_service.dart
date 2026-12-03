@@ -1853,19 +1853,66 @@ class ExerciseDatabaseService {
     String search = '',
   }) {
     return exercises.where((e) {
-      final matchCat    = category == 'All' || e.category == category;
-      final matchMuscle = muscleGroup == 'All' || e.muscleGroup == muscleGroup;
-      final matchEquip  = equipment == 'All' || e.equipment == equipment;
-      final matchDiff   = difficulty == 'All' || e.difficulty == difficulty;
-      final q = search.toLowerCase();
+      final matchCat    = category == 'All' || _norm(e.category) == _norm(category);
+      final matchMuscle = muscleGroup == 'All' || matchesMuscleChip(e.muscleGroup, muscleGroup);
+      final matchEquip  = equipment == 'All' || matchesEquipmentChip(e.equipment, equipment);
+      final matchDiff   = difficulty == 'All' || _norm(e.difficulty) == _norm(difficulty);
+      final q = search.trim().toLowerCase();
       final matchSearch = q.isEmpty
           || e.name.toLowerCase().contains(q)
           || e.muscleGroup.toLowerCase().contains(q)
           || e.category.toLowerCase().contains(q)
           || e.difficulty.toLowerCase().contains(q)
           || e.equipment.toLowerCase().contains(q)
-          || e.tags.any((t) => t.contains(q));
+          || e.secondaryMuscles.any((m) => m.toLowerCase().contains(q))
+          || e.tags.any((t) => t.toLowerCase().contains(q));
       return matchCat && matchMuscle && matchEquip && matchDiff && matchSearch;
     }).toList();
+  }
+
+  // ── C-APP-08 · chips name groups; rows name muscles ────────────────────────
+  //
+  // The filters compared the chip with the row's own word, exactly. The chips
+  // are groups ("Quads", "Legs", "Arms", "Cable") and the library's rows name
+  // muscles and machines ("Quadriceps", "Hamstrings", "Biceps", "Cable
+  // Machine"), some still raw ("mid_back", "dumbbells"). So the Train hub's LEGS
+  // chip matched NOTHING (no built-in row says "Legs"), and in the coach
+  // library "Quads" hid all 86 published quadriceps exercises, "Back" the 35 lat
+  // exercises and "Cable" the 35 cable-machine ones. The groups below are the
+  // ones the client Exercise Library's tabs already use (`_tabMuscles`). A row
+  // is matched on its PRIMARY muscle only, as before.
+
+  static String _norm(String s) =>
+      s.toLowerCase().replaceAll('_', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+  static const _muscleChips = <String, List<String>>{
+    'chest': ['chest', 'upper chest', 'lower chest', 'serratus'],
+    'back': ['back', 'lats', 'mid back', 'upper back', 'lower back', 'traps',
+        'lower traps'],
+    'quads': ['quads', 'quadriceps'],
+    'legs': ['legs', 'quads', 'quadriceps', 'hamstrings', 'glutes', 'calves',
+        'adductors', 'abductors', 'hip flexors', 'tibialis', 'it band'],
+    'core': ['core', 'abs', 'obliques'],
+    'shoulders': ['shoulders', 'front delts', 'side delts', 'rear delts',
+        'rotator cuff'],
+    'arms': ['arms', 'biceps', 'triceps', 'forearms', 'grip'],
+  };
+
+  static const _equipmentChips = <String, List<String>>{
+    'dumbbells': ['dumbbells', 'dumbbell'],
+    'cable': ['cable', 'cable machine'],
+    'resistance band': ['resistance band', 'band', 'bands'],
+  };
+
+  /// Whether a row whose primary muscle is [muscle] belongs under [chip].
+  static bool matchesMuscleChip(String muscle, String chip) {
+    final c = _norm(chip);
+    return (_muscleChips[c] ?? [c]).contains(_norm(muscle));
+  }
+
+  /// Whether a row needing [equipment] belongs under [chip].
+  static bool matchesEquipmentChip(String equipment, String chip) {
+    final c = _norm(chip);
+    return (_equipmentChips[c] ?? [c]).contains(_norm(equipment));
   }
 }
