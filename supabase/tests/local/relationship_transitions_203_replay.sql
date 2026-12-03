@@ -84,6 +84,15 @@ begin
   insert into res values ('R09 nor by replaying the request (pending, then approve)', pg_temp.st(K,CL)='cancelled', r);
   r := pg_temp.run_as(K, format($q$insert into public.coach_client_relationships(client_id,coach_id,status,initiated_by) values (%L,%L,'pending','coach') on conflict (client_id,coach_id) do update set status='active'$q$, CL, K));
   insert into res values ('R10 nor through an upsert', pg_temp.st(K,CL)='cancelled', r);
+  -- (fixture) the end lies in the past, so a re-stamp to now() is visible: inside one transaction
+  -- now() never moves, and comparing with the end taken at R06 cannot tell pinned from re-stamped
+  -- (independent review F, F7).
+  update public.coach_client_relationships set cancelled_at='2003-03-03' where coach_id=K and client_id=CL;
+  at0 := '2003-03-03';
+  r := pg_temp.run_as(K, format($q$update public.coach_client_relationships set request_message='still here?' where coach_id=%L and client_id=%L$q$, K, CL));
+  insert into res values ('R11b a coach edit to another column does not move the end (the webhook would refuse a genuine re-purchase) (F7)',
+    (select cancelled_at = at0 and cancelled_by = 'client' from public.coach_client_relationships where coach_id=K and client_id=CL),
+    r||' at='||(select coalesce(cancelled_at::text,'null') from public.coach_client_relationships where coach_id=K and client_id=CL));
   r := pg_temp.run_as(K, format($q$update public.coach_client_relationships set cancelled_at='1999-01-01', cancelled_by='client' where coach_id=%L and client_id=%L$q$, K, CL));
   insert into res values ('R11 a coach cannot rewrite when or by whom coaching ended (the webhook reads cancelled_at)',
     (select cancelled_at = at0 and cancelled_by = 'client' from public.coach_client_relationships where coach_id=K and client_id=CL), r);
@@ -143,11 +152,13 @@ begin
     (select cancelled_at is null and cancelled_by is null and cancel_reason is null from public.coach_client_relationships where coach_id=K2 and client_id=RJ), r);
   -- client ends -> (fixture: that end lies in the past) -> client restores -> the service ends it without a time
   insert into public.coach_client_relationships(client_id,coach_id,status,initiated_by) values (IV,K2,'active','client');
-  r := pg_temp.run_as(IV, format(upd, 'cancelled', K2, IV));
+  r := pg_temp.run_as(IV, format($q$update public.coach_client_relationships set status='cancelled', cancel_reason='other', cancel_reason_custom='moving' where coach_id=%L and client_id=%L$q$, K2, IV));
   update public.coach_client_relationships set cancelled_at='2002-02-02' where coach_id=K2 and client_id=IV;  -- (fixture)
   r := r || '/' || pg_temp.run_as(IV, format(upd, 'active', K2, IV));
   insert into res values ('R25 leaving cancelled clears the old end record (E1)',
-    (select status='active' and cancelled_at is null and cancelled_by is null from public.coach_client_relationships where coach_id=K2 and client_id=IV), r);
+    (select status='active' and cancelled_at is null and cancelled_by is null and cancel_reason is null and cancel_reason_custom is null
+       from public.coach_client_relationships where coach_id=K2 and client_id=IV),
+    r||(select ' reason='||coalesce(cancel_reason,'null')||'/'||coalesce(cancel_reason_custom,'null') from public.coach_client_relationships where coach_id=K2 and client_id=IV));
   update public.coach_client_relationships set status='cancelled' where coach_id=K2 and client_id=IV;  -- service end, no time given
   insert into res values ('R24 a service end without a time gets the server''s time and label, never the stale end (E1)',
     (select cancelled_at > now() - interval '1 hour' and cancelled_by='system' from public.coach_client_relationships where coach_id=K2 and client_id=IV),

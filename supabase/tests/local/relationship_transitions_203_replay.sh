@@ -42,10 +42,11 @@ if grep -q 'ERROR' <<<"$out"; then grep 'ERROR' <<<"$out" | head -5 >&2; echo "P
 res=$(printf '%s\n' "$out" | grep -E '^(PASS|FAIL)\|' || true)
 
 # The race: the client ends the relationship while the coach writes 'active' (no status filter,
-# as an attacker would), in both orders, from 'pending' and from 'active'. The client's committed
+# as an attacker would), in both orders, from 'pending' and from 'active', and in both write shapes
+# the API allows: a plain UPDATE and PostgREST's upsert (review F, F7). The client's committed
 # end must stand. Committed fixtures, so on a throwaway copy of $DB, dropped after.
 K=2b300000-0000-0000-0000-0000000000e1; C=2b300000-0000-0000-0000-0000000000e2
-for start in pending active; do for order in client_first coach_first; do
+for shape in update upsert; do for start in pending active; do for order in client_first coach_first; do
   R="${DB}_race_$$"
   "${PSQL[@]}" -c "drop database if exists $R" -c "create database $R template $DB" postgres >/dev/null 2>&1 || { echo "PSQL-ERROR|race copy" >&2; exit 5; }
   "${PSQL[@]}" "$R" >/dev/null <<SQL
@@ -57,22 +58,30 @@ SQL
 begin;
 select set_config('request.jwt.claims','{"sub":"$1","role":"authenticated"}',true);
 set local role authenticated;
-update public.coach_client_relationships set status='$2' where client_id='$C' and coach_id='$K';
+$2;
 select pg_sleep($3);
 commit;
 SQL
   }
-  if [[ $order == client_first ]]; then as "$C" cancelled 2 & sleep 0.5; as "$K" active 0; wait
-  else as "$K" active 2 & sleep 0.5; as "$C" cancelled 0; wait; fi
+  END_SQL="update public.coach_client_relationships set status='cancelled' where client_id='$C' and coach_id='$K'"
+  if [[ $shape == update ]]; then
+    COACH_SQL="update public.coach_client_relationships set status='active' where client_id='$C' and coach_id='$K'"
+  else
+    COACH_SQL="insert into public.coach_client_relationships(client_id,coach_id,status,initiated_by) values ('$C','$K','pending','coach') on conflict (client_id,coach_id) do update set status='active'"
+    # (proposed row 'pending', as in R10: insert RLS refuses a coach's proposed 'active' row before
+    # the conflict is considered, which made an 'active' proposal a vacuous race)
+  fi
+  if [[ $order == client_first ]]; then as "$C" "$END_SQL" 2 & sleep 0.5; as "$K" "$COACH_SQL" 0; wait
+  else as "$K" "$COACH_SQL" 2 & sleep 0.5; as "$C" "$END_SQL" 0; wait; fi
   fin=$("${PSQL[@]}" "$R" -c "select status from public.coach_client_relationships where client_id='$C' and coach_id='$K'")
   [[ "$fin" == cancelled ]] && ok=PASS || ok=FAIL
   if [[ $order == coach_first ]]; then label="(positive control: the client ends after the coach)"; else label="the client's committed end stands against a waiting coach write"; fi
-  res+=$'\n'"$ok|RACE-$start-$order $label|final=$fin"
+  res+=$'\n'"$ok|RACE-$shape-$start-$order $label|final=$fin"
   "${PSQL[@]}" -c "drop database $R" postgres >/dev/null 2>&1
-done; done
+done; done; done
 
 printf '%s\n' "$res"
 n=$(printf '%s\n' "$res" | grep -c . || true)
-(( n >= ${MIN_RESULTS:-30} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
+(( n >= ${MIN_RESULTS:-35} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
 ! printf '%s\n' "$res" | grep -q '^FAIL|' || exit 1
 echo "ALL $n PASSED"
