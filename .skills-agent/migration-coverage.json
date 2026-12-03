@@ -1,14 +1,14 @@
 {
   "summary": {
-    "authored": 205,
-    "range": "000–204",
+    "authored": 206,
+    "range": "000–205",
     "planAssignedRange": "123-131",
     "planFloor": 132,
     "qaRef": "eyqtldjqpgpljlqvpowh",
     "appliedThrough": 192,
     "preProgramme": 123,
     "preAssigned": 9,
-    "outsideByRule": 73,
+    "outsideByRule": 74,
     "unexplained": 0,
     "contiguous": true,
     "allDeclared": true
@@ -1446,6 +1446,13 @@
     {
       "migration": "204",
       "file": "supabase/migrations/204_activate_paid_relationship_atomic.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "205",
+      "file": "supabase/migrations/205_stripe_checkout_ledger.sql",
       "inManifest": true,
       "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
       "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
