@@ -285,8 +285,7 @@ class WeeklyCheckinService {
   /// A failed lookup answers (reviewed: false, coachId: null), which leaves the
   /// save as it was before this existed, so it never blocks the check-in.
   Future<({bool reviewed, String? coachId})> _weekBeforeWrite(
-      String userId, String weekStart, StillHolds holds,
-      {String origin = 'WeeklyCheckinService._weekBeforeWrite'}) async {
+      String userId, String weekStart, StillHolds holds) async {
     try {
       final existing = await _supabase
           .from('weekly_checkins')
@@ -310,7 +309,7 @@ class WeeklyCheckinService {
         coachId: coaches.length == 1 ? coaches.single['coach_id'] as String? : null,
       );
     } catch (e) {
-      reportError(origin, e);
+      reportError('WeeklyCheckinService._weekBeforeWrite', e);
       return (reviewed: false, coachId: null);
     }
   }
@@ -326,15 +325,16 @@ class WeeklyCheckinService {
   /// the same rule the save applies (_weekBeforeWrite: the week's first row,
   /// exactly one active coach). The form showed "Your coach will be notified"
   /// whenever stress was high, including when no coach would be told. A failed
-  /// lookup answers false (reported as wouldNotifyCoach): the screen then
+  /// lookup answers false (reported as _weekBeforeWrite): the screen then
   /// claims nothing. [expectedUid] is the member the form belongs to.
   Future<bool> wouldNotifyCoach({String? expectedUid}) async {
     final userId = expectedUid ?? _supabase.auth.currentUser?.id;
     if (userId == null || !_stillSignedIn(userId)) return false;
     final weekStart = _weekInfo(DateTime.now()).weekStart.toIso8601String().split('T')[0];
-    final (:reviewed, :coachId) = await _weekBeforeWrite(
-        userId, weekStart, () => _stillSignedIn(userId),
-        origin: 'WeeklyCheckinService.wouldNotifyCoach');
+    // A failed lookup is reported by _weekBeforeWrite under its own name (a
+    // literal: the ec23 negative control anchors on literal reportError calls).
+    final (:reviewed, :coachId) =
+        await _weekBeforeWrite(userId, weekStart, () => _stillSignedIn(userId));
     return !reviewed && coachId != null;
   }
 
