@@ -496,6 +496,26 @@ void main() {
     await close(t);
   });
 
+  // E4 (scoring integrity, 2026-12-03): the booking award names the CALL that
+  // was written (a reference-checking server looks for the member's own call;
+  // the slot id it was sent is not one), and keeps the slot as its key, as the
+  // shipped app keyed it. Fails on 5df1f8c: the reference is 'slot-a'.
+  testWidgets('the booking award names the call it booked, keyed on its slot',
+      (t) async {
+    await open(t);
+    await t.tap(bookButton());
+    await settle(t);
+    final call = server.writes('coaching_calls').single.row;
+    expect(call['id'], isA<String>(), reason: 'the insert names no row');
+    final award = server.writes('award_points').single.row;
+    expect(
+        (award['p_action'], award['p_ref_type'], award['p_ref_id'],
+            award['p_dedup_key']),
+        ('book_session', 'call', call['id'], 'book:slot-a'));
+    expect(reported, isEmpty);
+    await close(t);
+  });
+
   testWidgets('NEGATIVE CONTROL: a member with no coach is told so, not shown '
       'a failure', (t) async {
     server.rows.remove('coach_client_relationships');
