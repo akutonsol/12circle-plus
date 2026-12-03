@@ -13,6 +13,7 @@ import '../../../core/observability/network_failure.dart';
 import '../../../core/widgets/named_icon_button.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import 'checkout_launcher.dart';
+import 'paywall_gate.dart' show leavePaywall;
 
 const _bg     = Color(0xFF030303);
 const _card   = Color(0xFF0E0B16);
@@ -76,10 +77,12 @@ class UpgradeScreen extends ConsumerWidget {
         // FIT-031 declares "Close" for this control. `AppBar`'s automatic
         // leading is a back arrow whose accessible name comes from Material's
         // default tooltip, not from the package — so it is replaced with the
-        // declared word. The action is unchanged: it pops, exactly as before.
+        // declared word. P5-APP-07: it pops when there is a page to pop;
+        // reached with go ("Back to plans" after a cancelled checkout) there
+        // is none, and maybePop did nothing. leavePaywall is the gate's exit.
         leading: NamedIconButton(
           label: 'Close',
-          onTap: () => Navigator.of(context).maybePop(),
+          onTap: () => leavePaywall(context),
           child: const Icon(Icons.close, color: _white, size: 20),
         ),
         title: const Text('Plans',

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
@@ -155,7 +156,12 @@ class _CoachMarketplaceScreenState extends ConsumerState<CoachMarketplaceScreen>
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios_new_rounded, color: _wht, size: 20),
           tooltip: 'Back',
-          onPressed: () => Navigator.pop(context)),
+          // P5-APP-07: the Directory's Coaches tile and Messages open this
+          // with go, so there is often no page under it; popping emptied the
+          // shell. Pop when there is one, else the Directory.
+          onPressed: () => context.canPop()
+              ? context.pop()
+              : context.go('/directory')),
         title: const Text('Find a Coach',
           style: TextStyle(color: _wht, fontSize: 17, fontWeight: FontWeight.w700)),
       ),
