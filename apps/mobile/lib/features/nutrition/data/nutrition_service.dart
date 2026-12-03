@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'models/food_model.dart';
+import '../../../core/data/row_id.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../coach/data/score_service.dart';
 import '../../scoring/data/score_engine.dart';
@@ -82,7 +83,11 @@ class NutritionService {
       throw StateError('meal: the signed-in account changed'); // nothing sent
     }
     if (userId == null) throw Exception('Not logged in');
+    // E4: the meal's row id, so its award names the meal (a reference-checking
+    // server refused the timestamp this used to send, and the points were lost).
+    final mealId = newRowId();
     await _supabase.from('nutrition_logs').insert({
+      'id': mealId,
       'user_id': userId,
       'meal_type': mealType,
       'food_name': foodName,
@@ -99,8 +104,7 @@ class NutritionService {
       'logged_at': DateTime.now().toUtc().toIso8601String(),
     });
     // 12 Circle Score: +5 for the meal log, then re-check goal/day bonuses.
-    await ScoreEngine(forUid: userId)
-        .mealLogged(DateTime.now().microsecondsSinceEpoch.toString());
+    await ScoreEngine(forUid: userId).mealLogged(mealId);
     // Award 12 Circle Score nutrition points based on adherence to coach goals.
     // Idempotent (ScoreService sets, not increments) so re-logging never double-counts.
     await _awardNutritionScore(userId);
