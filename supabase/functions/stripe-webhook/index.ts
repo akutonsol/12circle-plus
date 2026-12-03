@@ -51,6 +51,12 @@ async function must(write: PromiseLike<{ error: any }>, what: string): Promise<v
 }
 
 Deno.serve(async (req: Request) => {
+  // R2-F11e (payment review 2): unset, the secret was '' and every delivery was verified against
+  // an empty key. Refuse before reading anything; Stripe retries a 500 once it is configured.
+  if (!WEBHOOK_SECRET) {
+    console.error('stripe-webhook: STRIPE_WEBHOOK_SECRET is not set; refusing every delivery');
+    return new Response('Webhook signing secret not configured', { status: 500 });
+  }
   const sig = req.headers.get('stripe-signature');
   if (!sig) return new Response('Missing signature', { status: 400 });
 
@@ -83,6 +89,7 @@ Deno.serve(async (req: Request) => {
         const sub = await currentSubscription(
           stripe, event.type, event.data.object as Stripe.Subscription) as Stripe.Subscription;
         const fields = subStatusFields(sub);
+        let handledAt: string | null = null;   // the Q11 fallback moment, when Stripe gave none
         if (event.type === 'customer.subscription.deleted') {
           fields.status = 'canceled';
           // OWNER DECISION Q11 · the authorized writer for the cancellation EVENT.
@@ -100,9 +107,16 @@ Deno.serve(async (req: Request) => {
           // available. Neither is derived from `updated_at` or `current_period_end` — the
           // inference the ruling forbids, since one moves on any write and the other is a
           // billing boundary rather than a departure.
-          fields.canceled_at = sub.canceled_at
-            ? new Date(sub.canceled_at * 1000).toISOString()
-            : new Date().toISOString();
+          //
+          // PAY-N3 (core follow-ups 2026-12-03): the fallback is written only where no
+          // cancellation time is recorded yet (below, after the status write). Stripe
+          // redelivers; a redelivery without canceled_at used to re-stamp the departure with
+          // the moment of the REDELIVERY, moving it -- possibly into the next churn month.
+          if (sub.canceled_at) {
+            fields.canceled_at = new Date(sub.canceled_at * 1000).toISOString();
+          } else {
+            handledAt = new Date().toISOString();
+          }
         }
         // K-23 · 'canceled' is terminal in Stripe: a canceled subscription is
         // never live again. An `updated` event that arrives after the
@@ -116,6 +130,13 @@ Deno.serve(async (req: Request) => {
           update = update.neq('status', 'canceled');
         }
         await must(update, 'update subscription status');
+        if (handledAt) {
+          // First value wins: a row that already carries a cancellation time keeps it.
+          await must(db.from('subscriptions')
+            .update({ canceled_at: handledAt })
+            .eq('stripe_subscription_id', sub.id)
+            .is('canceled_at', null), 'stamp cancellation time');
+        }
 
         // OWNER DECISION 2, 2026-11-15: a coaching subscription that ends --
         // the period-end cancellation the client asked for, a Billing Portal
@@ -145,8 +166,12 @@ Deno.serve(async (req: Request) => {
             // `deleted` event, or one for a relationship the client had already ended, changes no
             // row and used to tell the coach "coaching has ended" again.
             if ((ended?.length ?? 0) > 0) {
+              // PAY-N5: supabase-js answers a failed insert with {error}; it does not throw, so
+              // the catch below never saw a refused notice. It is logged, not thrown: the end of
+              // the relationship is already committed, a redelivery changes no row and would not
+              // notify again, so a 500 would only make Stripe retry for nothing.
               try {
-                await db.from('notifications').insert({
+                const { error: notifyError } = await db.from('notifications').insert({
                   recipient_id: row.coach_id,
                   type: 'coaching_ended',
                   title: 'Coaching has ended',
@@ -154,6 +179,10 @@ Deno.serve(async (req: Request) => {
                   data: { client_id: row.user_id },
                   read: false,
                 });
+                if (notifyError) {
+                  console.error('stripe-webhook: coach notification failed:', sub.id,
+                    notifyError.message ?? notifyError);
+                }
               } catch (e) {
                 console.error('stripe-webhook: coach notification failed:', e);
               }

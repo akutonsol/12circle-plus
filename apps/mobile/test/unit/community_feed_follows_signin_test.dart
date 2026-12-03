@@ -51,7 +51,7 @@ class _Feed extends LiveCommunityService {
   String? signedIn;
 
   @override
-  Future<List<CommunityPost>> getPosts({int limit = 30}) async => [
+  Future<List<CommunityPost>> getPosts({int limit = 30, CommunityPost? before}) async => [
         CommunityPost(
           id: 'p1',
           userId: 'someone-else',

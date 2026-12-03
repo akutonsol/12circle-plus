@@ -53,18 +53,54 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
     throw error;
   }
 
+  /// N5 · a full page may have older posts behind it; a short one was the end.
+  bool get hasMore => _hasMore;
+  bool _hasMore = false;
+
+  /// A further page is being read ("Load more posts" shows a spinner).
+  bool get loadingMore => _loadingMore;
+  bool _loadingMore = false;
+
+  /// The feed from the top. As many posts as are already shown (at least one
+  /// page) are read again, so commenting on an older post does not drop every
+  /// page loaded after the first.
   Future<void> _load() async {
     if (!_live) return; // replaced, or not this member's to read any more
+    final shown = state.valueOrNull?.length ?? 0;
+    final want = shown > communityFeedPageSize ? shown : communityFeedPageSize;
     state = const AsyncValue.loading();
     try {
-      final live = await _svc.getPosts();
-      if (_live) state = AsyncValue.data(live);
+      final live = await _svc.getPosts(limit: want);
+      if (!_live) return;
+      _hasMore = live.length >= want;
+      state = AsyncValue.data(live);
     } catch (e, st) {
       if (_live) state = AsyncValue.error(e, st);
     }
   }
 
   Future<void> reload() => _load();
+
+  /// N5 · the next page, older than the last post shown, added below it. A
+  /// failed read leaves the feed as it is (recorded) and can be tried again.
+  Future<void> loadMore() async {
+    final posts = state.valueOrNull;
+    if (!_live || _loadingMore || !_hasMore || posts == null || posts.isEmpty) return;
+    _loadingMore = true;
+    state = AsyncValue.data([...posts]); // shows the footer's spinner
+    try {
+      final page = await _svc.getPosts(before: posts.last);
+      if (!_live) return;
+      final seen = {for (final p in posts) p.id};
+      _hasMore = page.length >= communityFeedPageSize;
+      _loadingMore = false;
+      state = AsyncValue.data([...posts, ...page.where((p) => !seen.contains(p.id))]);
+    } catch (e, st) {
+      reportError('PostNotifier.loadMore', e, st);
+      _loadingMore = false;
+      if (_live) state = AsyncValue.data([...posts]);
+    }
+  }
 
   /// Kept for callers that only ever meant the heart.
   Future<void> toggleLike(String postId) => toggleReaction(postId, ReactionType.like);

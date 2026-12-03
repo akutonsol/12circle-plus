@@ -175,17 +175,31 @@ Deno.serve(async (req: Request) => {
     }
 
     // Reflect locally now so the app updates without webhook latency.
-    await db.from('subscriptions')
+    // R2-F11g (payment review 2): every local write is checked. Stripe already holds the
+    // subscription cancelled, and a retry takes the idempotent "already gone" path above, so a
+    // failure here is answered 500 and the retry completes it -- it used to answer ok with the
+    // member still shown as subscribed.
+    const { error: subError } = await db.from('subscriptions')
       .update({ status: 'canceled', cancel_at_period_end: false })
       .eq('id', sub.id);
+    if (subError) {
+      console.error('cancel-subscription: local cancel failed:', sub.id, subError.message ?? subError);
+      return json({ error: 'local_cancel_failed',
+        message: 'Your subscription was cancelled, but this app could not record it yet. Please try again.' }, 500);
+    }
 
     // A coach subscription also ends the relationship + notifies the coach.
     // (A coaching subscription only reaches here when Stripe already had it gone.)
     if (coachScoped && sub.coach_id) {
-      await db.from('coach_client_relationships')
+      const { error: relError } = await db.from('coach_client_relationships')
         .update({ status: 'cancelled' })
         .eq('client_id', sub.user_id)
         .eq('coach_id', sub.coach_id);
+      if (relError) {
+        console.error('cancel-subscription: ending the coaching relationship failed:', sub.id, relError.message ?? relError);
+        return json({ error: 'local_cancel_failed',
+          message: 'Your subscription was cancelled, but this app could not record it yet. Please try again.' }, 500);
+      }
 
       const { data: client } = await db
         .from('user_profiles')
@@ -193,13 +207,16 @@ Deno.serve(async (req: Request) => {
         .eq('id', sub.user_id)
         .maybeSingle();
       const name = [client?.first_name, client?.last_name].filter(Boolean).join(' ') || 'A client';
-      await db.from('notifications').insert({
+      // Logged, not thrown: the cancellation itself is recorded; a notice is not worth a retry
+      // that would end an already-ended relationship again.
+      const { error: notifyError } = await db.from('notifications').insert({
         recipient_id: sub.coach_id,
         type: 'coaching_ended',
         title: 'A client ended coaching',
         body: `${name} has cancelled their coaching subscription.`,
         read: false,
       });
+      if (notifyError) console.error('cancel-subscription: coach notification failed:', notifyError.message ?? notifyError);
     }
 
     return json({ ok: true });

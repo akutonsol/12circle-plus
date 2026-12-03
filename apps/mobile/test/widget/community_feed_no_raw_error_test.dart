@@ -57,7 +57,7 @@ class _Feed extends LiveCommunityService {
   int calls = 0;
   List<CommunityPost> posts = const [];
   @override
-  Future<List<CommunityPost>> getPosts({int limit = 30}) async {
+  Future<List<CommunityPost>> getPosts({int limit = 30, CommunityPost? before}) async {
     calls++;
     if (fails) throw error ?? Exception(_secret);
     return posts;

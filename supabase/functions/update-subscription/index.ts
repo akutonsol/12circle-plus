@@ -82,13 +82,22 @@ Deno.serve(async (req: Request) => {
       proration_behavior: 'create_prorations',
     });
 
-    await db.from('subscriptions').update({
+    // R2-F11g (payment review 2): checked. Stripe has already swapped the price; if the local row
+    // is not updated the member's plan (kind) here is still the old one, and the webhook's
+    // `updated` event does not carry `kind`. Said loudly, so the member retries (the swap to the
+    // same price is idempotent at Stripe) instead of being told it worked.
+    const { error: localError } = await db.from('subscriptions').update({
       kind: newKind,
       stripe_price_id: newPrice,
       status: updated.status,
       current_period_end: updated.current_period_end
         ? new Date(updated.current_period_end * 1000).toISOString() : null,
     }).eq('id', sub.id);
+    if (localError) {
+      console.error('update-subscription: Stripe changed the plan but the local write failed:',
+        sub.id, localError.message ?? localError);
+      return json({ error: 'Your plan change could not be saved. Please try again.' }, 500);
+    }
 
     return json({ ok: true });
   } catch (e) {

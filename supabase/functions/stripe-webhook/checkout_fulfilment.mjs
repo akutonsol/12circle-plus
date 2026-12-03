@@ -210,7 +210,7 @@ async function fulfil(db, stripe, session, meta, kind) {
     if (typeof subId !== 'string' || subId === '') throw new Error('subscription checkout without a subscription id');
     const sub = await stripe.subscriptions.retrieve(subId);
     const coachScoped = kind === 'coach' || kind === 'package_monthly';
-    await must(db.from('subscriptions').upsert({
+    const subscriptionRow = {
       user_id: meta.user_id,
       kind,
       coach_id: coachScoped ? meta.coach_id : null,
@@ -226,12 +226,30 @@ async function fulfil(db, stripe, session, meta, kind) {
         stripe_account_id: meta.stripe_account_id ?? null,
       } : {}),
       ...subscriptionFields(sub),
-    }, { onConflict: 'stripe_subscription_id' }), 'record subscription');
+    };
+    // PAY-N2 (core follow-ups 2026-12-03). Two checked writes instead of one upsert: create the row
+    // if it is absent, then bring it up to date UNLESS it is already 'canceled'. The read above can
+    // be answered while the subscription is live and a `customer.subscription.deleted` delivery can
+    // mark the row canceled before this write lands; a plain upsert then wrote the stale 'active'
+    // back over the cancellation. 'canceled' is terminal in Stripe -- the same rule K-23 applies to a
+    // late `updated` event in index.ts -- so no write from a checkout may revive it. Both writes are
+    // idempotent on stripe_subscription_id, so the retry contract above is unchanged.
+    await must(db.from('subscriptions').upsert(subscriptionRow,
+      { onConflict: 'stripe_subscription_id', ignoreDuplicates: true }), 'record subscription');
+    await must(db.from('subscriptions').update(subscriptionRow)
+      .eq('stripe_subscription_id', subId)
+      .neq('status', 'canceled'), 'record subscription');
 
     // A client->coach subscription also activates the coaching relationship
     // -- only while the subscription is actually live.
     if (coachScoped && meta.coach_id && LIVE_SUBSCRIPTION.has(sub.status)) {
       await activateRelationship(meta.user_id, meta.coach_id, session.created);
+    } else if (coachScoped && meta.coach_id) {
+      // R2-F9 (payment review 2): paid, but Stripe reports the subscription not live (incomplete,
+      // past_due, ...). Activation policy is unchanged -- nothing is activated -- but this session
+      // is recorded 'fulfilled' and nothing activates it later when the subscription recovers, so
+      // it is flagged for review instead of passing silently.
+      exceptions.push(`paid, but the subscription was ${sub.status} at fulfilment: the coaching relationship was not activated`);
     }
 
     // A coach platform plan sets the coach's client capacity -- like the relationship above, only
@@ -250,13 +268,21 @@ async function fulfil(db, stripe, session, meta, kind) {
         stripe_payment_intent_id: session.payment_intent ?? null,
       }).eq('id', meta.payment_id), 'mark ticket payment paid');
     }
+    // R5-F7 (integration review 5): create the registration if it is absent; on an existing one
+    // record ONLY that it is paid. The upsert's DO UPDATE wrote status 'registered' over whatever
+    // the row held, so a late grant reset a checked-in ('attended') registration. Both writes are
+    // idempotent on (event_id, user_id).
     await must(db.from('event_registrations').upsert({
       event_id: meta.event_id,
       user_id: meta.user_id,
       status: 'registered',
       paid: true,
       payment_id: meta.payment_id || null,
-    }, { onConflict: 'event_id,user_id' }), 'grant event registration');
+    }, { onConflict: 'event_id,user_id', ignoreDuplicates: true }), 'grant event registration');
+    await must(db.from('event_registrations')
+      .update({ paid: true, payment_id: meta.payment_id || null })
+      .eq('event_id', meta.event_id)
+      .eq('user_id', meta.user_id), 'grant event registration');
   } else if (kind === 'package') {
     // One-time package (per_session / bulk). Mark paid, activate the
     // coaching relationship, and grant session credits if any.

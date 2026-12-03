@@ -8,31 +8,62 @@ import '../../notifications/data/notification_service.dart';
 /// How a group leave ended — see [LiveCommunityService.leaveGroupOutcome].
 enum GroupLeave { left, noRow, failed }
 
+/// How many posts the community feed reads at a time (N5). "Load more posts"
+/// reads the next page, older than the last post shown.
+const communityFeedPageSize = 30;
+
+/// The most rows one PostgREST read returns on the hosted project (its
+/// `max_rows`). A read of more is cut short there WITHOUT an error, so a list
+/// that can be longer is read in chunks of this size until one comes back short.
+const _maxRowsPerRead = 1000;
+
 class LiveCommunityService {
   final _db = Supabase.instance.client;
 
-  Future<List<CommunityPost>> getPosts({int limit = 30}) async {
+  /// The newest [limit] posts -- or, with [before] (the last post shown), the
+  /// [limit] posts that come right after it in the feed.
+  ///
+  /// N5 (core follow-ups 2026-12-03): the feed was the newest 30 and nothing
+  /// older could be reached, and every comment of those posts came back in ONE
+  /// read, which the server's 1000-row cap cut short silently. The feed is
+  /// paged now by a cursor on (created_at, id) -- newest first, ties broken by
+  /// id so no post is skipped or shown twice between pages -- and the reactions
+  /// and comments of each page are read for that page's posts only, in chunks.
+  Future<List<CommunityPost>> getPosts(
+      {int limit = communityFeedPageSize, CommunityPost? before}) async {
     final uid = _db.auth.currentUser?.id;
-    final data = await _db
+    var query = _db
         .from('community_posts')
-        .select('*, public_profiles!user_id(id, first_name, last_name, role, avatar_url)')
+        .select('*, public_profiles!user_id(id, first_name, last_name, role, avatar_url)');
+    if (before != null) {
+      final at = before.createdAt.toUtc().toIso8601String();
+      query = query.or('created_at.lt.$at,and(created_at.eq.$at,id.lt.${before.id})');
+    }
+    final data = await query
         .order('created_at', ascending: false)
+        .order('id', ascending: false)
         .limit(limit);
 
     if ((data as List).isEmpty) return [];
 
     final postIds = data.map((p) => p['id'] as String).toList();
 
-    final reactions = List<Map<String, dynamic>>.from(
-      await _db.from('post_reactions').select().inFilter('post_id', postIds));
+    final reactions = await _readAll((from, to) => _db
+        .from('post_reactions')
+        .select()
+        .inFilter('post_id', postIds)
+        .order('id', ascending: true)
+        .range(from, to));
 
-    final comments = List<Map<String, dynamic>>.from(
-      await _db.from('post_comments')
-          .select('*, public_profiles!user_id(first_name, last_name)')
-          .inFilter('post_id', postIds)
-          // Oldest first, stated (C-APP-11): postgrest-dart orders DESCENDING
-          // when `ascending` is omitted, so each thread read newest first.
-          .order('created_at', ascending: true));
+    final comments = await _readAll((from, to) => _db
+        .from('post_comments')
+        .select('*, public_profiles!user_id(first_name, last_name)')
+        .inFilter('post_id', postIds)
+        // Oldest first, stated (C-APP-11): postgrest-dart orders DESCENDING
+        // when `ascending` is omitted, so each thread read newest first.
+        .order('created_at', ascending: true)
+        .order('id', ascending: true)
+        .range(from, to));
 
     return data.map<CommunityPost>((p) {
       final profile = p['public_profiles'] as Map<String, dynamic>? ?? {};
@@ -70,6 +101,20 @@ class LiveCommunityService {
         createdAt: DateTime.parse(p['created_at'] as String),
       );
     }).toList();
+  }
+
+  /// Every row of a read that can be longer than the server's per-read cap,
+  /// in chunks of [_maxRowsPerRead]; a short chunk is the last one. A failed
+  /// chunk throws, as a failed read always did here.
+  Future<List<Map<String, dynamic>>> _readAll(
+      PostgrestTransformBuilder<List<Map<String, dynamic>>> Function(int from, int to) read) async {
+    final rows = <Map<String, dynamic>>[];
+    for (var from = 0;; from += _maxRowsPerRead) {
+      final chunk = List<Map<String, dynamic>>.from(
+          await read(from, from + _maxRowsPerRead - 1));
+      rows.addAll(chunk);
+      if (chunk.length < _maxRowsPerRead) return rows;
+    }
   }
 
   Future<CommunityPost> createPost(String content, {String postType = 'general', List<String> imageUrls = const []}) async {

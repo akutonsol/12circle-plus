@@ -33,7 +33,10 @@ const CREATED = Math.floor(Date.parse('2026-12-03T09:00:00Z') / 1000);
 // 'rpc:record_checkout_outcome', 'stripe_checkout_ledger.select', ...) that answers {error}.
 // The ledger is simulated with the SAME transition rule as migration 208 so sequences can be
 // driven; the SQL itself is tested on loopback.
-function fakeDb({ ledger = new Map(), activation = 'activated', fail = new Set() } = {}) {
+// `subs` (optional) simulates public.subscriptions keyed on stripe_subscription_id, so a sequence
+// can show what a row ENDS as: an upsert without ignoreDuplicates overwrites, with it inserts only
+// when absent; an update applies its eq/neq filters (PAY-N2).
+function fakeDb({ ledger = new Map(), activation = 'activated', fail = new Set(), subs = null } = {}) {
   const log = [];
   const answer = (step, data) => Promise.resolve(fail.has(step) ? { data: null, error: { message: `${step} boom` } } : { data, error: null });
   function builder(table) {
@@ -55,7 +58,11 @@ function fakeDb({ ledger = new Map(), activation = 'activated', fail = new Set()
         }
         return answer(`${table}.select`, null);
       },
-      then(res, rej) { log.push(call); return answer(`${table}.${call.op}`, null).then(res, rej); },
+      then(res, rej) {
+        log.push(call);
+        if (subs && table === 'subscriptions' && !fail.has(`${table}.${call.op}`)) applySubs(subs, call);
+        return answer(`${table}.${call.op}`, null).then(res, rej);
+      },
     };
     return b;
   }
@@ -82,6 +89,19 @@ function fakeDb({ ledger = new Map(), activation = 'activated', fail = new Set()
     },
   };
   return { db, log, ledger };
+}
+function applySubs(subs, call) {
+  if (call.op === 'upsert') {
+    const id = call.payload.stripe_subscription_id;
+    if (!subs.has(id) || !call.opts?.ignoreDuplicates) subs.set(id, { ...(subs.get(id) ?? {}), ...call.payload });
+  } else if (call.op === 'update') {
+    for (const [id, row] of subs) {
+      const ok = call.filters.every(([op, c, v]) =>
+        op === 'eq' ? (c === 'stripe_subscription_id' ? id : row[c]) === v
+          : op === 'neq' ? row[c] !== v : true);
+      if (ok) subs.set(id, { ...row, ...call.payload });
+    }
+  }
 }
 function fakeStripe(status = 'active') {
   const calls = [];
@@ -152,7 +172,7 @@ test('async_payment_succeeded grants through the same path: paid mark, activatio
 test('async_payment_succeeded for a coaching subscription records the subscription and activates (live status)', async () => {
   const { db, log } = fakeDb(); const stripe = fakeStripe('active');
   await run(db, stripe, event('checkout.session.async_payment_succeeded', { metadata: COACH_SUB }));
-  assert.deepEqual(grants(log), ['subscriptions.upsert', 'rpc:activate_paid_relationship']);
+  assert.deepEqual(grants(log), ['subscriptions.upsert', 'subscriptions.update', 'rpc:activate_paid_relationship']);
   assert.deepEqual(stripe.calls, ['sub_1']);
 });
 
@@ -179,7 +199,7 @@ test('a late completed(unpaid) after the async success changes nothing (Stripe d
 test('no_payment_required fulfils (UNCHANGED behaviour; Stripe owes nothing, e.g. a trial)', async () => {
   const { db, log } = fakeDb(); const stripe = fakeStripe('trialing');
   await run(db, stripe, event('checkout.session.completed', { payment_status: 'no_payment_required', metadata: COACH_SUB }));
-  assert.deepEqual(grants(log), ['subscriptions.upsert', 'rpc:activate_paid_relationship']);
+  assert.deepEqual(grants(log), ['subscriptions.upsert', 'subscriptions.update', 'rpc:activate_paid_relationship']);
 });
 
 test('an unrecognised or missing payment_status grants nothing and is recorded for review (fail closed)', async () => {
@@ -288,7 +308,7 @@ test('each failing step answers 500 (throws); a failed ledger read grants nothin
     await assert.rejects(run(db, fakeStripe(), event('checkout.session.completed', { metadata: PKG })), /failed/, step);
     if (step === 'stripe_checkout_ledger.select') assert.deepEqual(grants(log), []);
   }
-  for (const step of ['subscriptions.upsert', 'user_profiles.update']) {
+  for (const step of ['subscriptions.upsert', 'subscriptions.update', 'user_profiles.update']) {
     const { db } = fakeDb({ fail: new Set([step]) });
     await assert.rejects(run(db, fakeStripe('active'), event('checkout.session.completed', { metadata: PLAN })), /failed/, step);
   }
@@ -318,14 +338,14 @@ test('a paid coach plan sets capacity only while Stripe reports the plan live', 
 test('a paid coaching subscription that Stripe reports not live records the row but activates nothing', async () => {
   const { db, log } = fakeDb();
   await run(db, fakeStripe('incomplete'), event('checkout.session.completed', { metadata: COACH_SUB }));
-  assert.deepEqual(grants(log), ['subscriptions.upsert']);
+  assert.deepEqual(grants(log), ['subscriptions.upsert', 'subscriptions.update']);
 });
 
 test('a paid event ticket: payment marked paid, then the registration upserted on (event_id,user_id)', async () => {
   const { db, log } = fakeDb();
   await run(db, fakeStripe(), event('checkout.session.completed', { metadata: TICKET }));
-  assert.deepEqual(grants(log), ['payments.update', 'event_registrations.upsert']);
-  assert.deepEqual(log.find((c) => c.table === 'event_registrations').opts, { onConflict: 'event_id,user_id' });
+  assert.deepEqual(grants(log), ['payments.update', 'event_registrations.upsert', 'event_registrations.update']);
+  assert.deepEqual(log.find((c) => c.table === 'event_registrations').opts, { onConflict: 'event_id,user_id', ignoreDuplicates: true });
 });
 
 test('activation passes Stripe session.created (unchanged; F13 is the owner\'s)', async () => {
@@ -424,4 +444,125 @@ test('subscription.deleted: the coach is told "coaching has ended" only by the d
   assert.match(between, /\.eq\('status', 'active'\)\s*\.select\('id'\)/, 'the end reports which rows it changed');
   assert.match(between, /if \(endError\) throw/, 'a failed end is a 500, not a silent 200');
   assert.match(between, /if \(\(ended\?\.length \?\? 0\) > 0\) \{/, 'a redelivery (no row changed) sends nothing');
+});
+
+// ── Core follow-ups 2026-12-03: PAY-N2 / N3 / N4 / N5 ─────────────────────────
+test('PAY-N2: a checkout racing the deletion does not write a canceled subscription back to live', async () => {
+  // Stripe answered the checkout's read while the subscription was live; before the checkout's
+  // write landed, customer.subscription.deleted marked the row canceled. 'canceled' is terminal in
+  // Stripe (K-23): no write from a stale read may revive it.
+  const subs = new Map([['sub_1', { stripe_subscription_id: 'sub_1', user_id: CLIENT, kind: 'coach', coach_id: COACH, status: 'canceled', canceled_at: '2026-12-03T09:05:00.000Z' }]]);
+  const { db } = fakeDb({ subs });
+  await run(db, fakeStripe('active'), event('checkout.session.completed', { metadata: COACH_SUB }));
+  const row = subs.get('sub_1');
+  assert.equal(row.status, 'canceled', 'THE defect: the stale "active" overwrote the cancellation');
+  assert.equal(row.canceled_at, '2026-12-03T09:05:00.000Z');
+});
+
+test('PAY-N2: a first checkout still creates the row, and a live row still follows Stripe', async () => {
+  const subs = new Map();
+  const first = fakeDb({ subs });
+  await run(first.db, fakeStripe('active'), event('checkout.session.completed', { metadata: COACH_SUB }));
+  assert.equal(subs.get('sub_1').status, 'active');
+  assert.equal(subs.get('sub_1').user_id, CLIENT);
+  subs.set('sub_1', { ...subs.get('sub_1'), status: 'past_due' });
+  const again = fakeDb({ subs });
+  await run(again.db, fakeStripe('active'), event('checkout.session.completed', { metadata: COACH_SUB, id: 'evt_2', session: 'cs_test_2' }));
+  assert.equal(subs.get('sub_1').status, 'active', 'a non-canceled row is still brought up to date');
+});
+
+test('PAY-N2: the subscription write keeps its conflict target and is checked', async () => {
+  const { db, log } = fakeDb();
+  await run(db, fakeStripe('active'), event('checkout.session.completed', { metadata: COACH_SUB }));
+  const up = log.find((c) => c.table === 'subscriptions' && c.op === 'upsert');
+  assert.equal(up.opts.onConflict, 'stripe_subscription_id');
+  for (const step of ['subscriptions.upsert', 'subscriptions.update']) {
+    const f = fakeDb({ fail: new Set([step]) });
+    await assert.rejects(run(f.db, fakeStripe('active'), event('checkout.session.completed', { metadata: COACH_SUB })), /record subscription failed/, step);
+  }
+});
+
+const webhookSrc = () => readFileSync(resolve(FN_DIR, 'index.ts'), 'utf8');
+const deletedBranchOf = (src) => {
+  const i = src.indexOf("case 'customer.subscription.deleted': {");
+  return src.slice(i, src.indexOf('    }\n    return new Response(', i));
+};
+
+test('PAY-N3: a redelivered deletion without canceled_at keeps the first recorded cancellation time', () => {
+  const del = deletedBranchOf(webhookSrc());
+  // Stripe's own canceled_at is still written as delivered (Q11: preferred) ...
+  assert.match(del, /if \(sub\.canceled_at\) \{?\s*fields\.canceled_at = new Date\(sub\.canceled_at \* 1000\)\.toISOString\(\)/);
+  // ... but the fallback moment is never part of the unconditional status update ...
+  assert.ok(!/fields\.canceled_at = sub\.canceled_at\s*\?[\s\S]{0,120}: new Date\(\)\.toISOString\(\)/.test(del),
+    'THE defect: every redelivery re-stamped canceled_at with the moment it was handled');
+  // ... it is written by its own checked update, only where nothing is recorded yet.
+  const status = del.indexOf("'update subscription status'");
+  const stamp = del.indexOf(".is('canceled_at', null)");
+  assert.ok(status > 0 && stamp > status, 'the first-value-wins stamp follows the status write');
+  assert.match(del.slice(stamp - 300, stamp + 120), /\.update\(\{ canceled_at: [a-zA-Z]+ \}\)[\s\S]*\.is\('canceled_at', null\)[\s\S]*must\(|must\([\s\S]*\.update\(\{ canceled_at: [a-zA-Z]+ \}\)[\s\S]*\.is\('canceled_at', null\)/);
+});
+
+test('PAY-N5: the "coaching has ended" notification insert has its {error} read and logged', () => {
+  const del = deletedBranchOf(webhookSrc());
+  const i = del.indexOf(".from('notifications').insert(");
+  assert.ok(i > 0);
+  const before = del.slice(Math.max(0, i - 120), i);
+  assert.match(before, /const \{ error: notifyError \} = await db\s*$/, 'supabase-js answers {error}, it does not throw');
+  assert.match(del.slice(i, i + 700), /if \(notifyError\)[\s\S]{0,80}console\.error\(/, 'a failed notice is logged, not silently dropped');
+});
+
+test('PAY-N4: create-checkout stops (503) when the session id cannot be stored on the pending payment', () => {
+  const src = readFileSync(resolve(FN_DIR, '../create-checkout/index.ts'), 'utf8');
+  const created = src.indexOf('stripe.checkout.sessions.create(');
+  const after = src.slice(created);
+  const w = after.indexOf('.update({ stripe_checkout_session_id: session.id })');
+  assert.ok(w > 0);
+  const near = after.slice(Math.max(0, w - 200), w + 700);
+  assert.match(near, /const \{ error: sessionIdError \} = await db\.from\('payments'\)/, 'THE defect: the write was awaited and its {error} ignored');
+  assert.match(near, /if \(sessionIdError\) \{[\s\S]*stripe\.checkout\.sessions\.expire\(session\.id\)[\s\S]*return json\(\{ error: 'Could not start checkout\. Try again\.' \}, 503\)/,
+    'the unreachable session is expired and the client is told to retry; no session is handed out');
+  assert.ok(w < after.indexOf('return embedded'), 'checked before the session is returned');
+  // The Connect split recorded on the same pending row is checked too, before any session exists.
+  const split = src.indexOf("// Record the split on the pending payment row (one-time packages).");
+  assert.ok(split > 0 && split < created);
+  assert.match(src.slice(split, created), /const \{ error: splitError \} = await db\.from\('payments'\)\.update\([\s\S]*if \(splitError\) return json\(\{ error: 'Could not start checkout\. Try again\.' \}, 503\)/);
+});
+
+// ── Payment review 2 (R2-F9) and integration review 5 (R5-F7) ────────────────
+test('R2-F9: a paid coaching subscription that is not live at fulfilment is recorded for review, activation policy unchanged', async () => {
+  for (const status of ['incomplete', 'past_due']) {
+    const { db, log } = fakeDb();
+    const r = await run(db, fakeStripe(status), event('checkout.session.completed', { metadata: COACH_SUB }));
+    assert.ok(!steps(log).includes('rpc:activate_paid_relationship'), `${status}: still not activated (unchanged)`);
+    const [rec] = recorded(log);
+    assert.equal(rec.p_state, 'fulfilled');
+    assert.match(rec.p_exception ?? '', new RegExp(`subscription was ${status} at fulfilment`),
+      `THE defect: recorded fulfilled with no exception, and nothing ever activates it later (${status})`);
+    assert.equal(r.outcome, 'fulfilled');
+  }
+  for (const kind of [PKG, { ...COACH_SUB, kind: 'package_monthly', package_id: PACKAGE }]) {
+    const { db, log } = fakeDb();
+    await run(db, fakeStripe('active'), event('checkout.session.completed', { metadata: kind }));
+    assert.equal(recorded(log)[0].p_exception, null, `${kind.kind}: a live or one-time purchase is not flagged`);
+  }
+});
+
+test('R2-F9: a not-live platform membership (no coach) is not flagged as a coaching exception', async () => {
+  const { db, log } = fakeDb();
+  await run(db, fakeStripe('incomplete'), event('checkout.session.completed', { metadata: { kind: 'self_guided', user_id: CLIENT } }));
+  assert.equal(recorded(log)[0].p_exception, null);
+});
+
+test('R5-F7: a late paid ticket grant never resets an existing registration (checked in stays attended)', async () => {
+  const { db, log } = fakeDb();
+  await run(db, fakeStripe(), event('checkout.session.completed', { metadata: TICKET }));
+  const regs = log.filter((c) => c.table === 'event_registrations');
+  const up = regs.find((c) => c.op === 'upsert');
+  assert.deepEqual(up.opts, { onConflict: 'event_id,user_id', ignoreDuplicates: true },
+    "THE defect: the upsert's DO UPDATE wrote status 'registered' over an attended registration");
+  const upd = regs.find((c) => c.op === 'update');
+  assert.ok(upd, 'an existing registration is still marked paid');
+  assert.deepEqual(upd.payload, { paid: true, payment_id: PAYMENT });
+  assert.ok(!('status' in upd.payload) && !('checked_in_at' in upd.payload));
+  assert.deepEqual(upd.filters, [['eq', 'event_id', EVENT_ID], ['eq', 'user_id', CLIENT]]);
 });
