@@ -210,7 +210,7 @@ async function fulfil(db, stripe, session, meta, kind) {
     if (typeof subId !== 'string' || subId === '') throw new Error('subscription checkout without a subscription id');
     const sub = await stripe.subscriptions.retrieve(subId);
     const coachScoped = kind === 'coach' || kind === 'package_monthly';
-    await must(db.from('subscriptions').upsert({
+    const subscriptionRow = {
       user_id: meta.user_id,
       kind,
       coach_id: coachScoped ? meta.coach_id : null,
@@ -226,7 +226,19 @@ async function fulfil(db, stripe, session, meta, kind) {
         stripe_account_id: meta.stripe_account_id ?? null,
       } : {}),
       ...subscriptionFields(sub),
-    }, { onConflict: 'stripe_subscription_id' }), 'record subscription');
+    };
+    // PAY-N2 (core follow-ups 2026-12-03). Two checked writes instead of one upsert: create the row
+    // if it is absent, then bring it up to date UNLESS it is already 'canceled'. The read above can
+    // be answered while the subscription is live and a `customer.subscription.deleted` delivery can
+    // mark the row canceled before this write lands; a plain upsert then wrote the stale 'active'
+    // back over the cancellation. 'canceled' is terminal in Stripe -- the same rule K-23 applies to a
+    // late `updated` event in index.ts -- so no write from a checkout may revive it. Both writes are
+    // idempotent on stripe_subscription_id, so the retry contract above is unchanged.
+    await must(db.from('subscriptions').upsert(subscriptionRow,
+      { onConflict: 'stripe_subscription_id', ignoreDuplicates: true }), 'record subscription');
+    await must(db.from('subscriptions').update(subscriptionRow)
+      .eq('stripe_subscription_id', subId)
+      .neq('status', 'canceled'), 'record subscription');
 
     // A client->coach subscription also activates the coaching relationship
     // -- only while the subscription is actually live.

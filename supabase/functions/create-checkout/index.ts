@@ -364,12 +364,15 @@ Deno.serve(async (req: Request) => {
         };
       }
       // Record the split on the pending payment row (one-time packages).
+      // Checked (core follow-ups 2026-12-03, PAY-N4's class): no session exists yet, so a failed
+      // write stops here instead of opening a payment whose split is not on record.
       if (pendingPaymentId) {
-        await db.from('payments').update({
+        const { error: splitError } = await db.from('payments').update({
           client_source: source, commission_rate: rate,
           platform_fee: feeCents, coach_payout: coachingAmountCents - feeCents,
           stripe_account_id: acct, service_id: metadata.package_id || null,
         }).eq('id', pendingPaymentId);
+        if (splitError) return json({ error: 'Could not start checkout. Try again.' }, 503);
       }
     }
 
@@ -390,10 +393,23 @@ Deno.serve(async (req: Request) => {
 
     const session = await stripe.checkout.sessions.create(base);
 
+    // PAY-N4 (core follow-ups 2026-12-03): this write was awaited and its {error} ignored, so a
+    // payment row could lose the link to the session that pays it. Checked now: on failure the
+    // session -- never handed to the client -- is expired at Stripe (best effort) and the client is
+    // told to retry, exactly as a failed pending-payment insert is answered above.
     if (pendingPaymentId) {
-      await db.from('payments')
+      const { error: sessionIdError } = await db.from('payments')
         .update({ stripe_checkout_session_id: session.id })
         .eq('id', pendingPaymentId);
+      if (sessionIdError) {
+        console.error('create-checkout: storing the session id failed:', sessionIdError.message ?? sessionIdError);
+        try {
+          await stripe.checkout.sessions.expire(session.id);
+        } catch (e) {
+          console.error('create-checkout: expiring the unlinked session failed:', e);
+        }
+        return json({ error: 'Could not start checkout. Try again.' }, 503);
+      }
     }
 
     return embedded
