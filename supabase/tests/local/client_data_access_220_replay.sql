@@ -381,6 +381,15 @@ insert into res
 select 'G02 the active coach cannot move a client goal to another account', not pg_temp.wrote(r), r
   from (select pg_temp.probe(k, format($q$update public.goals set client_id = %L where client_id = %L$q$,
                                        (select c from pairs where st='N'), c)) r from pairs where st='A') t;
+--   G04 a coach active for TWO clients cannot move one client's goal into the other's account
+insert into auth.users(id, email) values (md5('p5rel-c-A2')::uuid, 'p5rel-c-a2@local') on conflict (id) do nothing;
+insert into public.coach_client_relationships(coach_id, client_id, status, initiated_by)
+values ((select k from pairs where st='A'), md5('p5rel-c-A2')::uuid, 'active', 'client');
+insert into res
+select 'G04 a coach cannot move a goal between two of its active clients', not pg_temp.wrote(r)
+       and (select count(*) from public.goals where client_id = md5('p5rel-c-A2')::uuid) = 0, r
+  from (select pg_temp.probe(k, format($q$update public.goals set client_id = %L where client_id = %L$q$,
+                                       md5('p5rel-c-A2')::uuid, c)) r from pairs where st='A') t;
 --   G03 the active coach cannot hand its client's goal to another coach
 insert into res
 select 'G03 the active coach cannot re-key a client goal to another coach', not pg_temp.wrote(r), r
@@ -388,7 +397,12 @@ select 'G03 the active coach cannot re-key a client goal to another coach', not 
                                        (select k from pairs where st='N'), c)) r from pairs where st='A') t;
 
 -- D4: a weekly review is never addressed to a coach who is not entitled to the subject
---   C_A's old program (authored by K_E, its former coach) still has a feedback row for C_A
+--   C_A's old program (authored by K_E, its former coach: K_E coached C_A, C_A ended it) still
+--   has a feedback row for C_A
+insert into public.coach_client_relationships(coach_id, client_id, status, initiated_by)
+values ((select k from pairs where st='E'), (select c from pairs where st='A'), 'active', 'client');
+select pg_temp.run_as(c, format($s$update public.coach_client_relationships set status='cancelled'
+  where coach_id=%L and client_id=%L$s$, (select k from pairs where st='E'), c)) from pairs where st = 'A';
 insert into public.workout_programs(id, coach_id, name)
 values (md5('p5rel-oldprog')::uuid, (select k from pairs where st='E'), 'old program of C_A');
 insert into public.weekly_feedback(program_id, subject_id, week, recovery)

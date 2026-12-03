@@ -207,6 +207,9 @@ CREATE POLICY "coach updates client goals" ON public.goals
   WITH CHECK (coach_id = (SELECT auth.uid()) AND public.is_active_coach_of(client_id));
 
 -- A goal belongs to its client for good; only that client re-keys it to a coach.
+-- (The client_id pin is what stops a coach moving a goal between two of its ACTIVE clients -- the
+-- policy alone allows that; harness G04. The coach_id clause is defence in depth: no policy today
+-- lets anyone but the client change coach_id, so its mutant survives by construction.)
 CREATE OR REPLACE FUNCTION public.goals_parties_fixed()
 RETURNS trigger
 LANGUAGE plpgsql
