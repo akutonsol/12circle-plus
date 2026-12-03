@@ -103,6 +103,32 @@ create table if not exists storage.objects (
   bucket_id text references storage.buckets(id), name text, owner uuid,
   metadata jsonb, created_at timestamptz default now());
 alter table storage.objects enable row level security;
+-- FIDELITY (storage/publishing run, 2026-12-03). The columns, the unique key and the updated_at
+-- trigger that Supabase Storage's own tenant migrations create (github.com/supabase/storage, master,
+-- migrations/tenant): 0002 updated_at/last_accessed_at, 0011 update_objects_updated_at, 0016 version,
+-- 0018 owner_id, 0062 archived_at/is_delete_marker/is_versioned, 0066 the unique current-version index
+-- (it replaced 0002's bucketid_objname, dropped by 0072). user_metadata is the 0025 custom-metadata
+-- column. Without the unique key the replay cannot express Storage's overwrite, which is
+--   INSERT ... ON CONFLICT (bucket_id, name COLLATE "C") WHERE archived_at IS NULL DO UPDATE
+--   SET owner, owner_id, metadata, user_metadata, version = EXCLUDED.* RETURNING bucket_id, name, version
+-- (src/storage/database/pg.ts writeCurrentVersion), run as the CALLER inside a rolled-back permission
+-- probe before the superuser write (src/storage/uploader.ts authorizeUpload / testPermission). Every
+-- upload gets a fresh version (randomUUID, uploader.ts prepareUpload); the row id survives an overwrite.
+alter table storage.objects add column if not exists updated_at       timestamptz default now();
+alter table storage.objects add column if not exists last_accessed_at timestamptz default now();
+alter table storage.objects add column if not exists version          text default null;
+alter table storage.objects add column if not exists owner_id         text default null;
+alter table storage.objects add column if not exists user_metadata    jsonb;
+alter table storage.objects add column if not exists archived_at      timestamptz;
+alter table storage.objects add column if not exists is_delete_marker boolean not null default false;
+alter table storage.objects add column if not exists is_versioned     boolean not null default false;
+create unique index if not exists idx_objects_current_version
+  on storage.objects (bucket_id, name collate "C") where archived_at is null;
+create or replace function storage.update_updated_at_column() returns trigger language plpgsql as
+$$ begin NEW.updated_at = now(); return NEW; end $$;
+drop trigger if exists update_objects_updated_at on storage.objects;
+create trigger update_objects_updated_at before update on storage.objects
+  for each row execute function storage.update_updated_at_column();
 -- Supabase's own definition (storage-api): the FOLDERS of the path, without the file name.
 -- The shim used to return every part, file name included, so a policy that reads the last folder
 -- or the folder count (chat media) refused on the shim for the wrong reason -- a refusal tested here
