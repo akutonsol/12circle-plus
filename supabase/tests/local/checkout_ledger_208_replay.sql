@@ -10,7 +10,7 @@ create temp table res(id text, ok boolean, detail text);
 grant all on res to anon, authenticated, service_role;
 create temp table expected(id text);
 insert into expected values ('L01'),('L02'),('L03'),('L04'),('L05'),('L06'),('L07'),('L08'),('L09'),('L10'),
-  ('L11'),('L12'),('L13'),('L14'),('L15'),('L16'),('L17'),('L18'),('L19'),('L20');
+  ('L11'),('L12'),('L13'),('L14'),('L15'),('L16'),('L17'),('L18'),('L19'),('L20'),('L27');
 
 -- the webhook's call, as PostgREST makes it for the service-role key (no sub claim)
 create function pg_temp.rec(s text, st text, ev text, ev_type text, c uuid, k uuid, p uuid,
@@ -164,6 +164,15 @@ begin
   -- L16 needs_review is derived from exception, so it cannot be cleared without the reason
   insert into res select 'L16 needs_review is generated from exception (cannot be set independently)',
     (select attgenerated = 's' from pg_attribute where attrelid='public.stripe_checkout_ledger'::regclass and attname='needs_review'), 'generated';
+
+  -- L27 (integration review 5, F5) a purchaser whose profile is gone: the outcome is still recorded
+  -- (no FK error, so no endless 500/retry), with the unknown id nulled and named for review
+  r := pg_temp.rec('cs_L27', 'fulfilled', 'evt_L27', 'checkout.session.completed',
+                   '2c5000ff-0000-0000-0000-0000000000ff'::uuid, K, null, 'paid', null);
+  insert into res select 'L27 an outcome for a purchaser with no profile is recorded, flagged for review',
+    r='fulfilled' and exists (select 1 from public.stripe_checkout_ledger where checkout_session_id='cs_L27'
+      and user_id is null and needs_review and exception like '%purchaser 2c5000ff-0000-0000-0000-0000000000ff has no profile%'),
+    r||' '||pg_temp.led('cs_L27');
 end $$;
 
 -- L17 posture: SECURITY DEFINER, pinned search_path, EXECUTE for service_role only

@@ -101,6 +101,10 @@ CREATE OR REPLACE FUNCTION public.record_checkout_outcome(
 AS $function$
 DECLARE
   v_state text;
+  v_user  uuid := p_user;
+  v_coach uuid := p_coach;
+  v_pay   uuid := p_payment;
+  v_exc   text := p_exception;
 BEGIN
   IF p_session IS NULL OR p_session = '' OR p_event_id IS NULL OR p_event_id = ''
      OR p_event_type IS NULL OR p_event_type = '' THEN
@@ -111,13 +115,27 @@ BEGIN
     RAISE EXCEPTION 'record_checkout_outcome: unknown state %', p_state USING ERRCODE = '22023';
   END IF;
 
+  -- Integration review 5, F5: the record of money taken must be writable even when a party's
+  -- profile (or the payment row) is gone -- otherwise the FK refuses it, the webhook answers 500 on
+  -- every Stripe retry, the grants re-run each time and no needs_review row ever appears. An unknown
+  -- id is stored as NULL and named in `exception`, which flags the row for review.
+  IF v_user IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.user_profiles WHERE id = v_user) THEN
+    v_exc := concat_ws('; ', v_exc, 'purchaser ' || v_user || ' has no profile'); v_user := NULL;
+  END IF;
+  IF v_coach IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.user_profiles WHERE id = v_coach) THEN
+    v_exc := concat_ws('; ', v_exc, 'coach ' || v_coach || ' has no profile'); v_coach := NULL;
+  END IF;
+  IF v_pay IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.payments WHERE id = v_pay) THEN
+    v_exc := concat_ws('; ', v_exc, 'payment ' || v_pay || ' not found'); v_pay := NULL;
+  END IF;
+
   INSERT INTO public.stripe_checkout_ledger AS l (
     checkout_session_id, state, kind, user_id, coach_id, payment_id, amount_total, currency,
     payment_status, relationship_outcome, exception,
     first_event_id, first_event_type, last_event_id, last_event_type)
   VALUES (
-    p_session, p_state, p_kind, p_user, p_coach, p_payment, p_amount_total, p_currency,
-    p_payment_status, p_relationship_outcome, p_exception,
+    p_session, p_state, p_kind, v_user, v_coach, v_pay, p_amount_total, p_currency,
+    p_payment_status, p_relationship_outcome, v_exc,
     p_event_id, p_event_type, p_event_id, p_event_type)
   ON CONFLICT (checkout_session_id) DO UPDATE SET
     -- awaiting_payment -> terminal: the terminal event's facts replace the waiting ones.
