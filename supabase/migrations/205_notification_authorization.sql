@@ -61,9 +61,9 @@
 -- read from rows members cannot write). Display names are member-chosen and still appear in
 -- server texts (as before).
 --
--- Reversible: drop trigger trg_notifications_member_insert, the restrictive messages policy and
--- the new functions; re-run 134's may_notify and the 004/026/129 trigger bodies; drop
--- notifications.actor_id (loses only attribution).
+-- Reversible: drop triggers trg_notifications_member_insert and trg_coaching_calls_parties_fixed,
+-- the restrictive messages policy and the new functions; re-run 134's may_notify and the
+-- 004/026/129 trigger bodies; drop notifications.actor_id (loses only attribution).
 
 BEGIN;
 
