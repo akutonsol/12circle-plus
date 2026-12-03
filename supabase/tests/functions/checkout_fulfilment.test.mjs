@@ -344,8 +344,8 @@ test('a paid coaching subscription that Stripe reports not live records the row 
 test('a paid event ticket: payment marked paid, then the registration upserted on (event_id,user_id)', async () => {
   const { db, log } = fakeDb();
   await run(db, fakeStripe(), event('checkout.session.completed', { metadata: TICKET }));
-  assert.deepEqual(grants(log), ['payments.update', 'event_registrations.upsert']);
-  assert.deepEqual(log.find((c) => c.table === 'event_registrations').opts, { onConflict: 'event_id,user_id' });
+  assert.deepEqual(grants(log), ['payments.update', 'event_registrations.upsert', 'event_registrations.update']);
+  assert.deepEqual(log.find((c) => c.table === 'event_registrations').opts, { onConflict: 'event_id,user_id', ignoreDuplicates: true });
 });
 
 test('activation passes Stripe session.created (unchanged; F13 is the owner\'s)', async () => {
@@ -526,4 +526,43 @@ test('PAY-N4: create-checkout stops (503) when the session id cannot be stored o
   const split = src.indexOf("// Record the split on the pending payment row (one-time packages).");
   assert.ok(split > 0 && split < created);
   assert.match(src.slice(split, created), /const \{ error: splitError \} = await db\.from\('payments'\)\.update\([\s\S]*if \(splitError\) return json\(\{ error: 'Could not start checkout\. Try again\.' \}, 503\)/);
+});
+
+// ── Payment review 2 (R2-F9) and integration review 5 (R5-F7) ────────────────
+test('R2-F9: a paid coaching subscription that is not live at fulfilment is recorded for review, activation policy unchanged', async () => {
+  for (const status of ['incomplete', 'past_due']) {
+    const { db, log } = fakeDb();
+    const r = await run(db, fakeStripe(status), event('checkout.session.completed', { metadata: COACH_SUB }));
+    assert.ok(!steps(log).includes('rpc:activate_paid_relationship'), `${status}: still not activated (unchanged)`);
+    const [rec] = recorded(log);
+    assert.equal(rec.p_state, 'fulfilled');
+    assert.match(rec.p_exception ?? '', new RegExp(`subscription was ${status} at fulfilment`),
+      `THE defect: recorded fulfilled with no exception, and nothing ever activates it later (${status})`);
+    assert.equal(r.outcome, 'fulfilled');
+  }
+  for (const kind of [PKG, { ...COACH_SUB, kind: 'package_monthly', package_id: PACKAGE }]) {
+    const { db, log } = fakeDb();
+    await run(db, fakeStripe('active'), event('checkout.session.completed', { metadata: kind }));
+    assert.equal(recorded(log)[0].p_exception, null, `${kind.kind}: a live or one-time purchase is not flagged`);
+  }
+});
+
+test('R2-F9: a not-live platform membership (no coach) is not flagged as a coaching exception', async () => {
+  const { db, log } = fakeDb();
+  await run(db, fakeStripe('incomplete'), event('checkout.session.completed', { metadata: { kind: 'self_guided', user_id: CLIENT } }));
+  assert.equal(recorded(log)[0].p_exception, null);
+});
+
+test('R5-F7: a late paid ticket grant never resets an existing registration (checked in stays attended)', async () => {
+  const { db, log } = fakeDb();
+  await run(db, fakeStripe(), event('checkout.session.completed', { metadata: TICKET }));
+  const regs = log.filter((c) => c.table === 'event_registrations');
+  const up = regs.find((c) => c.op === 'upsert');
+  assert.deepEqual(up.opts, { onConflict: 'event_id,user_id', ignoreDuplicates: true },
+    "THE defect: the upsert's DO UPDATE wrote status 'registered' over an attended registration");
+  const upd = regs.find((c) => c.op === 'update');
+  assert.ok(upd, 'an existing registration is still marked paid');
+  assert.deepEqual(upd.payload, { paid: true, payment_id: PAYMENT });
+  assert.ok(!('status' in upd.payload) && !('checked_in_at' in upd.payload));
+  assert.deepEqual(upd.filters, [['eq', 'event_id', EVENT_ID], ['eq', 'user_id', CLIENT]]);
 });

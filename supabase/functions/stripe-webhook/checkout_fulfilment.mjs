@@ -244,6 +244,12 @@ async function fulfil(db, stripe, session, meta, kind) {
     // -- only while the subscription is actually live.
     if (coachScoped && meta.coach_id && LIVE_SUBSCRIPTION.has(sub.status)) {
       await activateRelationship(meta.user_id, meta.coach_id, session.created);
+    } else if (coachScoped && meta.coach_id) {
+      // R2-F9 (payment review 2): paid, but Stripe reports the subscription not live (incomplete,
+      // past_due, ...). Activation policy is unchanged -- nothing is activated -- but this session
+      // is recorded 'fulfilled' and nothing activates it later when the subscription recovers, so
+      // it is flagged for review instead of passing silently.
+      exceptions.push(`paid, but the subscription was ${sub.status} at fulfilment: the coaching relationship was not activated`);
     }
 
     // A coach platform plan sets the coach's client capacity -- like the relationship above, only
@@ -262,13 +268,21 @@ async function fulfil(db, stripe, session, meta, kind) {
         stripe_payment_intent_id: session.payment_intent ?? null,
       }).eq('id', meta.payment_id), 'mark ticket payment paid');
     }
+    // R5-F7 (integration review 5): create the registration if it is absent; on an existing one
+    // record ONLY that it is paid. The upsert's DO UPDATE wrote status 'registered' over whatever
+    // the row held, so a late grant reset a checked-in ('attended') registration. Both writes are
+    // idempotent on (event_id, user_id).
     await must(db.from('event_registrations').upsert({
       event_id: meta.event_id,
       user_id: meta.user_id,
       status: 'registered',
       paid: true,
       payment_id: meta.payment_id || null,
-    }, { onConflict: 'event_id,user_id' }), 'grant event registration');
+    }, { onConflict: 'event_id,user_id', ignoreDuplicates: true }), 'grant event registration');
+    await must(db.from('event_registrations')
+      .update({ paid: true, payment_id: meta.payment_id || null })
+      .eq('event_id', meta.event_id)
+      .eq('user_id', meta.user_id), 'grant event registration');
   } else if (kind === 'package') {
     // One-time package (per_session / bulk). Mark paid, activate the
     // coaching relationship, and grant session credits if any.

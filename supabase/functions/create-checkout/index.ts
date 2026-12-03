@@ -136,6 +136,63 @@ Deno.serve(async (req: Request) => {
       }
     }
 
+    // ── What may not be bought at all, refused before any Stripe call or payment row ──
+    // R2-F10 (payment review 2): a coach does not buy its own coaching.
+    if (kind === 'coach' && coachId === user.id) return json({ error: 'You cannot subscribe to your own coaching.' }, 400);
+    if (kind === 'package') {
+      if (!packageId) return json({ error: 'packageId required' }, 400);
+      // R2-F3: only an ACTIVE package is for sale (a withdrawn one was still sold).
+      const { data: offered, error: offeredError } = await db
+        .from('coach_packages')
+        .select('coach_id')
+        .eq('id', packageId)
+        .eq('active', true)
+        .maybeSingle();
+      if (offeredError) return json({ error: 'Could not start checkout. Try again.' }, 503);
+      if (!offered) return json({ error: 'Package not found' }, 404);
+      if (offered.coach_id === user.id) return json({ error: 'You cannot buy your own package.' }, 400);
+    }
+    // R5-F2 (integration review 5): an event ticket is not sold twice -- not when the member
+    // already holds a paid registration, and not while a delayed payment for this event is still
+    // clearing (the ledger row is awaiting_payment; it has no event_id, so it is found through its
+    // payment row). Without this the app's own guard (a registration exists) let a second ticket
+    // be bought while the first debit was processing.
+    if (kind === 'event_ticket' && eventId) {
+      const { data: held, error: heldError } = await db
+        .from('event_registrations')
+        .select('id')
+        .eq('event_id', eventId)
+        .eq('user_id', user.id)
+        .eq('paid', true)
+        .limit(1)
+        .maybeSingle();
+      if (heldError) return json({ error: 'Could not check your tickets. Try again.' }, 503);
+      if (held) {
+        return json({
+          error: 'You already have a ticket for this event.',
+          code: 'already_subscribed',
+        }, 409);
+      }
+      const { data: clearing, error: clearingError } = await db
+        .from('stripe_checkout_ledger')
+        .select('checkout_session_id, payments!inner(event_id)')
+        .eq('user_id', user.id)
+        .eq('kind', 'event_ticket')
+        .eq('state', 'awaiting_payment')
+        .eq('payments.event_id', eventId)
+        .gt('created_at', new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString())
+        .limit(1)
+        .maybeSingle();
+      if (clearingError) return json({ error: 'Could not check your tickets. Try again.' }, 503);
+      if (clearing) {
+        return json({
+          error: 'A payment for this ticket is still being processed. You will get it as soon as it clears.',
+          code: 'already_subscribed',
+          paymentProcessing: true,
+        }, 409);
+      }
+    }
+
     // Reuse or create the Stripe customer for this user.
     const { data: profile } = await db
       .from('user_profiles')
@@ -250,6 +307,7 @@ Deno.serve(async (req: Request) => {
         .from('coach_packages')
         .select('id, coach_id, type, name, sessions, price')
         .eq('id', packageId)
+        .eq('active', true)
         .maybeSingle();
       if (!pkg) return json({ error: 'Package not found' }, 404);
       const cents = Math.round(Number(pkg.price ?? 0) * 100);

@@ -51,6 +51,12 @@ async function must(write: PromiseLike<{ error: any }>, what: string): Promise<v
 }
 
 Deno.serve(async (req: Request) => {
+  // R2-F11e (payment review 2): unset, the secret was '' and every delivery was verified against
+  // an empty key. Refuse before reading anything; Stripe retries a 500 once it is configured.
+  if (!WEBHOOK_SECRET) {
+    console.error('stripe-webhook: STRIPE_WEBHOOK_SECRET is not set; refusing every delivery');
+    return new Response('Webhook signing secret not configured', { status: 500 });
+  }
   const sig = req.headers.get('stripe-signature');
   if (!sig) return new Response('Missing signature', { status: 400 });
 
