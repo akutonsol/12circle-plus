@@ -127,25 +127,36 @@ $$;
 
 REVOKE ALL ON FUNCTION public.exercise_media_object_locked(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.exercise_media_object_locked(text) TO authenticated;
-REVOKE ALL ON FUNCTION public.storage_write_keeps_published_media(text, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.storage_write_keeps_published_media(text, text) TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.storage_write_keeps_published_media(text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.storage_write_keeps_published_media(text, text) TO authenticated;
 
 -- ── rule 2: storage.objects ──────────────────────────────────────────────────
+-- TO public, so no role is outside them. CASE fixes the evaluation order: other buckets are never
+-- touched, and a caller without a user (anon) may not write exercise-media at all -- no permissive
+-- policy ever let it, and this way the helper needs no EXECUTE grant to anon.
 DROP POLICY IF EXISTS "published exercise media is immutable (upload)" ON storage.objects;
 CREATE POLICY "published exercise media is immutable (upload)" ON storage.objects
   AS RESTRICTIVE FOR INSERT TO public
-  WITH CHECK (public.storage_write_keeps_published_media(bucket_id, name));
+  WITH CHECK (CASE WHEN bucket_id IS DISTINCT FROM 'exercise-media' THEN true
+                   WHEN (SELECT auth.uid()) IS NULL THEN false
+                   ELSE public.storage_write_keeps_published_media(bucket_id, name) END);
 
 DROP POLICY IF EXISTS "published exercise media is immutable (overwrite, move)" ON storage.objects;
 CREATE POLICY "published exercise media is immutable (overwrite, move)" ON storage.objects
   AS RESTRICTIVE FOR UPDATE TO public
-  USING (public.storage_write_keeps_published_media(bucket_id, name))
-  WITH CHECK (public.storage_write_keeps_published_media(bucket_id, name));
+  USING (CASE WHEN bucket_id IS DISTINCT FROM 'exercise-media' THEN true
+              WHEN (SELECT auth.uid()) IS NULL THEN false
+              ELSE public.storage_write_keeps_published_media(bucket_id, name) END)
+  WITH CHECK (CASE WHEN bucket_id IS DISTINCT FROM 'exercise-media' THEN true
+                   WHEN (SELECT auth.uid()) IS NULL THEN false
+                   ELSE public.storage_write_keeps_published_media(bucket_id, name) END);
 
 DROP POLICY IF EXISTS "published exercise media is immutable (delete)" ON storage.objects;
 CREATE POLICY "published exercise media is immutable (delete)" ON storage.objects
   AS RESTRICTIVE FOR DELETE TO public
-  USING (public.storage_write_keeps_published_media(bucket_id, name));
+  USING (CASE WHEN bucket_id IS DISTINCT FROM 'exercise-media' THEN true
+              WHEN (SELECT auth.uid()) IS NULL THEN false
+              ELSE public.storage_write_keeps_published_media(bucket_id, name) END);
 
 -- ── rule 1: custom_exercises references ─────────────────────────────────────
 CREATE OR REPLACE FUNCTION public.enforce_exercise_storage_refs()
