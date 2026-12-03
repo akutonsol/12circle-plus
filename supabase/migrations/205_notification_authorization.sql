@@ -194,6 +194,25 @@ COMMENT ON FUNCTION public.may_notify(uuid) IS
 -- ---------------------------------------------------------------------------
 -- 4. Server-side text for a member's direct insert to somebody else (N-1).
 -- ---------------------------------------------------------------------------
+-- Coach voice needs a REAL relationship: active, started by the client (its request being
+-- answered), or activated once (activated_by is pinned by trg_relationship_activated_by, 193).
+-- A pending row a coach made to anyone -- no app flow makes one -- and a suspended row do not
+-- count (the PROV-MAY-NOTIFY-REL predicate: review C F5, review F F9). Ex-coaches keep the voice,
+-- as they keep may_notify today: that lifetime is owner decision F10 (the v6 draft's window).
+CREATE OR REPLACE FUNCTION public.notify_real_coach_of(recipient uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path = public, pg_temp
+AS $function$
+  SELECT EXISTS (SELECT 1 FROM public.coach_client_relationships r
+                  WHERE r.coach_id = (SELECT auth.uid()) AND r.client_id = recipient
+                    AND r.status IS DISTINCT FROM 'suspended'
+                    AND (r.status = 'active' OR r.initiated_by = 'client'
+                         OR r.activated_by IS NOT NULL));
+$function$;
+REVOKE ALL ON FUNCTION public.notify_real_coach_of(uuid) FROM PUBLIC, anon, authenticated;
+
 -- The 14 types the app sends (apps/mobile/lib; the harness cross-checks the list against the
 -- Dart source). Each states a relationship; that relationship must exist:
 --   coach voice  -> the caller has a REAL relationship row as the recipient's COACH (below)
@@ -225,16 +244,7 @@ BEGIN
   END IF;
   SELECT nullif(trim(coalesce(p.first_name, '') || ' ' || coalesce(p.last_name, '')), '')
     INTO v_name FROM public.user_profiles p WHERE p.id = v_uid;
-  -- Coach voice needs a REAL relationship: active, started by the client (its request being
-  -- answered), or activated once (activated_by is pinned by trg_relationship_activated_by).
-  -- A pending row a coach made to anyone -- no app flow makes one -- and a suspended row do not
-  -- count (the PROV-MAY-NOTIFY-REL predicate, review C F5 / review F F9). Ex-coaches keep the
-  -- voice, as they keep may_notify today: that lifetime is owner decision F10.
-  v_coach  := EXISTS (SELECT 1 FROM public.coach_client_relationships r
-                       WHERE r.coach_id = v_uid AND r.client_id = p_recipient
-                         AND r.status IS DISTINCT FROM 'suspended'
-                         AND (r.status = 'active' OR r.initiated_by = 'client'
-                              OR r.activated_by IS NOT NULL));
+  v_coach  := public.notify_real_coach_of(p_recipient);
   v_client := EXISTS (SELECT 1 FROM public.coach_client_relationships r
                        WHERE r.client_id = v_uid AND r.coach_id = p_recipient);
   data := NULL;

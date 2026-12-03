@@ -86,6 +86,6 @@ fi
 
 printf '%s\n' "$res"
 n=$(printf '%s\n' "$res" | grep -cE '^(PASS|FAIL)\|' || true)
-(( n >= ${MIN_RESULTS:-56} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
+(( n >= ${MIN_RESULTS:-58} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
 ! printf '%s\n' "$res" | grep -q '^FAIL|' || exit 1
 echo "ALL $n PASSED ($(printf '%s\n' "$res" | grep -c '^INFO|') INFO rows measured, not judged)"

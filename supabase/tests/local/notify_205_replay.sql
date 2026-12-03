@@ -123,6 +123,8 @@ begin
   insert into res values ('D10 ...nor after making a coach-initiated pending row to it (review C F5, text path)', jsonb_array_length(j)=0, 'row='||r2||' notify='||r);
   r := pg_temp.ins(KS, CS, 'program_assigned', 'x', 'x'); j := pg_temp.fresh(CS);
   insert into res values ('D11 a suspended coach cannot speak as the client''s coach (review F F9, text path)', jsonb_array_length(j)=0, r);
+  r := pg_temp.ins(K2, CL, 'coaching_ended', 'A client ended coaching', 'x has stopped working with you.'); r2 := pg_temp.ins(K2, CL, 'workout_feedback', 'Workout Feedback Received', 'A client rated their workout 5/5 — tap to view.'); j := pg_temp.fresh(CL);
+  insert into res values ('D19 a coach cannot speak in a client''s voice to its own client', jsonb_array_length(j)=0, r||'/'||r2);
   r := pg_temp.ins(ST, V, 'session_cancelled', 'Session cancelled', 'Your coach had to cancel a scheduled session. You can rebook any time.'); j := pg_temp.fresh(V);
   insert into res values ('D12 "session cancelled" needs a call or relationship with the recipient', jsonb_array_length(j)=0, r);
   r := pg_temp.ins(CL, K2, 'session_booked', 'New session booked', 'x booked a session.'); j := pg_temp.fresh(K2);
@@ -196,6 +198,11 @@ begin
   select count(*) into n from public.messages where conversation_id=conv and sender_id=ST;
   j := pg_temp.fresh(K) || pg_temp.fresh(CL);
   insert into res values ('T11 a member cannot write into (and notify from) a conversation it is not in (N-6)', n=0 and jsonb_array_length(j)=0, r||' stored='||n||' delivered='||jsonb_array_length(j));
+  -- the trigger itself, below the policy: a row written past RLS (a definer or the service role) with
+  -- a sender who is not in the conversation notifies nobody
+  insert into public.messages(conversation_id,sender_id,content) values (conv, ST, 'past the policy');
+  j := pg_temp.fresh(K) || pg_temp.fresh(CL);
+  insert into res values ('T11b the message trigger notifies only for a participant''s message, whoever wrote the row', jsonb_array_length(j)=0, 'delivered='||jsonb_array_length(j));
   r := pg_temp.run_as(CL, format($q$insert into public.messages(conversation_id,sender_id,content) values (%L,%L,'hello coach')$q$, conv, CL)); j := pg_temp.fresh(K);
   insert into res values ('T12 (positive) a participant''s message notifies the other participant', r='ok:1' and jsonb_array_length(j)=1 and j->0->>'type'='message', r);
   r := pg_temp.run_as(CL, format($q$insert into public.workout_sessions(user_id,workout_title,status) values (%L,'n205 session','in_progress')$q$, CL));
