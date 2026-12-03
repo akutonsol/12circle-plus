@@ -156,6 +156,11 @@ begin
   r2 := pg_temp.as_user(c, format('select public.activate_paid_relationship(%L,%L,%L)', c, K, post));
   insert into res values ('A14 the coach cannot call it to restore a client-ended relationship (42501)', r='42501' and pg_temp.row(c,K)=before, r);
   insert into res values ('A15 a signed-in client cannot call it either (42501)', r2='42501' and pg_temp.row(c,K)=before, r2);
+  -- review H P3-1: the dangerous coach call is for a NEW pair (no 203 transition to refuse it), so
+  -- only the EXECUTE grant stands between a coach and an active relationship with anyone
+  r := pg_temp.as_user(K, format('select public.activate_paid_relationship(%L,%L,%L)', '2c400000-0000-0000-0000-000000000013', K, post));
+  insert into res values ('A14b a coach cannot call it to create an active relationship with a new client (42501, no row)',
+    r='42501' and pg_temp.row('2c400000-0000-0000-0000-000000000013', K)='none', r);
   r := pg_temp.as_anon(format('select public.activate_paid_relationship(%L,%L,%L)', c, K, post));
   insert into res values ('A16 anon cannot call it (42501)', r='42501' and pg_temp.row(c,K)=before, r);
 
@@ -184,6 +189,13 @@ select 'A18 definer, search_path pinned, EXECUTE granted to service_role only',
        and not has_function_privilege('anon', p.oid, 'EXECUTE'),
        'secdef='||p.prosecdef||' config='||coalesce(array_to_string(p.proconfig,','),'none')
   from pg_proc p where p.oid = to_regprocedure('public.activate_paid_relationship(uuid,uuid,timestamptz)');
+-- A20 review H P3-4: the webhook calls by NAMED arguments; a renamed parameter would 500 every checkout
+insert into res
+select 'A20 the parameter names the webhook sends (p_client, p_coach, p_purchased_at)',
+       p.proargnames = array['p_client','p_coach','p_purchased_at'], coalesce(array_to_string(p.proargnames,','),'none')
+  from pg_proc p where p.oid = to_regprocedure('public.activate_paid_relationship(uuid,uuid,timestamptz)');
+insert into res select 'A20 the parameter names the webhook sends (p_client, p_coach, p_purchased_at)', false, 'function missing'
+ where to_regprocedure('public.activate_paid_relationship(uuid,uuid,timestamptz)') is null;
 insert into res select 'A18 definer, search_path pinned, EXECUTE granted to service_role only', false, 'function missing'
  where to_regprocedure('public.activate_paid_relationship(uuid,uuid,timestamptz)') is null;
 

@@ -177,5 +177,11 @@ begin
   insert into res values ('S2 the owning coach still sets media on its private exercise', r = 'ok:1', 'rpc='||r);
 end $$;
 
+-- H0 harness fidelity (review H P3-3): the replay's storage.foldername must behave like Supabase's
+-- (folders only, no file name), or every folder-based refusal above could pass for the wrong reason.
+insert into res values ('H0 shim fidelity: storage.foldername returns the folders without the file name',
+  storage.foldername('u1/conv/file.jpg') = array['u1','conv'] and storage.foldername('file.jpg') = '{}'::text[],
+  array_to_string(storage.foldername('u1/conv/file.jpg'), '/'));
+
 select case when ok then 'PASS' else 'FAIL' end || '|' || id || '|' || detail from res order by id;
 rollback;

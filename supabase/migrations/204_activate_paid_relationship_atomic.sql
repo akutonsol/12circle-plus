@@ -38,6 +38,19 @@
 -- (touches no data) -- but only after redeploying a webhook build that does not call it.
 
 BEGIN;
+-- Independent review H, P2-1: 204 is safe only on top of 203 (on 000-202 a coach could backdate
+-- cancelled_at and turn a redelivered old purchase into a re-activation). 203 and 204 are separate
+-- approvals, so the order is enforced here rather than trusted.
+DO $precondition$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger
+                  WHERE tgrelid = 'public.coach_client_relationships'::regclass
+                    AND tgname = 'trg_relationship_transitions' AND NOT tgisinternal)
+     OR to_regprocedure('public.enforce_relationship_transitions()') IS NULL THEN
+    RAISE EXCEPTION 'migration 204 requires migration 203 (trg_relationship_transitions) to be applied first';
+  END IF;
+END
+$precondition$;
 CREATE OR REPLACE FUNCTION public.activate_paid_relationship(
   p_client uuid, p_coach uuid, p_purchased_at timestamptz)
  RETURNS text
