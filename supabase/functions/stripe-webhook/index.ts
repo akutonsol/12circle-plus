@@ -129,7 +129,7 @@ Deno.serve(async (req: Request) => {
           if (rowError) throw new Error(`read ended subscription failed: ${rowError.message}`);
           const coachScoped = row?.kind === 'coach' || row?.kind === 'package_monthly';
           if (coachScoped && row?.coach_id && row?.user_id) {
-            await must(db.from('coach_client_relationships')
+            const { data: ended, error: endError } = await db.from('coach_client_relationships')
               .update({
                 status: 'cancelled',
                 cancelled_by: 'billing',
@@ -138,18 +138,25 @@ Deno.serve(async (req: Request) => {
               })
               .eq('client_id', row.user_id)
               .eq('coach_id', row.coach_id)
-              .eq('status', 'active'), 'end coaching relationship');
-            try {
-              await db.from('notifications').insert({
-                recipient_id: row.coach_id,
-                type: 'coaching_ended',
-                title: 'Coaching has ended',
-                body: 'A client\'s coaching subscription has ended, and so has the coaching relationship.',
-                data: { client_id: row.user_id },
-                read: false,
-              });
-            } catch (e) {
-              console.error('stripe-webhook: coach notification failed:', e);
+              .eq('status', 'active')
+              .select('id');
+            if (endError) throw new Error(`end coaching relationship failed: ${endError.message ?? endError}`);
+            // Notify only when THIS delivery ended it (payment integrity 2026-12-03): a redelivered
+            // `deleted` event, or one for a relationship the client had already ended, changes no
+            // row and used to tell the coach "coaching has ended" again.
+            if ((ended?.length ?? 0) > 0) {
+              try {
+                await db.from('notifications').insert({
+                  recipient_id: row.coach_id,
+                  type: 'coaching_ended',
+                  title: 'Coaching has ended',
+                  body: 'A client\'s coaching subscription has ended, and so has the coaching relationship.',
+                  data: { client_id: row.user_id },
+                  read: false,
+                });
+              } catch (e) {
+                console.error('stripe-webhook: coach notification failed:', e);
+              }
             }
           }
         }

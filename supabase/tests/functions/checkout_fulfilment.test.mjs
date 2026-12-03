@@ -413,3 +413,15 @@ test('create-checkout: a purchase still clearing (ledger awaiting_payment) block
   assert.match(tail, /code: 'already_subscribed'/, 'the app shows this refusal (payment_service.dart checkoutRefusal)');
   assert.ok(i < src.indexOf('stripe.checkout.sessions.create('), 'checked before any session is created');
 });
+
+test('subscription.deleted: the coach is told "coaching has ended" only by the delivery that ended it', () => {
+  const src = readFileSync(resolve(FN_DIR, 'index.ts'), 'utf8');
+  const del = src.slice(src.indexOf("if (event.type === 'customer.subscription.deleted') {\n          const { data: row"));
+  const end = del.indexOf(".from('coach_client_relationships')");
+  const notify = del.indexOf(".from('notifications').insert(");
+  assert.ok(end > 0 && notify > end);
+  const between = del.slice(end, notify);
+  assert.match(between, /\.eq\('status', 'active'\)\s*\.select\('id'\)/, 'the end reports which rows it changed');
+  assert.match(between, /if \(endError\) throw/, 'a failed end is a 500, not a silent 200');
+  assert.match(between, /if \(\(ended\?\.length \?\? 0\) > 0\) \{/, 'a redelivery (no row changed) sends nothing');
+});
