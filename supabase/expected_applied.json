@@ -156,6 +156,14 @@
         "217": {
           "reason": "Scoring review 3 (R3-D12): a client could INSERT action_items with created_by 'coach'/'ai', any coach_id (landing in an unrelated coach's list) and any points ('client inserts own action items' checks only client_id). 217 adds a BEFORE INSERT trigger: a signed-in caller inserting an item for itself (not as that client's active coach) gets created_by = 'client', and may name only a coach it has an ACTIVE relationship with (42501 otherwise). points unchanged (scoring rule = owner). Coach (assignActionItem) and service/AI paths unchanged; no app path inserts as the client today. Locally replay-verified: followups_211_217_replay.sh -- AI01-AI03 FAIL on 000-210, AI01-AI05 PASS on 000-217.",
           "gate": "Owner approval. Apply after 113. No data change; existing forged rows are not touched (read-only check: SELECT count(*) FROM action_items a WHERE created_by <> 'client' AND NOT (coach_id IS NOT NULL AND EXISTS (SELECT 1 FROM coach_client_relationships r WHERE r.coach_id=a.coach_id AND r.client_id=a.client_id))). QA and production application NOT approved; credentials rotated first; no other live-qa job running."
+        },
+        "218": {
+          "reason": "Independent review 1 F1/F3 (P1): only a coach may create an invite (WITH CHECK coach_id = auth.uid() AND is_coach_profile), invite columns token/created_at/expires_at/status/accepted_at are server-owned (INSERT granted on (coach_id, invitee_email) only; no UPDATE), and accept_coach_invite refuses an inviter who is not a coach and a caller whose email is not confirmed. Part of 194-final under every B5-R option (RELEASE_PLAN_v3). Does NOT close G-1 (needs the chosen option's confirmation step). Locally replay-verified on 000-219: see policy_193_194 and the follow-up harness rows.",
+          "gate": "Owner approval of the 194 batch. Apply with or immediately after 194 (it redefines accept_coach_invite). QA and production application NOT approved; credentials rotated first; no other live-qa job running."
+        },
+        "219": {
+          "reason": "Review S4 / review 1: the invitee reads an invite only by its CONFIRMED auth email (case-insensitive), not by the sign-up copy in user_profiles.email. No shipped screen reads invites as the invitee. Part of 194-final under every B5-R option.",
+          "gate": "Owner approval of the 194 batch; apply with 218. QA and production application NOT approved; credentials rotated first; no other live-qa job running."
         }
       }
     }

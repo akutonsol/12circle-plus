@@ -43,6 +43,9 @@ insert into auth.users(id,email) values
 on conflict (id) do nothing;
 update public.user_profiles set role='coach'
  where id in ('a2000000-0000-0000-0000-0000000000a2','b2000000-0000-0000-0000-0000000000b2');
+-- Migration 218 (review 1 F3): accept requires a CONFIRMED email; the fixture accounts are confirmed,
+-- as GoTrue confirms them (194 alone ignores confirmation, so this changes nothing on 000-217).
+update auth.users set email_confirmed_at = coalesce(email_confirmed_at, now()) where email like 'pol-%@local';
 
 -- ===========================================================================
 -- 193 · decision 1: an unpaid client-activated relationship is data sharing only
@@ -188,6 +191,27 @@ begin
     from public.coach_client_relationships where client_id='c2300000-0000-0000-0000-0000000000c3';
   r := pg_temp.run_as('c2300000-0000-0000-0000-0000000000c3', 'select public.accept_coach_invite(''tok-steal'')');
   insert into res values ('I9 nor can it accept someone else''s invite', r='42501', r);
+
+  -- Review 1 F1 (P1 on 000-217): a CLIENT plants an invite naming ITSELF as coach (001:347 had no
+  -- WITH CHECK), the victim redeems it, and the client becomes the victim's "active coach".
+  r := pg_temp.run_as('c2400000-0000-0000-0000-0000000000c4',
+    'insert into public.coach_invites(coach_id,invitee_email,token,status) values (''c2400000-0000-0000-0000-0000000000c4'',''pol-client-5@local'',''tok-client-planted'',''pending'')');
+  insert into res values ('I10 a client cannot create an invite naming itself as coach (218)', r<>'ok', r);
+  -- Even a row planted past RLS (here as the table owner): accept refuses a non-coach inviter.
+  insert into public.coach_invites(id,coach_id,invitee_email,token,status,expires_at) values
+    ('11100000-0000-0000-0000-000000000005','c2400000-0000-0000-0000-0000000000c4','pol-client-5@local','tok-noncoach','pending', now()+interval '3 days')
+  on conflict do nothing;
+  r := pg_temp.run_as('c2500000-0000-0000-0000-0000000000c5', 'select public.accept_coach_invite(''tok-noncoach'')');
+  insert into res select 'I11 an invite whose sender is not a coach is refused 42501 and links nothing (218)',
+    r='42501' and not exists (select 1 from public.coach_client_relationships
+                               where coach_id='c2400000-0000-0000-0000-0000000000c4' and client_id='c2500000-0000-0000-0000-0000000000c5'), r;
+  -- Review 1 F3: accepting needs a CONFIRMED email.
+  insert into auth.users(id,email) values ('c2700000-0000-0000-0000-0000000000c7','unconfirmed-invitee@local') on conflict (id) do nothing;
+  insert into public.coach_invites(id,coach_id,invitee_email,token,status,expires_at) values
+    ('11100000-0000-0000-0000-000000000006','b2000000-0000-0000-0000-0000000000b2','unconfirmed-invitee@local','tok-unconfirmed','pending', now()+interval '3 days')
+  on conflict do nothing;
+  r := pg_temp.run_as('c2700000-0000-0000-0000-0000000000c7', 'select public.accept_coach_invite(''tok-unconfirmed'')');
+  insert into res values ('I12 an account whose email is not confirmed cannot accept (218)', r='42501', r);
 end $$;
 
 select case when ok then 'PASS' else 'FAIL' end || '|' || id || '|' || coalesce(detail,'') from res order by id;

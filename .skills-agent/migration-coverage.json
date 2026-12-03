@@ -1,14 +1,14 @@
 {
   "summary": {
-    "authored": 218,
-    "range": "000–217",
+    "authored": 220,
+    "range": "000–219",
     "planAssignedRange": "123-131",
     "planFloor": 132,
     "qaRef": "eyqtldjqpgpljlqvpowh",
     "appliedThrough": 192,
     "preProgramme": 123,
     "preAssigned": 9,
-    "outsideByRule": 86,
+    "outsideByRule": 88,
     "unexplained": 0,
     "contiguous": true,
     "allDeclared": true
@@ -1537,6 +1537,20 @@
     {
       "migration": "217",
       "file": "supabase/migrations/217_client_action_items_are_the_clients.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "218",
+      "file": "supabase/migrations/218_coach_invites_inviter_must_be_coach.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "219",
+      "file": "supabase/migrations/219_invitee_reads_invite_by_confirmed_email.sql",
       "inManifest": true,
       "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
       "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
