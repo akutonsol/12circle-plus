@@ -107,6 +107,33 @@ Deno.serve(async (req: Request) => {
           existingStatus: existing.status,
         }, 409);
       }
+      // The same check for a purchase whose payment is still clearing. Since the payment-integrity
+      // pass (migration 205) a session that completes 'unpaid' (ACH, SEPA, ...) writes no
+      // subscription row until Stripe confirms the money, so the query above cannot see it; the
+      // checkout ledger can. Without this a client could buy the same thing twice while the first
+      // debit is processing. Bounded at 30 days so a lost async event cannot block a re-purchase
+      // forever (the stale row stays visible to ops in the ledger).
+      let waitingQuery = db
+        .from('stripe_checkout_ledger')
+        .select('checkout_session_id')
+        .eq('user_id', user.id)
+        .in('kind', sameProduct[kind])
+        .eq('state', 'awaiting_payment')
+        .gt('created_at', new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString());
+      if (kind === 'coach') waitingQuery = waitingQuery.eq('coach_id', coachId!);
+      const { data: waiting, error: waitingError } = await waitingQuery.limit(1).maybeSingle();
+      if (waitingError) {
+        return json({ error: 'Could not check your current subscriptions. Try again.' }, 503);
+      }
+      if (waiting) {
+        return json({
+          error: 'A payment for this is still being processed. You will get access as soon as it clears.',
+          // The app shows the message of an 'already_subscribed' refusal (payment_service.dart
+          // checkoutRefusal); this IS one -- the purchase exists, its money has not cleared.
+          code: 'already_subscribed',
+          paymentProcessing: true,
+        }, 409);
+      }
     }
 
     // Reuse or create the Stripe customer for this user.
@@ -192,7 +219,7 @@ Deno.serve(async (req: Request) => {
       if (ev.is_free) return json({ error: 'Event is free — no payment needed' }, 400);
       const cents = Math.round(Number(ev.price ?? 0) * 100);
       if (cents <= 0) return json({ error: 'Event has no price' }, 400);
-      const { data: pay } = await db.from('payments').insert({
+      const { data: pay, error: payError } = await db.from('payments').insert({
         user_id: user.id,
         kind: 'event_ticket',
         event_id: eventId,
@@ -200,7 +227,10 @@ Deno.serve(async (req: Request) => {
         currency: 'usd',
         status: 'pending',
       }).select('id').single();
-      pendingPaymentId = pay?.id ?? null;
+      // No pending payment row -> no checkout. The webhook marks THIS row paid and keys the
+      // grant on its id; a session opened without one could be paid and never reconciled.
+      if (payError || !pay?.id) return json({ error: 'Could not start checkout. Try again.' }, 503);
+      pendingPaymentId = pay.id;
       mode = 'payment';
       lineItems = [{
         quantity: 1,
@@ -252,7 +282,7 @@ Deno.serve(async (req: Request) => {
       } else {
         // single session / package / consultation → one-time. Record a pending
         // payment to reconcile.
-        const { data: pay } = await db.from('payments').insert({
+        const { data: pay, error: payError } = await db.from('payments').insert({
           user_id: user.id,
           kind: 'package',
           coach_id: pkgCoachId,
@@ -262,7 +292,11 @@ Deno.serve(async (req: Request) => {
           currency: 'usd',
           status: 'pending',
         }).select('id').single();
-        pendingPaymentId = pay?.id ?? null;
+        // No pending payment row -> no checkout: the webhook keys the session-credit grant on
+        // this id (client_session_credits.payment_id, unique), and without it a redelivered
+        // event could not be told apart from a new purchase (payment integrity 2026-12-03).
+        if (payError || !pay?.id) return json({ error: 'Could not start checkout. Try again.' }, 503);
+        pendingPaymentId = pay.id;
         mode = 'payment';
         lineItems = [{
           quantity: 1,
