@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Runs followups_211_213_replay.sql against a LOOPBACK scratch replay. LOCAL EVIDENCE ONLY.
+# Runs followups_211_217_replay.sql against a LOOPBACK scratch replay. LOCAL EVIDENCE ONLY.
 # Refuses any non-loopback target and any QA/production credential.
 #
-#   followups_211_213_replay.sh              run against an existing replay ($QAX_DB, default lr)
-#   followups_211_213_replay.sh --build NNN  first (re)build $QAX_DB from shim.sql + migrations 000-NNN
+#   followups_211_217_replay.sh              run against an existing replay ($QAX_DB, default lr)
+#   followups_211_217_replay.sh --build NNN  first (re)build $QAX_DB from shim.sql + migrations 000-NNN
 #                                            (NNN=210 gives the pre-fix replay -- the refusal rows FAIL,
-#                                            which is the reproduction of S-02, S-03 and the team-membership
-#                                            audit error -- and NNN=213 the post-fix one)
+#                                            which is the reproduction of S-02, S-03, the team-membership
+#                                            audit error, R2-F1 and R3-D2/D3/D4/D8/D12 -- and NNN=217 the
+#                                            post-fix one)
 #
 #   exit 0 every assertion PASSed   1 an assertion FAILed   2 a credential is set
 #   3 no server   5 psql failed   6 too few results   7 build failed
@@ -38,12 +39,12 @@ SQL
   echo "BUILT|$DB = shim + platform default privileges + migrations 000-$through"
 fi
 
-out=$("${PSQL[@]}" -f "$HERE/followups_211_213_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
+out=$("${PSQL[@]}" -f "$HERE/followups_211_217_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
 if grep -q 'ERROR' <<<"$out"; then grep 'ERROR' <<<"$out" | head -5 >&2; echo "PSQL-ERROR|a statement outside run_as() failed" >&2; exit 5; fi
 res=$(printf '%s\n' "$out" | grep -E '^(PASS|FAIL)\|' || true)
 
 printf '%s\n' "$res"
 n=$(printf '%s\n' "$res" | grep -c . || true)
-(( n >= ${MIN_RESULTS:-28} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
+(( n >= ${MIN_RESULTS:-45} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
 ! printf '%s\n' "$res" | grep -q '^FAIL|' || exit 1
 echo "ALL $n PASSED"

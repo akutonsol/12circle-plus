@@ -553,6 +553,7 @@ class EventAttendeesScreen extends ConsumerWidget {
                         itemCount: regs.length,
                         itemBuilder: (_, i) => _AttendeeRow(
                           reg: regs[i],
+                          paidEvent: event['is_free'] == false,
                           onToggle: (checked) => _setCheckedIn(
                               context, ref, key, regs[i], checked),
                         ),
@@ -598,7 +599,12 @@ class EventAttendeesScreen extends ConsumerWidget {
 class _AttendeeRow extends StatelessWidget {
   final Map<String, dynamic> reg;
   final ValueChanged<bool> onToggle;
-  const _AttendeeRow({required this.reg, required this.onToggle});
+
+  /// R2-F1 · the event charges for a ticket, so each attendee shows whether
+  /// theirs was paid for (`event_registrations.paid`, set by the webhook).
+  final bool paidEvent;
+  const _AttendeeRow(
+      {required this.reg, required this.onToggle, this.paidEvent = false});
 
   @override
   Widget build(BuildContext context) {
@@ -639,6 +645,12 @@ class _AttendeeRow extends StatelessWidget {
                         fontWeight: FontWeight.w600)),
                 Text(profile?['email'] as String? ?? '',
                     style: const TextStyle(color: _muted, fontSize: 11)),
+                if (paidEvent)
+                  Text(reg['paid'] == true ? 'Paid' : 'Not paid',
+                      style: TextStyle(
+                          color: reg['paid'] == true ? _mint : Colors.redAccent,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700)),
               ],
             ),
           ),

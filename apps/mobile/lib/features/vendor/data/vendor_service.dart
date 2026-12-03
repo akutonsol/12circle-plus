@@ -86,7 +86,10 @@ class VendorService {
         // attendee's ticket credential. Renaming would therefore hand every
         // attendee's ticket secret to a vendor payload that has no use for it — a new
         // disclosure on the one method whose stated job is to NARROW columns.
-        .select('id, status, checked_in_at, registered_at, user_id')
+        // R2-F1 · `paid` too: before migration 214 a member could register itself
+        // for a paid event without paying (paid stays false), and the host could
+        // not tell those attendees from paying ones.
+        .select('id, status, checked_in_at, registered_at, user_id, paid')
         .eq('event_id', eventId)
         .order('registered_at') as List);
     if (signedInUid() != owner) {
