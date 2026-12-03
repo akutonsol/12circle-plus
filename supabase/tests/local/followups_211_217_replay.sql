@@ -345,15 +345,19 @@ begin
   delete from public.user_scores where user_id=M;
   insert into public.score_cycles(user_id,period,score) values (M,last_p,5000);
   insert into public.user_scores(user_id,current_period,current_cycle_score,lifetime_score) values (M,last_p,5000,5000);
-  -- P01 the first score event of the month is a 1-point penalty
-  r := pg_temp.run_as(M, $q$select public.penalize_points('habits','missed_checkin',1,null)$q$);
+  -- P01 the first score event of the month is a penalty -- the app's own (active_workout_screen.dart:
+  -- ScoreEngine.idleTimePenalty, 5 points; since 222 only a penalty in score_rules exists)
+  r := pg_temp.run_as(M, $q$select public.penalize_points('workouts','idle_penalty',5,null)$q$);
   select current_cycle_score into n from public.user_scores where user_id=M;
   select score into cyc from public.score_cycles where user_id=M and period=this_p;
   insert into res values ('P01 a penalty on the 1st does not carry last month''s 5000 into this month (R3-D8)', n=0 and n=coalesce(cyc,-1), r||' current_cycle='||n||' this_month_row='||coalesce(cyc::text,'none'));
   -- P02 lifetime is still reduced, and an award afterwards still adds to this month (positive control)
-  r := pg_temp.run_as(M, $q$select public.award_points('workouts','workout_complete',20,null,null,null)$q$);
+  -- (an award in the app's own shape, ScoreEngine.proteinGoalHit: 15 points, key protein:<device day>;
+  --  since 222 the points are the rule's and an award needs its own key)
+  r := pg_temp.run_as(M, format($q$select public.award_points('nutrition','protein_goal',15,null,null,%L)$q$,
+         'protein:'||to_char((now() at time zone 'UTC')::date, 'YYYY-MM-DD')));
   select current_cycle_score + 0*lifetime_score, lifetime_score into n, cyc from public.user_scores where user_id=M;
-  insert into res values ('P02 lifetime keeps the penalty and an award counts this month (positive control)', n=20 and cyc=5019, r||' cycle='||n||' lifetime='||cyc);
+  insert into res values ('P02 lifetime keeps the penalty and an award counts this month (positive control)', n=15 and cyc=5010, r||' cycle='||n||' lifetime='||cyc);
 end $$;
 
 -- ============================================================================================
