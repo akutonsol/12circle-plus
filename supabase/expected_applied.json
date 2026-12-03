@@ -164,6 +164,10 @@
         "219": {
           "reason": "Review S4 / review 1: the invitee reads an invite only by its CONFIRMED auth email (case-insensitive), not by the sign-up copy in user_profiles.email. No shipped screen reads invites as the invitee. Part of 194-final under every B5-R option.",
           "gate": "Owner approval of the 194 batch; apply with 218. QA and production application NOT approved; credentials rotated first; no other live-qa job running."
+        },
+        "220": {
+          "reason": "Architecture review R3-5: AFTER INSERT/UPDATE/DELETE audit triggers (existing audit_record_event + pseudonym path) on relationship insert/delete, entitling subscription insert/delete, payment status changes, admin_role_assignments, platform_settings, exercise publication and service-path role changes. Triggers only; no data change.",
+          "gate": "Phase 5 hardening batch; owner/admin review before QA apply. QA and production application NOT approved."
         }
       }
     }
