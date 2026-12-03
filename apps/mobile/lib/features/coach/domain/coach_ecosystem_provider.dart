@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../../core/realtime/realtime.dart';
+import '../../../core/utils/read_all_rows.dart';
 import '../../dashboard/domain/still_reading.dart' show ownedRead, readAsClientPageOwner;
 import '../data/coach_program_service.dart';
 import '../data/coach_relationship_service.dart';
@@ -250,11 +251,17 @@ final clientDetailProvider = FutureProvider.autoDispose.family<Map<String, dynam
       .order('week_start_date', ascending: false)
       .limit(4));
 
+  // C-APP-06 · the NEWEST active assignment, as the client's own read takes it
+  // (DD-B1, `getMyAssignedProgram`): two active rows are reachable, and a bare
+  // `.maybeSingle()` threw on them -- failing the coach's whole client page.
   final assignment = own(await db
       .from('workout_program_assignments')
       .select('*, workout_programs(name, goal, duration_weeks)')
       .eq('client_id', clientId)
       .eq('status', 'active')
+      .order('assigned_at', ascending: false)
+      .order('id', ascending: false)
+      .limit(1)
       .maybeSingle());
 
   final nutrition = own(await db
@@ -275,13 +282,17 @@ final clientDetailProvider = FutureProvider.autoDispose.family<Map<String, dynam
   // showed every client as having trained never. Coach-readable by
   // 100_rls_harden_client_data.sql; `completed` only, because the screen reads
   // `completed_at` and an unfinished session has none.
-  final workoutLogs = own(await db
+  //
+  // C-APP-07 · every completed session, newest first: "Total Logged", "Current
+  // Streak" and "Avg / Week" are computed from this list, and `.limit(20)` held
+  // the first at 20 and the streak at 20 days. Recent Sessions shows four.
+  final workoutLogs = own(await readAllRows(() => db
       .from('workout_sessions')
-      .select('user_id, workout_title, completed_at, duration_seconds')
+      .select('id, user_id, workout_title, completed_at, duration_seconds')
       .eq('user_id', clientId)
       .eq('status', 'completed')
       .order('completed_at', ascending: false)
-      .limit(20));
+      .order('id', ascending: false)));
 
   final todayScore = own(await db
       .from('daily_scores')
