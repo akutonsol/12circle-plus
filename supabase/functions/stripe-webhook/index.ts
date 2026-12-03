@@ -3,7 +3,7 @@
 //   checkout.session.completed               → grant what the session bought, ONLY once paid
 //   checkout.session.async_payment_succeeded → a delayed payment cleared: grant it then
 //   checkout.session.async_payment_failed    → nothing granted; the failure is recorded
-//     (the three checkout events: checkout_fulfilment.mjs, ledger in migration 205)
+//     (the three checkout events: checkout_fulfilment.mjs, ledger in migration 208)
 //   customer.subscription.updated            → sync status / period / cancel flag
 //   customer.subscription.deleted            → mark canceled
 // All writes use the service-role client (bypasses RLS). Signature is verified
@@ -70,7 +70,7 @@ Deno.serve(async (req: Request) => {
       case 'checkout.session.async_payment_failed': {
         // Grants only on a confirmed payment, at most once per session, and records every
         // outcome -- including a paid purchase that could not be fully granted -- server-side.
-        // event.id and the session id travel to the ledger (migration 205) with the outcome.
+        // event.id and the session id travel to the ledger (migration 208) with the outcome.
         const result = await handleCheckoutEvent({ db, stripe, event, log: console });
         console.log('stripe-webhook: checkout', event.type, event.id, result.outcome);
         break;

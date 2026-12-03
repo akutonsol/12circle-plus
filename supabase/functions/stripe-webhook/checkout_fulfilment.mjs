@@ -15,7 +15,7 @@
 // THE ORDER OF WRITES IS THE RETRY CONTRACT (requirement d). Every grant below is idempotent on
 // its own conflict target (subscriptions.stripe_subscription_id, event_registrations
 // (event_id,user_id), client_session_credits.payment_id, and 204's single-statement activation),
-// and the ledger row (migration 205) is written LAST. A failure anywhere throws, the handler answers
+// and the ledger row (migration 208) is written LAST. A failure anywhere throws, the handler answers
 // 500 and Stripe redelivers: with no ledger row yet, the redelivery re-runs every grant, each a no-op
 // where it already happened. Were the ledger written first, a failure after it would leave a
 // half-granted purchase that every redelivery then skipped.

@@ -1,7 +1,7 @@
--- Migration 205 regression harness: the Stripe checkout ledger (public.stripe_checkout_ledger and
+-- Migration 208 regression harness: the Stripe checkout ledger (public.stripe_checkout_ledger and
 -- its only writer public.record_checkout_outcome). LOOPBACK replay only; one transaction, always
 -- ROLLED BACK. Output: PASS|id|detail / FAIL|id|detail.
--- On 000-204 every L row FAILs (the ledger does not exist); on 000-205 every row PASSes.
+-- On 000-207 every L row FAILs (the ledger does not exist); on 000-208 every row PASSes.
 -- The webhook half (which event records which state, ordering, retries) is
 -- supabase/tests/functions/checkout_fulfilment.test.mjs. Two-session races are in the .sh.
 \set ON_ERROR_STOP off
@@ -207,7 +207,7 @@ begin
   insert into res values ('L20 the webhook''s credit grant twice for one payment: one block of 5', n=1 and t=5, n||' rows, '||t||' sessions');
 end $$;
 
-insert into res select e.id||' (missing)', false, 'stripe_checkout_ledger / record_checkout_outcome do not exist (pre-205)'
+insert into res select e.id||' (missing)', false, 'stripe_checkout_ledger / record_checkout_outcome do not exist (pre-208)'
   from expected e where not exists (select 1 from res where split_part(res.id,' ',1) = e.id);
 
 select case when ok then 'PASS' else 'FAIL' end||'|'||id||'|'||coalesce(detail,'') from res order by id;

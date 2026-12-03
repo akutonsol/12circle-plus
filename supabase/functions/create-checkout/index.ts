@@ -108,7 +108,7 @@ Deno.serve(async (req: Request) => {
         }, 409);
       }
       // The same check for a purchase whose payment is still clearing. Since the payment-integrity
-      // pass (migration 205) a session that completes 'unpaid' (ACH, SEPA, ...) writes no
+      // pass (migration 208) a session that completes 'unpaid' (ACH, SEPA, ...) writes no
       // subscription row until Stripe confirms the money, so the query above cannot see it; the
       // checkout ledger can. Without this a client could buy the same thing twice while the first
       // debit is processing. Bounded at 30 days so a lost async event cannot block a re-purchase

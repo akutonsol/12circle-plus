@@ -1,10 +1,10 @@
-// stripe-webhook checkout fulfilment (payment integrity, 2026-12-03; migration 205).
+// stripe-webhook checkout fulfilment (payment integrity, 2026-12-03; migration 208).
 //   node --test supabase/tests/functions/checkout_fulfilment.test.mjs
 //
 // Drives handleCheckoutEvent against a fake supabase-js client and a fake Stripe client and pins
 // what is written, in what order, for every checkout event the handler accepts. The SQL half (the
 // ledger state machine, its privileges, two-session races) is
-// supabase/tests/local/checkout_ledger_205_replay.sh.
+// supabase/tests/local/checkout_ledger_208_replay.sh.
 //
 // CHECKOUT_MODULE may point at another implementation with the same export (used once, to run
 // these behaviours against the pre-fix checkout branch transplanted out of index.ts; see the
@@ -31,7 +31,7 @@ const CREATED = Math.floor(Date.parse('2026-12-03T09:00:00Z') / 1000);
 // A supabase-js stand-in: every terminal call is logged in order as {table|rpc, op, payload,
 // opts, filters}. `fail` names a step ('payments.update', 'client_session_credits.upsert',
 // 'rpc:record_checkout_outcome', 'stripe_checkout_ledger.select', ...) that answers {error}.
-// The ledger is simulated with the SAME transition rule as migration 205 so sequences can be
+// The ledger is simulated with the SAME transition rule as migration 208 so sequences can be
 // driven; the SQL itself is tested on loopback.
 function fakeDb({ ledger = new Map(), activation = 'activated', fail = new Set() } = {}) {
   const log = [];

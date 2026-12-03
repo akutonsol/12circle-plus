@@ -1,9 +1,9 @@
--- Migration 205. One server-side record per Stripe Checkout session: whether it is awaiting a
+-- Migration 208. One server-side record per Stripe Checkout session: whether it is awaiting a
 -- delayed payment, fulfilled, or failed, and -- when money was taken but an entitlement could not
 -- be granted -- why. (Core payment-integrity pass 2026-12-03: W2-PAY, review F/H P2-3, K-01.)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["205"]. Independent of 193-204 except that the stripe-webhook build that
+-- environments.qa.pending["208"]. Independent of 193-204 except that the stripe-webhook build that
 -- reads and writes this table (checkout_fulfilment.mjs) also calls 204's activate_paid_relationship.
 -- Apply BEFORE deploying that build: it has no fallback, so on a database without this table every
 -- checkout event answers 500 (fail closed: nothing is granted) and Stripe retries until it exists.
@@ -11,7 +11,7 @@
 -- one): deployed first, every subscription/membership/coach-plan checkout would answer 503.
 --
 -- THE DEFECTS THIS IS THE SERVER HALF OF (supabase/tests/functions/checkout_fulfilment.test.mjs
--- for the webhook half; supabase/tests/local/checkout_ledger_205_replay.sh for this file)
+-- for the webhook half; supabase/tests/local/checkout_ledger_208_replay.sh for this file)
 --   W2-PAY  checkout.session.completed granted access, marked the payment paid and granted session
 --           credits whatever the session's payment_status -- including 'unpaid' (ACH, SEPA and other
 --           delayed methods, when the Stripe account offers them). The webhook now grants only on a
@@ -77,7 +77,7 @@ REVOKE ALL ON public.stripe_checkout_ledger FROM PUBLIC, anon, authenticated, se
 GRANT SELECT ON public.stripe_checkout_ledger TO service_role;
 
 COMMENT ON TABLE public.stripe_checkout_ledger IS
-  'Migration 205: one row per Stripe Checkout session (awaiting_payment -> fulfilled | payment_failed). '
+  'Migration 208: one row per Stripe Checkout session (awaiting_payment -> fulfilled | payment_failed). '
   'needs_review = money taken but an entitlement not granted. Server only; written by record_checkout_outcome().';
 
 CREATE OR REPLACE FUNCTION public.record_checkout_outcome(
@@ -168,6 +168,6 @@ REVOKE ALL ON FUNCTION public.record_checkout_outcome(text, text, text, text, te
 GRANT EXECUTE ON FUNCTION public.record_checkout_outcome(text, text, text, text, text, uuid, uuid, uuid, bigint, text, text, text, text)
   TO service_role;
 COMMENT ON FUNCTION public.record_checkout_outcome(text, text, text, text, text, uuid, uuid, uuid, bigint, text, text, text, text) IS
-  'Migration 205: the only writer of stripe_checkout_ledger. awaiting_payment -> fulfilled | payment_failed; a terminal state never changes (a contradicting terminal event is appended to exception, making the row needs_review). Service role only.';
+  'Migration 208: the only writer of stripe_checkout_ledger. awaiting_payment -> fulfilled | payment_failed; a terminal state never changes (a contradicting terminal event is appended to exception, making the row needs_review). Service role only.';
 
 COMMIT;

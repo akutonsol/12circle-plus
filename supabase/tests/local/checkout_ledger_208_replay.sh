@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Runs checkout_ledger_205_replay.sql against a LOOPBACK scratch replay, then two-session races on
+# Runs checkout_ledger_208_replay.sql against a LOOPBACK scratch replay, then two-session races on
 # the checkout ledger (two deliveries at once, a late 'unpaid' completion racing the async success,
 # a failure racing a success) and on the session-credit grant, on throwaway copies.
 # LOCAL EVIDENCE ONLY. Refuses any non-loopback target and any QA/production credential.
 #
-#   checkout_ledger_205_replay.sh              run against an existing replay ($QAX_DB, default lr)
-#   checkout_ledger_205_replay.sh --build NNN  first (re)build $QAX_DB from shim.sql + migrations 000-NNN
-#                                         (NNN=204 gives the pre-fix replay, NNN=205 the post-fix one)
+#   checkout_ledger_208_replay.sh              run against an existing replay ($QAX_DB, default lr)
+#   checkout_ledger_208_replay.sh --build NNN  first (re)build $QAX_DB from shim.sql + migrations 000-NNN
+#                                         (NNN=207 gives the pre-fix replay, NNN=208 the post-fix one)
 #
 #   exit 0 every assertion PASSed   1 an assertion FAILed   2 a credential is set
 #   3 no server   5 psql failed   6 too few results   7 build failed
@@ -38,7 +38,7 @@ SQL
   echo "BUILT|$DB = shim + platform default privileges + migrations 000-$through"
 fi
 
-out=$("${PSQL[@]}" -f "$HERE/checkout_ledger_205_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
+out=$("${PSQL[@]}" -f "$HERE/checkout_ledger_208_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
 if grep -q 'ERROR' <<<"$out"; then grep 'ERROR' <<<"$out" | head -5 >&2; echo "PSQL-ERROR|a statement outside the helpers failed" >&2; exit 5; fi
 res=$(printf '%s\n' "$out" | grep -E '^(PASS|FAIL)\|' || true)
 
@@ -90,7 +90,7 @@ evidence="EVIDENCE|a package grant with no payment id, delivered twice (pre-fix 
 drop
 
 if [[ $has_ledger == 0 ]]; then
-  for id in R1 R2 R3 R4 R5 R6; do res+=$'\n'"FAIL|$id|record_checkout_outcome does not exist (pre-205)"; done
+  for id in R1 R2 R3 R4 R5 R6; do res+=$'\n'"FAIL|$id|record_checkout_outcome does not exist (pre-208)"; done
 else
   # R1 two deliveries of the same paid completion at once: one row, one 'fulfilled', one 'unchanged'
   copy; out=$( (rec fulfilled evt_1 checkout.session.completed paid 2 & sleep 0.5; rec fulfilled evt_1 checkout.session.completed paid 0; wait) 2>&1 ); f=$(led)
