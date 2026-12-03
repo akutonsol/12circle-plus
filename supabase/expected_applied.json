@@ -164,6 +164,26 @@
         "219": {
           "reason": "Review S4 / review 1: the invitee reads an invite only by its CONFIRMED auth email (case-insensitive), not by the sign-up copy in user_profiles.email. No shipped screen reads invites as the invitee. Part of 194-final under every B5-R option.",
           "gate": "Owner approval of the 194 batch; apply with 218. QA and production application NOT approved; credentials rotated first; no other live-qa job running."
+        },
+        "220": {
+          "reason": "Phase 5 scoring (P4-17): anon/authenticated still held INSERT/UPDATE/DELETE/TRUNCATE/TRIGGER/REFERENCES on score_events, score_cycles, user_scores, user_badges, badges (platform default privileges). RLS refuses row writes but not TRUNCATE. 220 revokes every client write privilege; SELECT unchanged. Locally replay-verified: scoring_integrity_220_224_replay.sh rows S01/S04 FAIL on 000-219, PASS on 000-224.",
+          "gate": "Owner approval. Phase 5 scoring workstream (wip/p5-scoring); LOCAL loopback evidence only: scoring_integrity_220_224_replay.sh. QA and production application NOT approved; credentials rotated first; no other live-qa job running. Apply after 035."
+        },
+        "221": {
+          "reason": "Phase 5 scoring (OD-24 mechanism): app_release_policy (enforced=false, min_supported_build NULL), client_app_build() from the x-app-build header, app_version_policy() for the app, assert_supported_app_build() raising PT426 (HTTP 426) only when the OWNER enforces a threshold. OFF by default: no behaviour change. Locally replay-verified: rows V01-V08.",
+          "gate": "Owner approval. Phase 5 scoring workstream (wip/p5-scoring); LOCAL loopback evidence only: scoring_integrity_220_224_replay.sh. QA and production application NOT approved; credentials rotated first; no other live-qa job running. Turning enforcement on is a separate owner decision (OD-24), made only after an app build that sends x-app-build is in the stores."
+        },
+        "222": {
+          "reason": "Phase 5 scoring (REVIEW_3 D1 P0, D5, S-04, S-06; P4 G01/V01/V02/X03): award_points trusted client points, action, key and reference. 222 adds score_rules (the app's own values, verbatim) and redefines award_points/penalize_points with the SAME signature: points/category from the rule, the key must be the action's own key (device day within UTC+-1), a referenced award needs the caller's own row in the required state (completed session, checked-in registration, coach-completed call, completed action item, logged habit, this week's check-in, challenge at target, booked non-cancelled slot call), one event per key under a per-member advisory lock (ON CONFLICT DO NOTHING). Legacy app shapes (meal timestamp, booking slot id) still pay, once per row. Locally replay-verified: 45 refusal rows FAIL on 000-219; 63/63 PASS on 000-224 incl. 3 concurrency rows.",
+          "gate": "Owner approval. Phase 5 scoring workstream (wip/p5-scoring); LOCAL loopback evidence only: scoring_integrity_220_224_replay.sh. QA and production application NOT approved; credentials rotated first; no other live-qa job running. Apply after 205, 206, 207, 211, 215, 216, 217 and 221. Points values remain OD-22 (owner)."
+        },
+        "223": {
+          "reason": "Phase 5 scoring (REVIEW_3 D9 / P4-11 X01): daily_scores was member-writable without bounds (999999 shown to the coach, any date). 223 adds NOT VALID CHECKs (components within the app's own maxima 30/30/20/10/10, total = sum) and a trigger letting a signed-in caller write only a row dated UTC-1..UTC+1 and not rewrite an older row. Service path and seeds unchanged. Locally replay-verified: rows D01-D07.",
+          "gate": "Owner approval. Phase 5 scoring workstream (wip/p5-scoring); LOCAL loopback evidence only: scoring_integrity_220_224_replay.sh. QA and production application NOT approved; credentials rotated first; no other live-qa job running. Existing rows are not re-checked (NOT VALID); read-only sizing: cplus scoring reconciliation report section 4."
+        },
+        "224": {
+          "reason": "Phase 5 scoring (P4 X03; supports S-06): challenge_participants accepted a join already at target, NaN/negative/Infinity progress (NaN passes every >= target check), a move to another challenge and a back-dated joined_at. 224 adds a NOT VALID finite non-negative CHECK and a trigger (signed-in callers): join at progress 0 with server joined_at; challenge_id/user_id fixed. Locally replay-verified: rows J01-J05.",
+          "gate": "Owner approval. Phase 5 scoring workstream (wip/p5-scoring); LOCAL loopback evidence only: scoring_integrity_220_224_replay.sh. QA and production application NOT approved; credentials rotated first; no other live-qa job running. Who measures challenge progress stays an owner decision (S-05)."
         }
       }
     }
