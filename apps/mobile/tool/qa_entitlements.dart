@@ -262,13 +262,27 @@ Future<void> main(List<String> args) async {
     // ── 3. DATA PRESERVATION across plan changes — no loss on up/downgrade. ──
     _section('3. Upgrade / downgrade / cancel / renew — no data loss');
     await _clear(uid);
-    // A durable history marker that must survive every transition.
+    // A durable history marker that must survive every transition. Written the way the app
+    // writes a session (migration 207: a member cannot INSERT a completed session -- it starts
+    // in_progress and completes by UPDATE). A marker that could not be written is a FAILURE,
+    // not a skipped check: ENT-DATA used to vanish silently when the insert was refused.
     final marker = await _req('POST', '/rest/v1/workout_sessions', token: t, jsonBody: {
       'user_id': uid, 'workout_title': 'ENT history marker',
-      'status': 'completed', 'completed_sets': 5,
+      'status': 'in_progress', 'completed_sets': 5,
     }, extraHeaders: {'Prefer': 'return=representation'});
     final markerId = (marker.body is List && (marker.body as List).isNotEmpty)
         ? (marker.body as List).first['id'] : null;
+    if (markerId == null) {
+      _no('ENT-DATA', 'could not write the history marker (HTTP ${marker.code}) -- '
+          'the data-preservation check cannot run');
+    } else {
+      final done = await _req('PATCH', '/rest/v1/workout_sessions', token: t,
+          query: {'id': 'eq.$markerId'}, jsonBody: {'status': 'completed'},
+          extraHeaders: {'Prefer': 'return=representation'});
+      if (done.code >= 300) {
+        _no('ENT-DATA', 'could not complete the history marker (HTTP ${done.code})');
+      }
+    }
 
     Future<void> seedAndCheck(String tag, String label, List<Map<String, dynamic>> rows, Plan expect) async {
       await _clear(uid);

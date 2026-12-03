@@ -73,7 +73,10 @@ class _PaymentResultScreenState extends ConsumerState<PaymentResultScreen> {
               const SizedBox(height: 8),
               Text(
                 ok
-                    ? 'Your plan is active. It may take a moment to appear.'
+                    // Neutral on purpose (integration review 5, F1): since migration 208 a
+                    // delayed payment method grants nothing until the payment clears, so
+                    // the return from Checkout is not proof that access has started.
+                    ? 'Payment received. Your access starts as soon as your payment clears — usually right away.'
                     : 'No charge was made. You can upgrade any time.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: _muted, fontSize: 14, height: 1.4),

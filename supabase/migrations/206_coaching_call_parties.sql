@@ -56,6 +56,10 @@
 -- Reversible: DROP TRIGGER trg_coaching_calls_parties ON public.coaching_calls;
 --             DROP FUNCTION public.coaching_calls_parties();
 
+-- Note (integration review 5, F3): migration 209 adds trg_coaching_calls_parties_fixed, a narrower
+-- backstop for the same parties rule (so 209 is safe without 206). With both present this trigger
+-- answers first. Rolling back 206 leaves 209's backstop in force for coach_id/client_id changes.
+
 BEGIN;
 
 CREATE OR REPLACE FUNCTION public.coaching_calls_parties()

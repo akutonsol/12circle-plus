@@ -25,7 +25,7 @@
 --   a coach can rewrite, and the Stripe webhook reads cancelled_at to decide whether a late or
 --   redelivered purchase re-activates a relationship.
 --
--- THE RULE (one BEFORE UPDATE trigger; mirrors what the app writes):
+-- THE RULE (one BEFORE INSERT OR UPDATE trigger; mirrors what the app writes):
 --   * coach: pending -> active (approve a client's request; 113 already requires
 --     initiated_by 'client'), pending -> rejected, pending -> cancelled, active -> cancelled.
 --     A coach never re-activates anything and never touches 'suspended'.

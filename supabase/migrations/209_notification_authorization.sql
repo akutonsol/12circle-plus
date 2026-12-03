@@ -61,9 +61,16 @@
 -- read from rows members cannot write). Display names are member-chosen and still appear in
 -- server texts (as before).
 --
--- Reversible: drop triggers trg_notifications_member_insert and trg_coaching_calls_parties_fixed,
--- the restrictive messages policy and the new functions; re-run 134's may_notify and the
--- 004/026/129 trigger bodies; drop notifications.actor_id (loses only attribution).
+-- Reversible (corrected after migration-safety review 6, P2-B): BEFORE applying, dump
+-- pg_get_functiondef() and the ACLs of every function this file replaces (may_notify; the
+-- trigger functions trg_notify_coach_on_checkin, trg_notify_on_coach_review,
+-- trg_notify_on_challenge_join, trg_notify_on_message from 004 and trg_notify_action_assigned /
+-- trg_notify_action_completed from 017, each with its later search_path pin) and roll back FROM
+-- THOSE DUMPS -- re-running 004's raw bodies would drop their search_path pins. Order: (1) restore
+-- may_notify and the six trigger functions; (2) drop triggers trg_notifications_member_insert
+-- and trg_coaching_calls_parties_fixed and the restrictive messages policy; (3) only then drop the
+-- new helper functions (SQL-language bodies record no dependency, so dropping notify_policy first
+-- breaks every member notification insert); (4) drop notifications.actor_id (attribution only).
 
 BEGIN;
 
@@ -625,6 +632,10 @@ REVOKE ALL ON FUNCTION public.trg_notify_on_message() FROM PUBLIC, anon, authent
 -- access guard is BEFORE INSERT only, so a client re-pointed its own call at ANY user and then
 -- sent it "<its display name> booked a session" -- a free-text channel to anyone, since the name
 -- is the client's to choose. The app only ever updates a call's status.
+-- DELIBERATE BACKSTOP (integration review 5, F3): migration 206 (coaching_calls_parties) enforces
+-- the same rule and, sorting first by trigger name, answers before this one on a build that has
+-- both. This trigger is kept so 209 stays safe if it is applied before or without 205-207 (an
+-- owner ordering choice). Its mutants are killed only on a build WITHOUT 206 (QAX_SKIP=206).
 CREATE OR REPLACE FUNCTION public.coaching_calls_parties_fixed()
  RETURNS trigger
  LANGUAGE plpgsql

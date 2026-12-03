@@ -29,8 +29,8 @@
 // name, status `abandoned` — a terminal state, so it never takes the user's
 // single active-session slot (103's workout_sessions_one_active_per_user) and
 // cannot collide with another run or another suite's in_progress session; it is
-// never updated, and workout_sessions has only UPDATE triggers, so it writes
-// nothing else) under "users manage own sessions"
+// never updated; 207's insert trigger only stamps started_at and accepts an
+// abandoned insert, so it writes nothing else) under "users manage own sessions"
 // (001:368), and links every set to it. No service-role key is used, and none
 // is needed. Cleanup deletes the set rows and the session, and proves both
 // absent; set logs also cascade with their session (001:160).
