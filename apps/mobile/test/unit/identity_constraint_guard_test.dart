@@ -348,8 +348,20 @@ void main() {
 
   // ── I-G4 · the Stripe credit grant ────────────────────────────────────────
   group('I-G4 the session-credit grant is idempotent', () {
+    // The checkout grants moved out of stripe-webhook/index.ts into
+    // checkout_fulfilment.mjs (payment integrity, 2026-12-03), so they could
+    // be unit-tested; index.ts now hands every checkout event to that module.
+    // These pins follow the code there and assert exactly what they asserted.
     late final String webhook =
-        _read('supabase/functions/stripe-webhook/index.ts');
+        _read('supabase/functions/stripe-webhook/checkout_fulfilment.mjs');
+
+    test('index.ts routes checkout events to the module that holds the grants', () {
+      final index = _read('supabase/functions/stripe-webhook/index.ts');
+      expect(index, contains("from './checkout_fulfilment.mjs'"));
+      expect(index, contains('await handleCheckoutEvent('));
+      expect(index, isNot(contains("from('client_session_credits')")),
+          reason: 'one grant path: the tested module');
+    });
 
     test('the grant upserts on payment_id and never re-inserts', () {
       final block = RegExp(r"from\('client_session_credits'\)[\s\S]{0,700}?\}\);")
