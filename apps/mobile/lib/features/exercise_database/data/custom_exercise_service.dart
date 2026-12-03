@@ -1265,13 +1265,38 @@ class CustomExerciseService {
 
   // ── Image / Video Upload ──────────────────────────────────────────────────
 
+  /// The object path for a newly uploaded exercise image or video.
+  ///
+  /// Migration 205 binds a published exercise to the objects its row points
+  /// at: once an exercise is global and under review or approved, the object
+  /// behind its URL can no longer be overwritten (only a content editor may),
+  /// and a row may only reference `exercises/<its own id>/<file>` with a file
+  /// name of letters, digits, `.`, `_` and `-`. So every upload is a NEW
+  /// object (a timestamped name, never `upsert`), and replacing a picture is
+  /// "upload new, then repoint the row" — the row write is where publishing is
+  /// reviewed. Pure, so the naming rule is asserted directly.
+  static String exerciseMediaPath(
+      String exerciseId, String stem, String ext, int stamp) {
+    String clean(String s, String fallback) {
+      final c = s
+          .toLowerCase()
+          .replaceAll(RegExp(r'\s+'), '_')
+          .replaceAll(RegExp(r'[^a-z0-9_-]'), '')
+          .replaceAll(RegExp(r'^[_-]+'), '');
+      return c.isEmpty ? fallback : c;
+    }
+
+    return 'exercises/$exerciseId/${clean(stem, 'media')}-$stamp.${clean(ext, 'bin')}';
+  }
+
   Future<String?> uploadImage(Uint8List bytes, String ext, String exerciseId) async {
     try {
-      final path = 'exercises/$exerciseId/image.$ext';
+      final path = exerciseMediaPath(
+          exerciseId, 'image', ext, DateTime.now().millisecondsSinceEpoch);
       await _db.storage.from('exercise-media').uploadBinary(
         path,
         bytes,
-        fileOptions: FileOptions(upsert: true, contentType: 'image/$ext'),
+        fileOptions: FileOptions(upsert: false, contentType: 'image/$ext'),
       );
       return _db.storage.from('exercise-media').getPublicUrl(path);
     } catch (e) { lastError = e; return null; }
@@ -1279,12 +1304,12 @@ class CustomExerciseService {
 
   Future<String?> uploadVideo(Uint8List bytes, String ext, String exerciseId, String label) async {
     try {
-      final slug = label.toLowerCase().replaceAll(' ', '_');
-      final path = 'exercises/$exerciseId/video_$slug.$ext';
+      final path = exerciseMediaPath(exerciseId, 'video_$label', ext,
+          DateTime.now().millisecondsSinceEpoch);
       await _db.storage.from('exercise-media').uploadBinary(
         path,
         bytes,
-        fileOptions: FileOptions(upsert: true, contentType: 'video/$ext'),
+        fileOptions: FileOptions(upsert: false, contentType: 'video/$ext'),
       );
       return _db.storage.from('exercise-media').getPublicUrl(path);
     } catch (e) { lastError = e; return null; }
