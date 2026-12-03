@@ -140,6 +140,12 @@ WeekProgress weekProgressFrom(AsyncValue<List<double>> activity) {
   if (activity.hasError) {
     return (headline: '—', nudge: null, bars: List.filled(7, 0.0), failed: true);
   }
+  // Security & reliability run 2026-12-02 (review F8): the FIRST read still in
+  // flight has no value -- it is not a week with nothing logged. Say nothing
+  // yet; a refresh that still holds a value keeps showing it.
+  if (!activity.hasValue) {
+    return (headline: '—', nudge: null, bars: List.filled(7, 0.0), failed: false);
+  }
   final activeDays = bars.where((v) => v > 0.05).length;
   final pct = (activeDays / 7 * 100).round();
   return (

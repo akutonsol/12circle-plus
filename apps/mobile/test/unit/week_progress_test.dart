@@ -111,5 +111,15 @@ void main() {
     // derived from zeros it does not have.
     expect(p.failed, isFalse);
     expect(p.bars, List.filled(7, 0.0));
+    // 2026-12-02 (review F8): the comment above was not asserted, and the nudge
+    // "Log meals or workouts to see progress" was shown while loading.
+    expect(p.nudge, isNull);
+    expect(p.headline, '—');
+  });
+
+  test('a refresh that still holds last value keeps showing it', () {
+    final p = weekProgressFrom(const AsyncLoading<List<double>>()
+        .copyWithPrevious(const AsyncData([1, 1, 1, 0, 0, 0, 0])));
+    expect(p.headline, '43%');
   });
 }
