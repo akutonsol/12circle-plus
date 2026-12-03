@@ -169,4 +169,14 @@ void main() {
     addTearDown(() => _server.tables['workout_logs'] = logs);
     expect(await WorkoutService().getTotalWorkoutCount(), 1203);
   });
+
+  test('the 30-day completion window is sent as a UTC instant', () async {
+    _server.asked.clear();
+    await WorkoutService().getCompletionRate();
+    final q = Uri.splitQueryString(_server.asked.single.split(' ').skip(1).join(' '));
+    final since = q['started_at']!.substring('gte.'.length);
+    expect(since, endsWith('Z'),
+        reason: 'a zoneless local time is read as UTC: the window moved by '
+            "the member's offset");
+  });
 }
