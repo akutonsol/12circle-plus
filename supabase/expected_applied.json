@@ -168,6 +168,10 @@
         "220": {
           "reason": "Architecture review R3-5: AFTER INSERT/UPDATE/DELETE audit triggers (existing audit_record_event + pseudonym path) on relationship insert/delete, entitling subscription insert/delete, payment status changes, admin_role_assignments, platform_settings, exercise publication and service-path role changes. Triggers only; no data change.",
           "gate": "Phase 5 hardening batch; owner/admin review before QA apply. QA and production application NOT approved."
+        },
+        "221": {
+          "reason": "Architecture review R3-7/R3-19: 46 indexes on foreign keys read by a hot app query or an RLS predicate (messages, inbox, set logs, calls, slots, programme, community, payments, checkout ledger). Indexes only.",
+          "gate": "Phase 5 hardening batch. Owner/admin: run the header's read-only pg_indexes query on QA first (out-of-band indexes may exist under other names) and build each index CONCURRENTLY out of band before applying. QA and production application NOT approved."
         }
       }
     }
