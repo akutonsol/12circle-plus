@@ -77,12 +77,13 @@ class PendingInvite {
   /// [redeem] for account [uid] (the signed-in account; separate so the
   /// per-account bookkeeping can be tested without signing in twice).
   @visibleForTesting
-  static Future<InviteOutcome> redeemFor(SupabaseClient db, String uid) {
+  static Future<InviteOutcome> redeemFor(SupabaseClient db, String uid,
+      {String? Function()? signedIn}) {
     // DD-F7: an attempt in flight for ANOTHER account is not this account's
     // answer -- it was handed to whoever signed in next, and their own
     // redemption never ran.
     if (_inFlight != null && _inFlightFor == uid) return _inFlight!;
-    final attempt = _redeem(db, uid);
+    final attempt = _redeem(db, uid, signedIn ?? () => db.auth.currentUser?.id);
     _inFlight = attempt;
     _inFlightFor = uid;
     return attempt.whenComplete(() {
@@ -99,7 +100,8 @@ class PendingInvite {
     await prefs.remove(refusedForKey);
   }
 
-  static Future<InviteOutcome> _redeem(SupabaseClient db, String uid) async {
+  static Future<InviteOutcome> _redeem(
+      SupabaseClient db, String uid, String? Function() signedIn) async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString(storageKey);
     if (token == null || token.isEmpty) return InviteOutcome.none;
@@ -111,6 +113,9 @@ class PendingInvite {
     final refusedFor = prefs.getStringList(refusedForKey) ?? const <String>[];
     // Refused for this account already: not retried for ever.
     if (refusedFor.contains(uid)) return InviteOutcome.invalid;
+    // Review S2 (2026-12-02): the call runs as whoever is signed in WHEN it is
+    // made. Another account by now: not this account's attempt (P0-FL-59c).
+    if (signedIn() != uid) return InviteOutcome.notYet;
     try {
       await db.rpc('accept_coach_invite', params: {'p_token': token});
       await _forget(prefs);
@@ -122,6 +127,9 @@ class PendingInvite {
       // the refusal is remembered for this account and the token is kept for
       // the account it was sent to -- until it is used or [keepFor] passes.
       if (e.code == '42501') {
+        // A switch during the call: the refusal may be the NEW account's, so it
+        // is recorded for nobody (the next sign-in asks again).
+        if (signedIn() != uid) return InviteOutcome.notYet;
         await prefs.setStringList(refusedForKey, [...refusedFor, uid]);
         reportError('PendingInvite.redeem.invalid', e);
         return InviteOutcome.invalid;

@@ -153,22 +153,44 @@ void main() {
       server
         ..status = 403
         ..error = {'code': '42501', 'message': 'invite not valid'};
-      expect(await PendingInvite.redeemFor(Supabase.instance.client, b), InviteOutcome.invalid);
+      expect(await PendingInvite.redeemFor(Supabase.instance.client, b, signedIn: () => b), InviteOutcome.invalid);
       expect(await stored(), 'tok-a', reason: 'THE defect: the invitee lost the invite');
       server
         ..status = 200
         ..error = {};
-      expect(await PendingInvite.redeemFor(Supabase.instance.client, a), InviteOutcome.linked);
+      expect(await PendingInvite.redeemFor(Supabase.instance.client, a, signedIn: () => a), InviteOutcome.linked);
       expect(server.lastToken, 'tok-a');
       expect(await stored(), isNull, reason: 'used: forgotten');
     });
 
     test('an attempt in flight for one account is not handed to the next', () async {
       await PendingInvite.capture('tok-a');
-      final first = PendingInvite.redeemFor(Supabase.instance.client, b);
-      final second = PendingInvite.redeemFor(Supabase.instance.client, a);
+      final first = PendingInvite.redeemFor(Supabase.instance.client, b, signedIn: () => b);
+      final second = PendingInvite.redeemFor(Supabase.instance.client, a, signedIn: () => a);
       await Future.wait([first, second]);
       expect(server.calls, 2, reason: "THE defect: the second account got the first's answer");
+    });
+
+    test('S2: a switch during the call records the refusal for nobody', () async {
+      await PendingInvite.capture('tok-a');
+      server
+        ..status = 403
+        ..error = {'code': '42501', 'message': 'invite not valid'};
+      var now = b;
+      final f = PendingInvite.redeemFor(Supabase.instance.client, b, signedIn: () => now);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      now = a; // a signs in while b's call is in flight
+      expect(await f, InviteOutcome.notYet);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList(PendingInvite.refusedForKey) ?? const <String>[], isNot(contains(b)),
+          reason: "THE defect: a refusal that may be a's was recorded as b's");
+    });
+
+    test('S2: an account no longer signed in makes no call', () async {
+      await PendingInvite.capture('tok-a');
+      expect(await PendingInvite.redeemFor(Supabase.instance.client, b, signedIn: () => a),
+          InviteOutcome.notYet);
+      expect(server.calls, 0);
     });
 
     test('a new link starts fresh; a token a week old is dropped unasked', () async {
@@ -176,19 +198,19 @@ void main() {
         ..status = 403
         ..error = {'code': '42501', 'message': 'invite not valid'};
       await PendingInvite.capture('tok-a');
-      await PendingInvite.redeemFor(Supabase.instance.client, b);
+      await PendingInvite.redeemFor(Supabase.instance.client, b, signedIn: () => b);
       await PendingInvite.capture('tok-b');
       server
         ..status = 200
         ..error = {};
-      expect(await PendingInvite.redeemFor(Supabase.instance.client, b), InviteOutcome.linked,
+      expect(await PendingInvite.redeemFor(Supabase.instance.client, b, signedIn: () => b), InviteOutcome.linked,
           reason: "a new invite is not refused because an older one was");
       await PendingInvite.capture('tok-c');
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(PendingInvite.capturedAtKey,
           DateTime.now().toUtc().subtract(const Duration(days: 8)).toIso8601String());
       final calls = server.calls;
-      expect(await PendingInvite.redeemFor(Supabase.instance.client, a), InviteOutcome.none);
+      expect(await PendingInvite.redeemFor(Supabase.instance.client, a, signedIn: () => a), InviteOutcome.none);
       expect(server.calls, calls);
       expect(await stored(), isNull);
     });
