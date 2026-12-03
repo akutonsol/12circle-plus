@@ -285,7 +285,8 @@ class WeeklyCheckinService {
   /// A failed lookup answers (reviewed: false, coachId: null), which leaves the
   /// save as it was before this existed, so it never blocks the check-in.
   Future<({bool reviewed, String? coachId})> _weekBeforeWrite(
-      String userId, String weekStart, StillHolds holds) async {
+      String userId, String weekStart, StillHolds holds,
+      {String origin = 'WeeklyCheckinService._weekBeforeWrite'}) async {
     try {
       final existing = await _supabase
           .from('weekly_checkins')
@@ -309,7 +310,7 @@ class WeeklyCheckinService {
         coachId: coaches.length == 1 ? coaches.single['coach_id'] as String? : null,
       );
     } catch (e) {
-      reportError('WeeklyCheckinService._weekBeforeWrite', e);
+      reportError(origin, e);
       return (reviewed: false, coachId: null);
     }
   }
@@ -320,6 +321,23 @@ class WeeklyCheckinService {
 
   /// Whether a check-in tells the coach to look at this client. Pure; moved here
   /// unchanged from the retired CheckinService.
+  /// DD-B3, pre-submit half (security closure run, 2026-12-02): whether
+  /// submitting this week's check-in NOW would name, and so notify, a coach --
+  /// the same rule the save applies (_weekBeforeWrite: the week's first row,
+  /// exactly one active coach). The form showed "Your coach will be notified"
+  /// whenever stress was high, including when no coach would be told. A failed
+  /// lookup answers false (reported as wouldNotifyCoach): the screen then
+  /// claims nothing. [expectedUid] is the member the form belongs to.
+  Future<bool> wouldNotifyCoach({String? expectedUid}) async {
+    final userId = expectedUid ?? _supabase.auth.currentUser?.id;
+    if (userId == null || !_stillSignedIn(userId)) return false;
+    final weekStart = _weekInfo(DateTime.now()).weekStart.toIso8601String().split('T')[0];
+    final (:reviewed, :coachId) = await _weekBeforeWrite(
+        userId, weekStart, () => _stillSignedIn(userId),
+        origin: 'WeeklyCheckinService.wouldNotifyCoach');
+    return !reviewed && coachId != null;
+  }
+
   static bool needsCoachAttention({required int energy, required int stress}) {
     return energy <= 2 || stress >= 4;
   }

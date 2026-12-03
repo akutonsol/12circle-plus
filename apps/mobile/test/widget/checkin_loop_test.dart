@@ -335,6 +335,39 @@ void main() {
     test('no coach at all: saved, nobody notified', () async {
       expect(await _outcome(), (saved: true, coachNotified: false));
     });
+    test('pre-submit: one active coach and no row this week -> would notify', () async {
+      _server.bodies[_relationships] = [
+        {'coach_id': _coach},
+      ];
+      expect(await WeeklyCheckinService().wouldNotifyCoach(), isTrue);
+    });
+    test('pre-submit: two coaches, a resubmission, or no coach -> would not', () async {
+      _server.bodies[_relationships] = [
+        {'coach_id': _coach},
+        {'coach_id': _coach2},
+      ];
+      expect(await WeeklyCheckinService().wouldNotifyCoach(), isFalse);
+      _server.reset();
+      _server.bodies[_checkins] = [
+        {'id': 'existing'},
+      ];
+      _server.bodies[_relationships] = [
+        {'coach_id': _coach},
+      ];
+      expect(await WeeklyCheckinService().wouldNotifyCoach(), isFalse);
+      _server.reset();
+      expect(await WeeklyCheckinService().wouldNotifyCoach(), isFalse);
+    });
+    test('pre-submit: a failed lookup claims nothing', () async {
+      _server.failing.add(_relationships);
+      expect(await WeeklyCheckinService().wouldNotifyCoach(), isFalse);
+    });
+    test('wiring: the pre-submit notice is gated on wouldNotifyCoach', () {
+      final src = File('lib/features/checkins/presentation/daily_checkin_screen.dart')
+          .readAsStringSync();
+      expect(src, contains('if (_stress >= 4 && _willNotify == true) ...['));
+      expect(src, contains('await _weekly.wouldNotifyCoach(expectedUid: _owner)'));
+    });
     test('wiring: the screen gates the line on the outcome', () {
       final src = File('lib/features/checkins/presentation/daily_checkin_screen.dart')
           .readAsStringSync();

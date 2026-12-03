@@ -52,6 +52,9 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
   /// form to someone who had already checked in and `_submit` wrote a
   /// duplicate. Three states, because the screen needs three.
   CheckinKnown _alreadyDone = CheckinKnown.notDone;
+  /// DD-B3: whether submitting now would notify a coach (wouldNotifyCoach);
+  /// null until asked -- asked once, when stress first reaches the notice.
+  bool? _willNotify;
   int?   _streak        = 0;
 
   /// The week is being read, so nothing may be submitted over it.
@@ -126,6 +129,15 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
     final streak = await _weekly.getCheckinStreak();
     if (!_holds(epoch)) return _dropIfLeft(epoch);
     if (mounted) setState(() => _streak = streak);
+  }
+
+  /// DD-B3: asked once per form, for the member it was built for.
+  Future<void> _askWillNotify() async {
+    final epoch = _epoch;
+    _willNotify = false; // asked; nothing is claimed until the answer
+    final will = await _weekly.wouldNotifyCoach(expectedUid: _owner);
+    if (!_holds(epoch) || !mounted) return;
+    setState(() => _willNotify = will);
   }
 
   /// Try again, as the member the button was built for.
@@ -337,8 +349,12 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
                         NumberPicker(
                           scale: 'Stress Level',
                           value: _stress,
-                          onChanged: (v) => setState(() => _stress = v)),
-                        if (_stress >= 4) ...[
+                          onChanged: (v) {
+                            setState(() => _stress = v);
+                            if (v >= 4 && _willNotify == null) _askWillNotify();
+                          }),
+                        // DD-B3: only when submitting would notify a coach.
+                        if (_stress >= 4 && _willNotify == true) ...[
                           const SizedBox(height: 8),
                           _CoachNotice(),
                         ],

@@ -586,4 +586,41 @@ void main() {
       await closeApp(t);
     }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
   });
+
+  // DD-B3 pre-submit half (security closure run, 2026-12-02): "Your coach will be
+  // notified" appeared whenever stress reached 4, whether or not a coach would be
+  // told. It now appears only when submitting would name one (the save's rule).
+  group('DD-B3 the pre-submit notice says only what will happen', () {
+    const notice = 'Your coach will be notified';
+    Future<void> stress4(WidgetTester t) async {
+      await t.tap(find.bySemanticsLabel('Stress Level 4 of 5'));
+      await settleReal(t);
+    }
+
+    testWidgets('one active coach, first submission: the notice shows', (t) async {
+      server.rows['coach_client_relationships'] = [
+        {'coach_id': '00000000-0000-4000-8000-00000000c0a1'},
+      ];
+      await open(t);
+      expect(find.text(notice), findsNothing, reason: 'not before stress is high');
+      await stress4(t);
+      expect(find.text(notice), findsOneWidget);
+    });
+
+    testWidgets('two active coaches: no coach is told, so nothing is claimed', (t) async {
+      server.rows['coach_client_relationships'] = [
+        {'coach_id': '00000000-0000-4000-8000-00000000c0a1'},
+        {'coach_id': '00000000-0000-4000-8000-00000000c0a2'},
+      ];
+      await open(t);
+      await stress4(t);
+      expect(find.text(notice), findsNothing, reason: 'THE defect: claimed with no coach to tell');
+    });
+
+    testWidgets('no coach at all: nothing is claimed', (t) async {
+      await open(t);
+      await stress4(t);
+      expect(find.text(notice), findsNothing);
+    });
+  });
 }
