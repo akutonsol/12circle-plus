@@ -378,13 +378,20 @@ void main() {
       ]) {
         expect(webhook, contains(target));
       }
-      // The relationship activation moved, unchanged, into activation_gate.mjs
-      // (independent review F, F5) so it can be tested against a fake client.
-      // Its conflict target is pinned there, and the handler must still go
-      // through it.
+      // The relationship activation moved into activation_gate.mjs (independent
+      // review F, F5), and from there into ONE database statement, migration
+      // 204's activate_paid_relationship (review F, F4: the read-then-upsert
+      // raced a client's end). The handler must still go through the module,
+      // the module through the function, and the function's single statement
+      // keeps the (client_id, coach_id) conflict target.
       expect(webhook, contains('await activatePaidRelationship(db, clientId, coachId, purchasedAt);'));
       expect(_read('supabase/functions/stripe-webhook/activation_gate.mjs'),
-          contains("onConflict: 'client_id,coach_id'"));
+          contains("db.rpc('activate_paid_relationship'"));
+      final m204 = _read(
+          'supabase/migrations/204_activate_paid_relationship_atomic.sql');
+      expect(m204, contains('ON CONFLICT (client_id, coach_id) DO UPDATE'));
+      expect(m204, contains('AND r.cancelled_at > p_purchased_at'),
+          reason: 'the guard that keeps a late purchase from undoing an end');
     });
   });
 

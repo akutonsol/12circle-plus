@@ -31,62 +31,73 @@ test('legacy cancelled row with no end time: unchanged behaviour (activate), fla
   assert.match(d.reason, /legacy row/);
 });
 
-// Independent review F, F5: the earlier wiring tests read index.ts as text, and five mutants of
-// its read/decide/write code turned the gate off with every test green. Read, decide and write
-// now live in activatePaidRelationship and are exercised against a fake client below.
-function fakeDb({ row = null, readError = null, writeError = null } = {}) {
-  const calls = { from: [], select: [], eq: [], upserts: [] };
+// Independent review F, F5 then F4: the activation is ONE call to the atomic database function
+// (migration 204). These tests drive activatePaidRelationship against a fake client and pin
+// exactly what it sends; supabase/tests/local/webhook_activation_204_replay.sh tests the SQL.
+function fakeDb({ data = 'activated', error = null } = {}) {
+  const calls = { from: [], rpc: [] };
   const db = {
-    from(table) {
-      calls.from.push(table);
-      return {
-        select(cols) { calls.select.push(cols); return this; },
-        eq(col, val) { calls.eq.push([col, val]); return this; },
-        maybeSingle() { return Promise.resolve({ data: row, error: readError }); },
-        upsert(values, opts) { calls.upserts.push({ table, values, opts }); return Promise.resolve({ error: writeError }); },
-      };
-    },
+    from(table) { calls.from.push(table); throw new Error(`unexpected table access: ${table}`); },
+    rpc(fn, args) { calls.rpc.push({ fn, args }); return Promise.resolve({ data, error }); },
   };
   return { db, calls };
 }
 const quiet = { warn() {} };
-const ENDED = { status: 'cancelled', cancelled_at: '2026-12-02T10:00:00Z' };
+const PURCHASE = t('2026-12-03T09:00:00Z');
 
-test('module: a purchase from before the end writes nothing', async () => {
-  const { db, calls } = fakeDb({ row: ENDED });
-  const d = await activatePaidRelationship(db, 'client-1', 'coach-1', t('2026-12-01T09:00:00Z'), quiet);
-  assert.equal(d.activate, false);
-  assert.equal(calls.upserts.length, 0, 'no activation write when the gate refuses');
-});
-
-test('module: the read is for THIS client and coach, and asks for cancelled_at', async () => {
-  const { db, calls } = fakeDb({ row: ENDED });
-  await activatePaidRelationship(db, 'client-1', 'coach-1', t('2026-12-01T09:00:00Z'), quiet);
-  assert.deepEqual(calls.eq, [['client_id', 'client-1'], ['coach_id', 'coach-1']]);
-  assert.match(calls.select[0], /\bcancelled_at\b/);
-  assert.match(calls.select[0], /\bstatus\b/);
-});
-
-test('module: a failed read throws and writes nothing (never treated as "no relationship")', async () => {
-  const { db, calls } = fakeDb({ readError: { message: 'boom' } });
-  await assert.rejects(activatePaidRelationship(db, 'client-1', 'coach-1', t('2026-12-03T09:00:00Z'), quiet), /read relationship failed: boom/);
-  assert.equal(calls.upserts.length, 0);
-});
-
-test('module: an allowed purchase activates exactly this pair, keyed on (client_id, coach_id)', async () => {
-  const { db, calls } = fakeDb({ row: ENDED });
-  const d = await activatePaidRelationship(db, 'client-1', 'coach-1', t('2026-12-03T09:00:00Z'), quiet);
+test('module: one atomic call for exactly this pair, with the purchase time as an ISO instant', async () => {
+  const { db, calls } = fakeDb();
+  const d = await activatePaidRelationship(db, 'client-1', 'coach-1', PURCHASE, quiet);
   assert.equal(d.activate, true);
-  assert.deepEqual(calls.upserts, [{
-    table: 'coach_client_relationships',
-    values: { client_id: 'client-1', coach_id: 'coach-1', status: 'active' },
-    opts: { onConflict: 'client_id,coach_id' },
+  assert.deepEqual(calls.rpc, [{
+    fn: 'activate_paid_relationship',
+    args: { p_client: 'client-1', p_coach: 'coach-1', p_purchased_at: '2026-12-03T09:00:00.000Z' },
   }]);
+  assert.deepEqual(calls.from, [], 'no separate read or write of the table (the F4 race)');
 });
 
-test('module: a failed activation write throws', async () => {
-  const { db } = fakeDb({ row: null, writeError: { message: 'denied' } });
-  await assert.rejects(activatePaidRelationship(db, 'client-1', 'coach-1', t('2026-12-03T09:00:00Z'), quiet), /activate relationship failed: denied/);
+test("module: the database's refusal is reported, not overridden", async () => {
+  const { db, calls } = fakeDb({ data: 'left: purchase predates the cancellation' });
+  const warned = [];
+  const d = await activatePaidRelationship(db, 'client-1', 'coach-1', PURCHASE, { warn: (...a) => warned.push(a) });
+  assert.equal(d.activate, false);
+  assert.match(d.reason, /predates the cancellation/);
+  assert.equal(calls.rpc.length, 1, 'no retry, no second write');
+  assert.equal(warned.length, 1);
+});
+
+test('module: a failed call throws (500, so Stripe redelivers)', async () => {
+  const { db } = fakeDb({ data: null, error: { message: 'denied' } });
+  await assert.rejects(activatePaidRelationship(db, 'client-1', 'coach-1', PURCHASE, quiet), /activate relationship failed: denied/);
+});
+
+test('module: an unexpected result throws rather than being read as success', async () => {
+  for (const data of [null, '', 'ok', true, { status: 'active' }]) {
+    const { db } = fakeDb({ data });
+    await assert.rejects(activatePaidRelationship(db, 'client-1', 'coach-1', PURCHASE, quiet), /unexpected result/, JSON.stringify(data));
+  }
+});
+
+test('module: a missing, malformed or non-positive purchase time fails closed before any call', async () => {
+  for (const bad of [undefined, null, NaN, Infinity, -1, 0, '1764752400', '2026-12-03']) {
+    const { db, calls } = fakeDb();
+    await assert.rejects(activatePaidRelationship(db, 'client-1', 'coach-1', bad, quiet), /invalid purchase time/, String(bad));
+    assert.equal(calls.rpc.length, 0, String(bad));
+  }
+});
+
+test('module: a missing client or coach fails before any call', async () => {
+  for (const [c, k] of [[undefined, 'coach-1'], ['client-1', undefined], ['', 'coach-1'], ['client-1', null]]) {
+    const { db, calls } = fakeDb();
+    await assert.rejects(activatePaidRelationship(db, c, k, PURCHASE, quiet), /client and coach are required/);
+    assert.equal(calls.rpc.length, 0);
+  }
+});
+
+test('module: activation_gate.mjs has no direct table write left (no alternate path)', () => {
+  const src = readFileSync(resolve(dirname(INDEX), 'activation_gate.mjs'), 'utf8');
+  assert.doesNotMatch(src, /\.from\(\s*['"]coach_client_relationships['"]/);
+  assert.doesNotMatch(src, /\.upsert\(|\.insert\(|\.update\(/);
 });
 
 test('wiring: index.ts activates only through the tested module', () => {
@@ -105,4 +116,24 @@ test("wiring: every activation passes Stripe's own session.created, never the cu
   const calls = [...src.matchAll(/activateRelationship\(([^)]*)\)/g)].map((m) => m[1]).filter((a) => !a.includes(':'));
   assert.ok(calls.length >= 1, 'call sites found');
   for (const args of calls) assert.match(args, /session\.created\s*$/, args);
+});
+
+test('wiring: no stripe-webhook source upserts or inserts coach_client_relationships', () => {
+  const dir = dirname(INDEX);
+  for (const name of ['index.ts', 'activation_gate.mjs', 'current_subscription.mjs']) {
+    const src = readFileSync(resolve(dir, name), 'utf8');
+    for (const part of src.split(/\.from\(\s*['"]coach_client_relationships['"]\s*\)/).slice(1)) {
+      const stmt = part.slice(0, part.indexOf(';'));
+      assert.doesNotMatch(stmt, /^\s*\.(upsert|insert)\(/, `${name}: ${stmt.slice(0, 80)}`);
+    }
+  }
+});
+
+test('wiring: a subscription checkout activates only while Stripe reports it live', () => {
+  const src = readFileSync(INDEX, 'utf8');
+  const i = src.indexOf("activateRelationship(meta.user_id, meta.coach_id, session.created)");
+  assert.ok(i > 0);
+  const guard = src.slice(Math.max(0, i - 200), i);
+  assert.match(guard, /LIVE_SUBSCRIPTION\.has\(sub\.status\)/);
+  assert.match(src, /const LIVE_SUBSCRIPTION = new Set\(\['active', 'trialing'\]\)/);
 });

@@ -38,13 +38,14 @@ export function activationDecision(rel, purchasedAtSeconds) {
 }
 
 /**
- * Read, decide and write as one tested unit (independent review F, F5: when only the rule was
- * tested, five mutants of the read/decide/write code in index.ts disabled the gate with every
- * test green). Behaviour is the code that lived in index.ts, moved here unchanged.
+ * The activation itself: ONE call to public.activate_paid_relationship (migration 204), which
+ * decides and writes in a single INSERT ... ON CONFLICT DO UPDATE ... WHERE (independent review F,
+ * F4). The previous read-then-upsert was two requests, so a client end committed between them was
+ * overwritten and its cancellation record erased. activationDecision above is the reference for
+ * the rule the SQL applies; the 204 replay tests the SQL against the same cases.
  *
- * Not atomic: the read and the upsert are two requests, so a client end committed between them
- * is overwritten (review F, F4). Closing that needs a server-side activation function, which is
- * a migration awaiting owner approval.
+ * Fails closed on a purchase time that is not a positive finite number of seconds: the old code
+ * compared against undefined (NaN), which never "predated" an end, so it re-activated.
  *
  * @param {any} db a supabase-js client (service role)
  * @param {string} clientId
@@ -54,23 +55,20 @@ export function activationDecision(rel, purchasedAtSeconds) {
  * @returns {Promise<{activate: boolean, reason: string}>}
  */
 export async function activatePaidRelationship(db, clientId, coachId, purchasedAtSeconds, log = console) {
-  const { data: rel, error } = await db
-    .from('coach_client_relationships')
-    .select('status, cancelled_at')
-    .eq('client_id', clientId)
-    .eq('coach_id', coachId)
-    .maybeSingle();
-  if (error) throw new Error(`read relationship failed: ${error.message}`);
-  const decision = activationDecision(rel, purchasedAtSeconds);
-  if (!decision.activate) {
-    log.warn('stripe-webhook: relationship left as it is:', decision.reason, { clientId, coachId });
-    return decision;
+  if (!clientId || !coachId) throw new Error('activate relationship: client and coach are required');
+  if (typeof purchasedAtSeconds !== 'number' || !Number.isFinite(purchasedAtSeconds) || purchasedAtSeconds <= 0) {
+    throw new Error(`activate relationship: invalid purchase time ${String(purchasedAtSeconds)}`);
   }
-  const { error: writeError } = await db.from('coach_client_relationships').upsert({
-    client_id: clientId,
-    coach_id: coachId,
-    status: 'active',
-  }, { onConflict: 'client_id,coach_id' });
-  if (writeError) throw new Error(`activate relationship failed: ${writeError.message ?? writeError}`);
-  return decision;
+  const { data, error } = await db.rpc('activate_paid_relationship', {
+    p_client: clientId,
+    p_coach: coachId,
+    p_purchased_at: new Date(purchasedAtSeconds * 1000).toISOString(),
+  });
+  if (error) throw new Error(`activate relationship failed: ${error.message ?? error}`);
+  if (data === 'activated') return { activate: true, reason: 'activated' };
+  if (typeof data === 'string' && data.startsWith('left:')) {
+    log.warn('stripe-webhook: relationship left as it is:', data, { clientId, coachId });
+    return { activate: false, reason: data };
+  }
+  throw new Error(`activate relationship: unexpected result ${JSON.stringify(data)}`);
 }
