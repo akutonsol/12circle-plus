@@ -66,12 +66,13 @@ SQL
   else as "$K" active 2 & sleep 0.5; as "$C" cancelled 0; wait; fi
   fin=$("${PSQL[@]}" "$R" -c "select status from public.coach_client_relationships where client_id='$C' and coach_id='$K'")
   [[ "$fin" == cancelled ]] && ok=PASS || ok=FAIL
-  res+=$'\n'"$ok|RACE-$start-$order the client's committed end stands against a concurrent coach write|final=$fin"
+  if [[ $order == coach_first ]]; then label="(positive control: the client ends after the coach)"; else label="the client's committed end stands against a waiting coach write"; fi
+  res+=$'\n'"$ok|RACE-$start-$order $label|final=$fin"
   "${PSQL[@]}" -c "drop database $R" postgres >/dev/null 2>&1
 done; done
 
 printf '%s\n' "$res"
 n=$(printf '%s\n' "$res" | grep -c . || true)
-(( n >= ${MIN_RESULTS:-26} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
+(( n >= ${MIN_RESULTS:-30} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
 ! printf '%s\n' "$res" | grep -q '^FAIL|' || exit 1
 echo "ALL $n PASSED"

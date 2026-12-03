@@ -123,16 +123,41 @@ begin
 
   -- the service path (Stripe webhook shapes)
   begin
+    -- (fixture) an OLD end time left on the row: a stale value must not survive a new end
+    update public.coach_client_relationships set cancelled_at='2001-01-01' where client_id=CL and coach_id=K;
     update public.coach_client_relationships set status='cancelled', cancelled_by='billing', cancel_reason='subscription_ended'
      where client_id=CL and coach_id=K and status='active';
-    insert into res values ('R21 webhook subscription end keeps its own billing label and a server time',
-      (select cancelled_by='billing' and cancelled_at > now() - interval '1 hour' from public.coach_client_relationships where coach_id=K and client_id=CL), 'ok');
+    insert into res values ('R21 webhook subscription end keeps its own billing label and gets a server time, not a stale one',
+      (select cancelled_by='billing' and cancelled_at > now() - interval '1 hour' from public.coach_client_relationships where coach_id=K and client_id=CL),
+      (select 'by='||coalesce(cancelled_by,'null')||' at='||coalesce(cancelled_at::text,'null') from public.coach_client_relationships where coach_id=K and client_id=CL));
     insert into public.coach_client_relationships(client_id,coach_id,status) values (IV,K,'active')
       on conflict (client_id,coach_id) do update set status='active';
     insert into res values ('R22 webhook activation (service upsert) still works', pg_temp.st(K,IV)='active', 'ok');
   exception when others then
     insert into res values ('R21/R22 service path', false, sqlstate||':'||sqlerrm);
   end;
+
+  -- Independent review E (E1, E8): the cancellation record cannot be planted, kept or rewritten
+  r := pg_temp.run_as(K2, format($q$insert into public.coach_client_relationships(client_id,coach_id,status,initiated_by,cancelled_at,cancelled_by,cancel_reason) values (%L,%L,'pending','coach','1971-01-01','client','planted')$q$, RJ, K2));
+  insert into res values ('R23 a coach cannot plant an end record on a new row (E1)',
+    (select cancelled_at is null and cancelled_by is null and cancel_reason is null from public.coach_client_relationships where coach_id=K2 and client_id=RJ), r);
+  -- client ends -> (fixture: that end lies in the past) -> client restores -> the service ends it without a time
+  insert into public.coach_client_relationships(client_id,coach_id,status,initiated_by) values (IV,K2,'active','client');
+  r := pg_temp.run_as(IV, format(upd, 'cancelled', K2, IV));
+  update public.coach_client_relationships set cancelled_at='2002-02-02' where coach_id=K2 and client_id=IV;  -- (fixture)
+  r := r || '/' || pg_temp.run_as(IV, format(upd, 'active', K2, IV));
+  insert into res values ('R25 leaving cancelled clears the old end record (E1)',
+    (select status='active' and cancelled_at is null and cancelled_by is null from public.coach_client_relationships where coach_id=K2 and client_id=IV), r);
+  update public.coach_client_relationships set status='cancelled' where coach_id=K2 and client_id=IV;  -- service end, no time given
+  insert into res values ('R24 a service end without a time gets the server''s time and label, never the stale end (E1)',
+    (select cancelled_at > now() - interval '1 hour' and cancelled_by='system' from public.coach_client_relationships where coach_id=K2 and client_id=IV),
+    (select 'by='||coalesce(cancelled_by,'null')||' at='||coalesce(cancelled_at::text,'null') from public.coach_client_relationships where coach_id=K2 and client_id=IV));
+  -- the client ends with a reason; the coach rewrites it
+  insert into public.coach_client_relationships(client_id,coach_id,status,initiated_by) values (SV,K,'active','client');
+  r := pg_temp.run_as(SV, format($q$update public.coach_client_relationships set status='cancelled', cancel_reason='privacy' where coach_id=%L and client_id=%L$q$, K, SV));
+  r := r || '/' || pg_temp.run_as(K, format($q$update public.coach_client_relationships set cancel_reason='client was abusive' where coach_id=%L and client_id=%L$q$, K, SV));
+  insert into res values ('R26 a coach cannot rewrite the client''s reason for ending (E8)',
+    (select cancel_reason='privacy' from public.coach_client_relationships where coach_id=K and client_id=SV), r);
 end $$;
 
 select (case when ok then 'PASS' else 'FAIL' end)||'|'||id||'|'||coalesce(detail,'') from res order by id;

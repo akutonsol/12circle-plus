@@ -38,3 +38,17 @@ test('wiring: index.ts decides through the gate before any upsert', () => {
   assert.ok(at > 0 && up > at, 'the gate runs before the activation upsert');
   assert.match(src, /if \(!decision\.activate\)/);
 });
+
+// Independent review E, E7: two mutants turned the gate off with every test above still green.
+test('wiring: the relationship read includes cancelled_at (without it the gate always activates)', () => {
+  const src = readFileSync(INDEX, 'utf8');
+  const fn = src.slice(src.indexOf('async function activateRelationship'));
+  assert.match(fn.slice(0, 600), /\.select\('status, cancelled_at'\)/);
+});
+
+test("wiring: every activation passes Stripe's own session.created, never the current time", () => {
+  const src = readFileSync(INDEX, 'utf8');
+  const calls = [...src.matchAll(/activateRelationship\(([^)]*)\)/g)].map((m) => m[1]).filter((a) => !a.includes(':'));
+  assert.ok(calls.length >= 1, 'call sites found');
+  for (const args of calls) assert.match(args, /session\.created\s*$/, args);
+});

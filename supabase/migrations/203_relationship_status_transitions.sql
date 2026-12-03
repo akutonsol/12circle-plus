@@ -33,9 +33,12 @@
 --     A client may also end a 'suspended' relationship (for a platform suspension, should
 --     one ever exist).
 --   * 'suspended' is set and lifted by the platform only (no party writes it either way).
---   * cancelled_at / cancelled_by are server-owned for signed-in callers: stamped when a row
---     becomes 'cancelled' (client / coach / platform), pinned otherwise. The service path
---     (the Stripe webhook, cancelled_by 'billing') keeps its own label.
+--   * the cancellation record (cancelled_at, cancelled_by, cancel_reason, cancel_reason_custom)
+--     is server-owned: a signed-in caller never supplies it on INSERT; it is stamped when a row
+--     becomes 'cancelled' (client / coach / platform), pinned otherwise, and cleared when a row
+--     leaves 'cancelled'. The service path (the Stripe webhook, 'billing') labels its own end; a
+--     time or label it does not supply is the server's (now(), 'system') -- never a stale value.
+--     (Revised after independent review E, E1/E8, before any application.)
 --   * the service path and SECURITY DEFINER functions acting for someone else
 --     (accept_coach_invite as the invitee, the webhook) are unchanged.
 --
@@ -51,21 +54,40 @@ AS $$
 DECLARE
   v_uid uuid := (SELECT auth.uid());
 BEGIN
-  -- S1: who ended it, and when, is the server's record. The service path (the Stripe webhook,
-  -- cancelled_by 'billing') is trusted to label its own end; a signed-in caller is stamped.
-  IF v_uid IS NULL THEN
-    IF NEW.status = 'cancelled' AND OLD.status IS DISTINCT FROM 'cancelled' THEN
-      NEW.cancelled_at := COALESCE(NEW.cancelled_at, now());
-      NEW.cancelled_by := COALESCE(NEW.cancelled_by, 'system');
+  -- The cancellation record (cancelled_at / cancelled_by / cancel_reason[_custom]) is the
+  -- server's. The Stripe webhook reads cancelled_at to decide whether a purchase may bring a
+  -- relationship back, so no party may plant, keep or rewrite it.
+  IF TG_OP = 'INSERT' THEN
+    -- Independent review E, E1: a signed-in caller never supplies it on a new row (a coach
+    -- inserted a pending row already carrying an old end time labelled 'client').
+    IF v_uid IS NOT NULL THEN
+      NEW.cancelled_at := NULL; NEW.cancelled_by := NULL;
+      NEW.cancel_reason := NULL; NEW.cancel_reason_custom := NULL;
     END IF;
-  ELSIF NEW.status = 'cancelled' AND OLD.status IS DISTINCT FROM 'cancelled' THEN
-    NEW.cancelled_at := now();
-    NEW.cancelled_by := CASE WHEN v_uid = OLD.client_id THEN 'client'
-                             WHEN v_uid = OLD.coach_id THEN 'coach'
-                             ELSE 'platform' END;
-  ELSE
-    NEW.cancelled_at := OLD.cancelled_at;
-    NEW.cancelled_by := OLD.cancelled_by;
+    RETURN NEW;
+  END IF;
+  IF NEW.status = 'cancelled' AND OLD.status IS DISTINCT FROM 'cancelled' THEN
+    IF v_uid IS NULL THEN
+      -- The service path labels its own end (the webhook writes 'billing' and a time); a time or
+      -- label it did not supply is the server's -- never a stale value left on the row (E1).
+      IF NEW.cancelled_at IS NOT DISTINCT FROM OLD.cancelled_at THEN NEW.cancelled_at := now(); END IF;
+      IF NEW.cancelled_by IS NOT DISTINCT FROM OLD.cancelled_by THEN NEW.cancelled_by := 'system'; END IF;
+    ELSE
+      NEW.cancelled_at := now();
+      NEW.cancelled_by := CASE WHEN v_uid = OLD.client_id THEN 'client'
+                               WHEN v_uid = OLD.coach_id THEN 'coach'
+                               ELSE 'platform' END;
+      -- the party ending it writes its own reason (the app's cancelCoach), as before
+    END IF;
+  ELSIF OLD.status = 'cancelled' AND NEW.status IS DISTINCT FROM 'cancelled' THEN
+    -- Leaving 'cancelled' (decision 1 restore, a paid re-activation): the old end no longer
+    -- describes the row, and must not be carried into a later end (E1).
+    NEW.cancelled_at := NULL; NEW.cancelled_by := NULL;
+    NEW.cancel_reason := NULL; NEW.cancel_reason_custom := NULL;
+  ELSIF v_uid IS NOT NULL THEN
+    NEW.cancelled_at := OLD.cancelled_at; NEW.cancelled_by := OLD.cancelled_by;
+    -- E8: nor can either party rewrite the reason afterwards.
+    NEW.cancel_reason := OLD.cancel_reason; NEW.cancel_reason_custom := OLD.cancel_reason_custom;
   END IF;
   IF v_uid IS NULL OR NEW.status IS NOT DISTINCT FROM OLD.status THEN
     RETURN NEW;
@@ -93,6 +115,6 @@ $$;
 REVOKE ALL ON FUNCTION public.enforce_relationship_transitions() FROM PUBLIC, anon, authenticated;
 DROP TRIGGER IF EXISTS trg_relationship_transitions ON public.coach_client_relationships;
 CREATE TRIGGER trg_relationship_transitions
-  BEFORE UPDATE ON public.coach_client_relationships
+  BEFORE INSERT OR UPDATE ON public.coach_client_relationships
   FOR EACH ROW EXECUTE FUNCTION public.enforce_relationship_transitions();
 COMMIT;
