@@ -161,7 +161,7 @@ class _CoachCheckinReviewScreenState
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Feedback submitted!')),
       );
-      context.pop();
+      _leave();
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Failed to submit feedback. Try again.')),
@@ -208,6 +208,18 @@ class _CoachCheckinReviewScreenState
       AsyncValue<List<Map<String, dynamic>>> state, String? Function() uid) {
     final mine = heldFor(state, uid);
     return mine.hasValue ? mine.requireValue : const [];
+  }
+
+  /// P5-APP-04: back to whatever opened this screen, or the coach dashboard.
+  /// Every way in is `context.go` (coach nav, Needs You Today, the directory),
+  /// so there is usually nothing to pop: `context.pop()` threw "There is
+  /// nothing to pop" — a dead Back, and a throw after "Feedback submitted!".
+  void _leave() {
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go('/coach-dashboard');
+    }
   }
 
   /// Advance without sending — FIT-033's declared `Next`.
@@ -271,7 +283,7 @@ class _CoachCheckinReviewScreenState
           leading: IconButton(
             icon: const Icon(Icons.arrow_back, color: AppColors.white),
             tooltip: 'Back',
-            onPressed: () => context.pop(),
+            onPressed: _leave,
           ),
         ),
         body: Center(
@@ -306,7 +318,7 @@ class _CoachCheckinReviewScreenState
             style: TextStyle(color: AppColors.white, fontWeight: FontWeight.w700)),
         leading: NamedIconButton(
           label: 'Back',
-          onTap: () => context.pop(),
+          onTap: _leave,
           child: const Icon(Icons.arrow_back, color: AppColors.white),
         ),
         actions: [
