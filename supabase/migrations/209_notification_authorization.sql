@@ -56,10 +56,19 @@
 --      cplus-run draft PROV_MAY_NOTIFY_RELATIONSHIP_v6.sql, which applies on top of this.
 --
 -- NOT CHANGED: who may be notified through the direct path (may_notify's truth table); the
--- workout-complete, PR, class-booking, waitlist, exercise-approved and accept-invite paths
--- (their recipients are derived server-side); every edge function (service role, recipients
--- read from rows members cannot write). Display names are member-chosen and still appear in
--- server texts (as before).
+-- class-booking, waitlist, exercise-approved and accept-invite paths (their recipients are
+-- derived server-side); every edge function (service role, recipients read from rows members
+-- cannot write). Display names are member-chosen and still appear in server texts (as before;
+-- an open owner question).
+--
+-- PHASE 5 (independent review R2, edited in place while 209 is pending; section 6)
+--   R2-2 coach-bound texts no longer carry member free text: the review notice drops the review's
+--        text, the completed-action-item notice its title, the finished-workout notice to the
+--        coach its workout_name, the PR notice to the coach its exercise_name; session_booked
+--        names only a call type the app offers. coaching_ended needs a relationship that WAS
+--        active and has ended (new server-owned coach_client_relationships.was_active). Whether a
+--        client may activate a relationship itself (OD-13) is unchanged.
+--   R2-3 a signed-in member may change only `read` on a notification (trg_notifications_member_update).
 --
 -- Reversible (corrected after migration-safety review 6, P2-B): BEFORE applying, dump
 -- pg_get_functiondef() and the ACLs of every function this file replaces (may_notify; the
@@ -71,6 +80,12 @@
 -- and trg_coaching_calls_parties_fixed and the restrictive messages policy; (3) only then drop the
 -- new helper functions (SQL-language bodies record no dependency, so dropping notify_policy first
 -- breaks every member notification insert); (4) drop notifications.actor_id (attribution only).
+-- Section 6 (Phase 5): dump and restore trg_notify_on_workout_complete (026, pinned by 129) and
+-- detect_pr_on_set_log (190) the same way, BEFORE step (3); drop triggers
+-- trg_notifications_member_update and trg_relationship_was_active, then their functions
+-- notifications_member_update() and relationship_was_active(), then the column
+-- coach_client_relationships.was_active (restore notification_member_template first: its
+-- coaching_ended arm reads it).
 
 BEGIN;
 
@@ -282,7 +297,7 @@ BEGIN
       body := 'A new client has selected you as their coach.';
       data := jsonb_build_object('client_id', v_uid);
     WHEN 'coaching_ended' THEN
-      v_voice := 'client'; title := 'A client ended coaching';
+      v_voice := 'ended'; title := 'A client ended coaching';
       body := coalesce(v_name, 'A client') || ' has stopped working with you.';
       data := jsonb_build_object('client_id', v_uid);
     WHEN 'workout_feedback' THEN
@@ -298,8 +313,14 @@ BEGIN
       SELECT c.call_type INTO v_kind FROM public.coaching_calls c
        WHERE c.client_id = v_uid AND c.coach_id = p_recipient
        ORDER BY c.created_at DESC NULLS LAST LIMIT 1;
+      -- Phase 5 (R2-2): call_type is the member's to write; only the types the app offers
+      -- (booking_screen.dart _typeLabel) are named, anything else is "a coaching session".
       body := coalesce(v_name, 'A client') || ' booked a '
-              || replace(coalesce(v_kind, 'check_in'), '_', ' ') || ' session.';
+              || CASE coalesce(v_kind, 'check_in')
+                   WHEN 'check_in'         THEN 'check in'
+                   WHEN 'consultation'     THEN 'consultation'
+                   WHEN 'nutrition_review' THEN 'nutrition review'
+                   ELSE 'coaching' END || ' session.';
       data := jsonb_build_object('client_id', v_uid);
     WHEN 'session_cancelled' THEN
       v_voice := 'cancelled'; title := 'Session cancelled';
@@ -352,6 +373,11 @@ BEGIN
     END IF;
   ELSIF (v_voice = 'coach'     AND NOT v_coach)
      OR (v_voice = 'client'    AND NOT v_client)
+     -- Phase 5 (R2-2): "ended coaching" states a relationship that WAS active and has ended --
+     -- not a request the member made and withdrew, nor one the coach rejected (was_active, below).
+     OR (v_voice = 'ended'     AND NOT EXISTS (SELECT 1 FROM public.coach_client_relationships r
+                                                WHERE r.client_id = v_uid AND r.coach_id = p_recipient
+                                                  AND r.status = 'cancelled' AND r.was_active))
      OR (v_voice = 'booked'    AND NOT EXISTS (SELECT 1 FROM public.coaching_calls c
                                                 WHERE c.client_id = v_uid AND c.coach_id = p_recipient))
      OR (v_voice = 'community' AND NOT (public.notify_policy('community_comment')
@@ -472,10 +498,11 @@ BEGIN
     NEW.coach_id,
     'coach_request',
     NEW.rating::text || '⭐ review from ' || v_reviewer_name,
-    CASE WHEN NEW.rating >= 5 THEN 'You received a 5-star review! 🌟 '
-         WHEN NEW.rating >= 4 THEN 'Great feedback — keep it up! '
-         ELSE 'New review posted. ' END
-    || COALESCE(LEFT(NEW.review_text, 80), ''),
+    -- Phase 5 (R2-2): the review's own text is not repeated here -- a member-written string
+    -- delivered as a native notification to a coach it merely requested. The coach reads the review.
+    CASE WHEN NEW.rating >= 5 THEN 'You received a 5-star review! 🌟'
+         WHEN NEW.rating >= 4 THEN 'Great feedback — keep it up!'
+         ELSE 'New review posted.' END,
     jsonb_build_object('review_id', NEW.id, 'rating', NEW.rating)
   );
   RETURN NEW;
@@ -535,7 +562,9 @@ BEGIN
       NEW.coach_id,
       'today_score',
       '✅ Action Item Completed',
-      v_client_name || ' completed: ' || NEW.title,
+      -- Phase 5 (R2-2): the title is the client's to write (its own items, and any item it may
+      -- update), so it is not repeated to the coach; the item id travels in data.
+      v_client_name || ' completed an action item.',
       jsonb_build_object('action_item_id', NEW.id)
     );
   END IF;
@@ -665,5 +694,182 @@ CREATE POLICY "message goes into the sender's own conversation"
                        WHERE c.id = messages.conversation_id
                          AND ((SELECT auth.uid()) = c.participant_1
                            OR (SELECT auth.uid()) = c.participant_2)));
+
+-- ---------------------------------------------------------------------------
+-- 6. Phase 5 hardening (independent review R2, 2026-12-03): R2-2 and R2-3.
+-- ---------------------------------------------------------------------------
+-- R2-2. N-3/N-4 closed the recipient side, but a member can still REACH a coach -- a pending
+-- request (or, under OD-13, a self-activated row) is enough -- and four coach-bound texts carried
+-- its own free text: the review (80 chars), the completed action item's title (unbounded), the
+-- finished workout's workout_name and the PR's exercise_name. Each now says what happened in
+-- server words; the ids travel in data. Above, session_booked names only a known call type and
+-- coaching_ended needs a relationship that WAS active. Display names still appear (an open owner
+-- question, REPORT_NOTIFY section 4) and are not changed here.
+
+-- "Was this relationship ever active?" -- server-owned, so a request the member withdrew or one
+-- the coach rejected cannot pass for an ended coaching. Rows active (or suspended, a state the
+-- platform sets on an active row) when this applies, or activated since 193 (activated_by), are
+-- marked; a row that ended before this applies keeps false, which only matters for a "coaching
+-- ended" notice about an end that has already happened.
+ALTER TABLE public.coach_client_relationships
+  ADD COLUMN IF NOT EXISTS was_active boolean NOT NULL DEFAULT false;
+COMMENT ON COLUMN public.coach_client_relationships.was_active IS
+  'Migration 209 (Phase 5, R2-2): true once this row has been active. Server-owned '
+  '(trg_relationship_was_active); read by the "coaching_ended" notification template.';
+-- (the pin below is dropped first, so a re-run of this file backfills too)
+DROP TRIGGER IF EXISTS trg_relationship_was_active ON public.coach_client_relationships;
+UPDATE public.coach_client_relationships
+   SET was_active = true
+ WHERE NOT was_active
+   AND (status IN ('active', 'suspended') OR activated_by IS NOT NULL);
+
+CREATE OR REPLACE FUNCTION public.relationship_was_active()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY INVOKER
+ SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  -- Nobody chooses it: it becomes true when the row is (or becomes) active and never goes back.
+  IF TG_OP = 'INSERT' THEN
+    NEW.was_active := (NEW.status = 'active');
+  ELSE
+    NEW.was_active := OLD.was_active OR NEW.status = 'active';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+REVOKE ALL ON FUNCTION public.relationship_was_active() FROM PUBLIC, anon, authenticated;
+-- Named to sort after every other BEFORE trigger on the table, so it sees the final status.
+CREATE TRIGGER trg_relationship_was_active
+  BEFORE INSERT OR UPDATE ON public.coach_client_relationships
+  FOR EACH ROW EXECUTE FUNCTION public.relationship_was_active();
+
+-- The finished-workout notice to the coach: no workout_name (the member's own notice keeps it).
+-- Body otherwise as in force (026, search_path pinned by 129's sweep).
+CREATE OR REPLACE FUNCTION public.trg_notify_on_workout_complete()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_coach_id uuid;
+  v_name     text;
+BEGIN
+  IF (NEW.status = 'completed' AND (OLD.status IS DISTINCT FROM 'completed')) THEN
+    -- 1. Notify the client (existing behaviour).
+    PERFORM insert_notification(
+      NEW.user_id,
+      'workout',
+      'Workout complete! 💪',
+      'Great work finishing ' || COALESCE(NEW.workout_name, 'your session') ||
+        '. Keep that momentum going!',
+      jsonb_build_object('session_id', NEW.id, 'duration_seconds', NEW.duration_seconds)
+    );
+
+    -- 2. Notify the client's active coach.
+    SELECT coach_id INTO v_coach_id
+      FROM coach_client_relationships
+      WHERE client_id = NEW.user_id AND status = 'active'
+      LIMIT 1;
+
+    IF v_coach_id IS NOT NULL THEN
+      SELECT TRIM(COALESCE(first_name, '') || ' ' || COALESCE(last_name, ''))
+        INTO v_name FROM user_profiles WHERE id = NEW.user_id;
+      PERFORM insert_notification(
+        v_coach_id,
+        'client_workout',
+        COALESCE(NULLIF(v_name, ''), 'A client') || ' completed a workout',
+        -- Phase 5 (R2-2): not NEW.workout_name, which is the member's to write.
+        COALESCE(NULLIF(v_name, ''), 'Your client') || ' just finished a workout.',
+        jsonb_build_object('client_id', NEW.user_id, 'session_id', NEW.id)
+      );
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.trg_notify_on_workout_complete() FROM PUBLIC, anon, authenticated;
+
+-- The PR notice to the coach: the weight, not the exercise name (typed by the member on its own
+-- set log; a global "approved" library name is not moderated text either -- G1/G2). Body
+-- otherwise verbatim from 190; the member's own notice and the 2-hour de-duplication unchanged.
+CREATE OR REPLACE FUNCTION public.detect_pr_on_set_log()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path = public, pg_temp
+AS $function$
+declare
+  v_prior numeric; v_coach uuid; v_name text; v_recent int; v_supports boolean;
+begin
+  if NEW.weight_kg is null or NEW.weight_kg <= 0 then return NEW; end if;
+  -- Migration 190: an unconfirmed set is not a performance.
+  if NEW.completed is false then return NEW; end if;
+  -- Respect the exercise's PR-tracking flag (only an exact library match with
+  -- the flag false suppresses PR detection).
+  select supports_pr_tracking into v_supports from custom_exercises
+   where lower(name) = lower(NEW.exercise_name) and visibility = 'global'
+     and submission_status = 'approved' limit 1;
+  if v_supports is false then return NEW; end if;
+  select max(weight_kg) into v_prior from workout_set_logs
+   where user_id = NEW.user_id and exercise_name = NEW.exercise_name and id <> NEW.id
+     and completed is not false;               -- migration 190: confirmed sets only
+  if v_prior is null or v_prior <= 0 or NEW.weight_kg <= v_prior then return NEW; end if;
+  select count(*) into v_recent from notifications
+   where recipient_id = NEW.user_id and type = 'pr_achieved'
+     and data->>'exercise' = NEW.exercise_name and created_at > now() - interval '2 hours';
+  if v_recent > 0 then return NEW; end if;
+  select nullif(trim(coalesce(first_name,'') || ' ' || coalesce(last_name,'')), '') into v_name
+    from user_profiles where id = NEW.user_id;
+  insert into notifications (recipient_id, type, title, body, data, read)
+  values (NEW.user_id, 'pr_achieved', 'New Personal Record! 🎉',
+          'You hit a new PR on ' || NEW.exercise_name || ': ' ||
+          trim(to_char(NEW.weight_kg, 'FM999990.0')) || ' kg.',
+          jsonb_build_object('exercise', NEW.exercise_name, 'weight_kg', NEW.weight_kg), false);
+  select coach_id into v_coach from coach_client_relationships
+   where client_id = NEW.user_id and status = 'active'
+   order by activated_at desc nulls last limit 1;
+  if v_coach is not null then
+    insert into notifications (recipient_id, type, title, body, data, read)
+    values (v_coach, 'pr_achieved', 'Client PR 🎉',
+            -- Phase 5 (R2-2): not NEW.exercise_name, which is the member's to write.
+            coalesce(v_name, 'Your client') || ' hit a new PR: ' ||
+            trim(to_char(NEW.weight_kg, 'FM999990.0')) || ' kg.',
+            jsonb_build_object('client_id', NEW.user_id, 'exercise', NEW.exercise_name,
+                               'weight_kg', NEW.weight_kg), false);
+  end if;
+  return NEW;
+end;
+$function$;
+REVOKE ALL ON FUNCTION public.detect_pr_on_set_log() FROM PUBLIC, anon, authenticated;
+
+-- R2-3. "recipients update own notifications" is USING (recipient_id = auth.uid()) over every
+-- column: a recipient could rewrite actor_id, title, body, type, data and created_at -- forging the
+-- attribution an abuse report (OD-33) would rely on. A signed-in member may change `read` only
+-- (the app's one update: notification_service.dart / coach_dashboard_screen.dart mark-read). A
+-- trigger rather than a column grant so a column added later is covered without a new grant, and
+-- a refused write is an error (42501), not a silent partial update. Definers and the service role
+-- are untouched (SECURITY INVOKER: current_user is the writer's role).
+CREATE OR REPLACE FUNCTION public.notifications_member_update()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY INVOKER
+ SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  IF current_user IN ('authenticated', 'anon')
+     AND (to_jsonb(NEW) - 'read') IS DISTINCT FROM (to_jsonb(OLD) - 'read') THEN
+    RAISE EXCEPTION 'notifications: a recipient may change only "read"' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+REVOKE ALL ON FUNCTION public.notifications_member_update() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS trg_notifications_member_update ON public.notifications;
+CREATE TRIGGER trg_notifications_member_update
+  BEFORE UPDATE ON public.notifications
+  FOR EACH ROW EXECUTE FUNCTION public.notifications_member_update();
 
 COMMIT;

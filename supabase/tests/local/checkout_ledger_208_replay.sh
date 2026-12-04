@@ -123,6 +123,6 @@ fi
 printf '%s\n' "$evidence"
 printf '%s\n' "$res"
 n=$(printf '%s\n' "$res" | grep -c . || true)
-(( n >= ${MIN_RESULTS:-27} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
+(( n >= ${MIN_RESULTS:-31} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
 ! printf '%s\n' "$res" | grep -q '^FAIL|' || exit 1
 echo "ALL $n PASSED"

@@ -10,7 +10,8 @@ create temp table res(id text, ok boolean, detail text);
 grant all on res to anon, authenticated, service_role;
 create temp table expected(id text);
 insert into expected values ('L01'),('L02'),('L03'),('L04'),('L05'),('L06'),('L07'),('L08'),('L09'),('L10'),
-  ('L11'),('L12'),('L13'),('L14'),('L15'),('L16'),('L17'),('L18'),('L19'),('L20'),('L27');
+  ('L11'),('L12'),('L13'),('L14'),('L15'),('L16'),('L17'),('L18'),('L19'),('L20'),('L27'),
+  ('L28'),('L29'),('L30'),('L31');
 
 -- the webhook's call, as PostgREST makes it for the service-role key (no sub claim)
 create function pg_temp.rec(s text, st text, ev text, ev_type text, c uuid, k uuid, p uuid,
@@ -173,6 +174,33 @@ begin
     r='fulfilled' and exists (select 1 from public.stripe_checkout_ledger where checkout_session_id='cs_L27'
       and user_id is null and needs_review and exception like '%purchaser 2c5000ff-0000-0000-0000-0000000000ff has no profile%'),
     r||' '||pg_temp.led('cs_L27');
+
+  -- Phase 5 (independent review R2: mutants L4, L6, L12, L14 survived 27/27)
+  -- L28/L31 a contradicting terminal event names other parties and another relationship outcome:
+  -- the recorded purchase keeps its own (only the contradiction is appended)
+  r := pg_temp.rec('cs_L28', 'fulfilled', 'evt_L28a', 'checkout.session.completed', C, K, P, 'paid', 'activated');
+  r2 := public.record_checkout_outcome('cs_L28', 'payment_failed', 'evt_L28b', 'checkout.session.async_payment_failed', 'coach',
+          '2c500000-0000-0000-0000-000000000004'::uuid, '2c500000-0000-0000-0000-000000000005'::uuid, null, 1::bigint, 'eur', 'unpaid',
+          'left: something else', null);
+  insert into res select 'L28 a contradicting event does not overwrite the parties, kind, amount or payment of the recorded purchase',
+    r='fulfilled' and r2='contradicted: fulfilled' and exists (select 1 from public.stripe_checkout_ledger where checkout_session_id='cs_L28'
+      and user_id=C and coach_id=K and payment_id=P and kind='package' and amount_total=12000 and currency='usd' and payment_status='paid'
+      and needs_review and last_event_id='evt_L28b'),
+    r||' '||r2||' '||pg_temp.led('cs_L28');
+  insert into res select 'L31 a contradicting event does not overwrite the recorded relationship outcome',
+    (select relationship_outcome='activated' from public.stripe_checkout_ledger where checkout_session_id='cs_L28'), pg_temp.led('cs_L28');
+  -- L29 a payment id with no payments row: recorded (no FK error, so no endless 500/retry), nulled, named for review
+  r := pg_temp.rec('cs_L29', 'fulfilled', 'evt_L29', 'checkout.session.completed', C, K, '2c5000aa-0000-0000-0000-0000000000ff'::uuid, 'paid', null);
+  insert into res select 'L29 an outcome naming an unknown payment is recorded, the id nulled and named for review',
+    r='fulfilled' and exists (select 1 from public.stripe_checkout_ledger where checkout_session_id='cs_L29' and payment_id is null
+      and user_id=C and needs_review and exception like '%payment 2c5000aa-0000-0000-0000-0000000000ff not found%'),
+    r||' '||pg_temp.led('cs_L29');
+  -- L30 a coach with no profile: recorded, nulled, flagged
+  r := pg_temp.rec('cs_L30', 'fulfilled', 'evt_L30', 'checkout.session.completed', C, '2c5000ff-0000-0000-0000-0000000000fe'::uuid, null, 'paid', null);
+  insert into res select 'L30 an outcome naming a coach with no profile is recorded, the id nulled and named for review',
+    r='fulfilled' and exists (select 1 from public.stripe_checkout_ledger where checkout_session_id='cs_L30' and coach_id is null
+      and user_id=C and needs_review and exception like '%coach 2c5000ff-0000-0000-0000-0000000000fe has no profile%'),
+    r||' '||pg_temp.led('cs_L30');
 end $$;
 
 -- L17 posture: SECURITY DEFINER, pinned search_path, EXECUTE for service_role only

@@ -84,8 +84,34 @@ else
   res+=$'\n'"FAIL|W0 migration 209 refuses to apply without 193's activated_by|could not copy $DB"
 fi
 
+# B0 (Phase 5, R2-2): 209's was_active backfill marks exactly the rows that were active before it
+# applied -- active, suspended, or activated since 193 -- and not a withdrawn or rejected request.
+# Throwaway copy: three "legacy" rows written with the trigger off, then 209 re-applied.
+R="${DB}_b0_$$"
+if "${PSQL[@]}" -c "drop database if exists $R" -c "create database $R template $DB" postgres >/dev/null 2>&1; then
+  "${PSQL[@]}" "$R" >/dev/null 2>&1 <<'SQL' || true
+insert into auth.users(id,email) values ('a2050000-0000-0000-0000-0000000000f1','n205-b0-a@local'),('a2050000-0000-0000-0000-0000000000f2','n205-b0-b@local'),
+  ('a2050000-0000-0000-0000-0000000000f3','n205-b0-c@local'),('a2050000-0000-0000-0000-0000000000f4','n205-b0-d@local'),('a2050000-0000-0000-0000-0000000000f9','n205-b0-k@local');
+update public.user_profiles set role='coach' where id='a2050000-0000-0000-0000-0000000000f9';
+alter table public.coach_client_relationships disable trigger user;
+insert into public.coach_client_relationships(client_id,coach_id,status,initiated_by,activated_by,was_active) values
+ ('a2050000-0000-0000-0000-0000000000f1','a2050000-0000-0000-0000-0000000000f9','active','client',null,false),
+ ('a2050000-0000-0000-0000-0000000000f2','a2050000-0000-0000-0000-0000000000f9','cancelled','coach','client',false),
+ ('a2050000-0000-0000-0000-0000000000f3','a2050000-0000-0000-0000-0000000000f9','cancelled','client',null,false),
+ ('a2050000-0000-0000-0000-0000000000f4','a2050000-0000-0000-0000-0000000000f9','rejected','client',null,false);
+alter table public.coach_client_relationships enable trigger user;
+SQL
+  "${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$M205" "$R" >/dev/null 2>&1 && ap=ok || ap=failed
+  b0=$("${PSQL[@]}" "$R" -c "select string_agg(right(client_id::text,2)||'='||was_active, ',' order by client_id) from public.coach_client_relationships where coach_id='a2050000-0000-0000-0000-0000000000f9'")
+  [[ $ap == ok && $b0 == "f1=true,f2=true,f3=false,f4=false" ]] && ok=PASS || ok=FAIL
+  res+=$'\n'"$ok|B0 209's was_active backfill marks the active and once-activated rows, not a withdrawn or rejected request|apply=$ap $b0"
+  "${PSQL[@]}" -c "drop database if exists $R" postgres >/dev/null 2>&1
+else
+  res+=$'\n'"FAIL|B0 209's was_active backfill|could not copy $DB"
+fi
+
 printf '%s\n' "$res"
 n=$(printf '%s\n' "$res" | grep -cE '^(PASS|FAIL)\|' || true)
-(( n >= ${MIN_RESULTS:-58} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
+(( n >= ${MIN_RESULTS:-76} )) || { echo "TOO-FEW|$n results" >&2; exit 6; }
 ! printf '%s\n' "$res" | grep -q '^FAIL|' || exit 1
 echo "ALL $n PASSED ($(printf '%s\n' "$res" | grep -c '^INFO|') INFO rows measured, not judged)"
