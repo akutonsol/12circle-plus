@@ -8,6 +8,8 @@
 #   moderation_233_234_replay.sh --build NNN  first (re)build $QAX_DB from shim.sql + migrations 000-NNN
 #                                             (219 = pre-fix: the FAIL rows are the defects; 234 = post-fix)
 #   QAX_SKIP="185"                            with --build, leave these versions out
+#                                             NOTE (Phase 6 WP3-C1): 231 refuses to apply without 185, so a build
+#                                             skipping 185 must stop below 231 (e.g. --build 230).
 #   QAX_EXTRA="a.sql b.sql"                   with --build, apply these files after the migrations
 #   QAX_NO_W0=1                               skip the W0 rows (the mutation runner uses this)
 #

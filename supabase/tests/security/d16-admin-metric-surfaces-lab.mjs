@@ -136,9 +136,13 @@ async function run() {
     const mine = await svc(`audit_events?select=id&category=eq.authentication` +
       `&actor_id=eq.${vUid}&occurred_at=gte.${encodeURIComponent(monthStart)}&limit=1`);
     if (n(mine.body) === 0) {
-      const e = await rpc(victim, 'audit_record_event', {
+      // Migration 246 (Phase 6 WP3-A1) made audit_record_event server-only: a member can no
+      // longer write the ledger. The row is therefore emitted through the service role naming
+      // the victim as the actor (provenance 'asserted'); signin_users_month counts DISTINCT
+      // actor_id of any provenance (181), so the basis still moves by exactly one.
+      const e = await svc('rpc/audit_record_event', { method: 'POST', body: {
         p_action: 'qa.d16.metric02-signin-basis', p_category: 'authentication',
-        p_outcome: 'success', p_actor_provenance: 'grounded', p_changed_columns: null });
+        p_outcome: 'success', p_actor_id: vUid, p_changed_columns: null } });
       // audit_record_event swallows its own failure and returns false with HTTP 200,
       // so the status alone would pass an emission that wrote nothing.
       check('arranged: one clearly-marked QA authentication row for this month',

@@ -2,12 +2,13 @@
 -- (loopback scratch DB). One transaction, always ROLLED BACK. Output: `PASS|id|detail` / `FAIL|id|detail`.
 --
 --   AU01-AU04  WP3-A1  audit_record_event is server-only; definer emitters still write
---   RC01-RC07  WP3-B3  a coach cannot manufacture has_coached() by cancelling a pending row;
+--   RC01-RC09  WP3-B3  a coach cannot manufacture has_coached() by cancelling a pending row;
 --                      decline / end / client withdrawal still work (controls)
---   EX01-EX07  WP3-B2  a non-coach cannot put an exercise into global / approved; private still works,
+--   EX01-EX08  WP3-B2  a non-coach cannot put an exercise into global / approved; private still works,
 --                      a coach's global exercise still goes live (today's app behaviour, OD-10/OD-32
---                      undecided), a content editor still approves (controls)
---   AC01-AC03  WP3-A4  admin_role_capabilities changes are audited
+--                      undecided), an admin approves and a content editor publishes (controls);
+--                      INFO EX-R1 measures the residual: a coach-role signup still publishes
+--   AC01-AC04  WP3-A4  admin_role_capabilities changes (insert, delete, update) are audited
 --   RN01-RN07  WP3-A9 / RR-1  a support-holding coach renames another member only through the audited
 --                      RPC; the RPC's own checks and self-rename unchanged (controls)
 -- On 000-245 the AU01/AU02, RC01-RC03, EX01/EX02/EX04, AC01/AC02 and RN01 rows FAIL (the defects); on
@@ -56,11 +57,18 @@ insert into auth.users(id, email) values
   ('a2460000-0000-0000-0000-0000000000c4','w246-client4@local'),    -- C4: client-initiated pending, withdraws
   ('a2460000-0000-0000-0000-0000000000c5','w246-client5@local'),    -- C5: pending, K declines
   ('a2460000-0000-0000-0000-0000000000c6','w246-client6@local'),    -- C6: pending, K approves then ends
+  ('a2460000-0000-0000-0000-0000000000c7','w246-client7@local'),    -- C7: pending, K tries an upsert to cancelled
+  ('a2460000-0000-0000-0000-0000000000c8','w246-client8@local'),    -- C8: pending, the service path cancels it
+  ('a2460000-0000-0000-0000-0000000000e1','w246-editor@local'),     -- E:  content_manager (not admin)
+  ('a2460000-0000-0000-0000-0000000000f1','w246-newcoach@local'),   -- FK: an account that signed up as coach
   ('a2460000-0000-0000-0000-0000000000b1','w246-coach@local'),      -- K:  coach, also holds `support`
   ('a2460000-0000-0000-0000-0000000000ad','w246-admin@local')       -- AD: role admin
 on conflict (id) do nothing;
 update public.user_profiles set role = 'coach' where id = 'a2460000-0000-0000-0000-0000000000b1';
 update public.user_profiles set role = 'admin' where id = 'a2460000-0000-0000-0000-0000000000ad';
+update public.user_profiles set role = 'content_manager' where id = 'a2460000-0000-0000-0000-0000000000e1';
+update public.user_profiles set role = 'coach' where id = 'a2460000-0000-0000-0000-0000000000f1';
+create temp table info(id text, detail text);
 update public.user_profiles set first_name = 'Pat', last_name = 'Client' where id = 'a2460000-0000-0000-0000-0000000000c1';
 insert into public.admin_role_assignments(user_id, admin_role, granted_by)
 values ('a2460000-0000-0000-0000-0000000000b1', 'support', 'a2460000-0000-0000-0000-0000000000ad');
@@ -69,7 +77,9 @@ insert into public.coach_client_relationships(coach_id, client_id, status, initi
   ('a2460000-0000-0000-0000-0000000000b1','a2460000-0000-0000-0000-0000000000c3','pending','client'),
   ('a2460000-0000-0000-0000-0000000000b1','a2460000-0000-0000-0000-0000000000c4','pending','client'),
   ('a2460000-0000-0000-0000-0000000000b1','a2460000-0000-0000-0000-0000000000c5','pending','client'),
-  ('a2460000-0000-0000-0000-0000000000b1','a2460000-0000-0000-0000-0000000000c6','pending','client');
+  ('a2460000-0000-0000-0000-0000000000b1','a2460000-0000-0000-0000-0000000000c6','pending','client'),
+  ('a2460000-0000-0000-0000-0000000000b1','a2460000-0000-0000-0000-0000000000c7','pending','client'),
+  ('a2460000-0000-0000-0000-0000000000b1','a2460000-0000-0000-0000-0000000000c8','pending','client');
 
 do $t$
 declare
@@ -79,6 +89,10 @@ declare
   C4 uuid := 'a2460000-0000-0000-0000-0000000000c4';
   C5 uuid := 'a2460000-0000-0000-0000-0000000000c5';
   C6 uuid := 'a2460000-0000-0000-0000-0000000000c6';
+  C7 uuid := 'a2460000-0000-0000-0000-0000000000c7';
+  C8 uuid := 'a2460000-0000-0000-0000-0000000000c8';
+  E  uuid := 'a2460000-0000-0000-0000-0000000000e1';
+  FK uuid := 'a2460000-0000-0000-0000-0000000000f1';
   K  uuid := 'a2460000-0000-0000-0000-0000000000b1';
   AD uuid := 'a2460000-0000-0000-0000-0000000000ad';
   sig text := 'public.audit_record_event(text,text,text,uuid,uuid,text,uuid,jsonb,text[])';
@@ -138,6 +152,14 @@ begin
     'control: the coach approves, then ends an ACTIVE relationship: approve '||r||', end '||r2);
   perform pg_temp.ok('RC07', pg_temp.val_as(K, format('public.has_coached(%L)', C6)) = 'true',
     'control: a coach that really coached keeps has_coached after the end');
+  r := pg_temp.run_as(K, format($$insert into public.coach_client_relationships(coach_id, client_id, status, initiated_by)
+         values (%L, %L, 'pending', 'coach') on conflict (coach_id, client_id) do update set status = 'cancelled'$$, K, C7));
+  select status into st from public.coach_client_relationships where coach_id = K and client_id = C7;
+  perform pg_temp.ok('RC08', r not like 'ok/n=1' and st = 'pending',
+    'nor through an upsert (INSERT ... ON CONFLICT DO UPDATE status): '||r||' status '||st);
+  update public.coach_client_relationships set status = 'cancelled' where coach_id = K and client_id = C8;
+  select status into st from public.coach_client_relationships where coach_id = K and client_id = C8;
+  perform pg_temp.ok('RC09', st = 'cancelled', 'control: the service path (no signed-in user) still cancels a pending row: '||st);
 
   -- ── WP3-B2 · only a coach or an editor publishes globally ───────────────────────────────
   r := pg_temp.run_as(C2, format($$insert into public.custom_exercises(name, coach_id, visibility, submission_status)
@@ -166,6 +188,14 @@ begin
   r := pg_temp.run_as(C2, format($$update public.custom_exercises set name = 'W246 my private renamed'
          where coach_id = %L and name = 'W246 my private'$$, C2));
   perform pg_temp.ok('EX07', r = 'ok/n=1', 'control: a member edits its private exercise''s other fields: '||r);
+  r := pg_temp.run_as(E, format($$insert into public.custom_exercises(name, coach_id, visibility, submission_status)
+         values ('W246 Editor Row', %L, 'global', 'approved')$$, E));
+  perform pg_temp.ok('EX08', r = 'ok/n=1', 'control: a content editor (not an admin) publishes: '||r);
+  -- RESIDUAL (re-review: B2 PARTLY): any account that signed up with the coach role publishes.
+  -- Measured, not judged: who may publish is OD-10 / OD-32 (and coach approval, OD-17).
+  r := pg_temp.run_as(FK, format($$insert into public.custom_exercises(name, coach_id, visibility, submission_status)
+         values ('W246 New Coach Row', %L, 'global', 'approved')$$, FK));
+  insert into info values ('EX-R1', 'B2 residual: a just-signed-up coach-role account publishes global+approved: '||r);
 
   -- ── WP3-A4 · the capability matrix is audited ───────────────────────────────────────────
   n := pg_temp.audits('admin_role_capabilities.insert');
@@ -176,6 +206,11 @@ begin
   r := pg_temp.run_as(AD, $$delete from public.admin_role_capabilities where area = 'W246Area'$$);
   perform pg_temp.ok('AC02', r = 'ok/n=1' and pg_temp.audits('admin_role_capabilities.delete') = n + 1,
     'and revoking one: '||r);
+  r := pg_temp.run_as(AD, $$insert into public.admin_role_capabilities(admin_role, area, verb) values ('viewer', 'W246Area2', 'view')$$);
+  n := pg_temp.audits('admin_role_capabilities.update');
+  r := pg_temp.run_as(AD, $$update public.admin_role_capabilities set verb = 'update' where area = 'W246Area2'$$);
+  perform pg_temp.ok('AC04', r = 'ok/n=1' and pg_temp.audits('admin_role_capabilities.update') = n + 1,
+    'and changing one (UPDATE): '||r);
   r := pg_temp.run_as(C2, $$insert into public.admin_role_capabilities(admin_role, area, verb) values ('support', 'Users', 'manage')$$);
   perform pg_temp.ok('AC03', r not like 'ok%' or r = 'ok/n=0', 'control: a member still cannot write the matrix: '||r);
 
@@ -203,4 +238,5 @@ end
 $t$;
 
 select case when ok then 'PASS' else 'FAIL' end || '|' || id || '|' || detail from res order by id;
+select 'INFO|' || id || '|' || detail from info order by id;
 rollback;

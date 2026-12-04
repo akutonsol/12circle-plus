@@ -452,16 +452,18 @@ async function run() {
     // role: migration 148 revokes audit_events from `authenticated, service_role`
     // because "writes reach these tables through SECURITY DEFINER functions owned by
     // the table owner". That is a deliberate V5 boundary and the right answer was to
-    // use the real producer, not to work around it. audit_record_event() is granted
-    // to authenticated, so this exercises the same path production uses. The
+    // use the real producer, not to work around it. audit_record_event() was granted
+    // to authenticated until migration 246 made it service-only (WP3-A1). The
     // p_changed_columns argument selects 151's signature over 150's overload.
     for (const cat of ['authentication', 'authorization_denial']) {
       const probeAction = `qa.d15.scope-probe.${cat}`;
       const already = await svc(`audit_events?select=id&action=eq.${encodeURIComponent(probeAction)}&limit=1`);
       if (n(already.body) === 0) {
-        const r = await rpc(victim, 'audit_record_event', {
+        // Migration 246 (Phase 6 WP3-A1): audit_record_event is server-only, so the probe row is
+        // emitted through the service role naming the victim as actor (provenance 'asserted').
+        const r = await svc('rpc/audit_record_event', { method: 'POST', body: {
           p_action: probeAction, p_category: cat, p_outcome: 'success',
-          p_actor_provenance: 'grounded', p_changed_columns: null });
+          p_actor_id: vUid, p_changed_columns: null } });
         check(`emitted one clearly-marked QA ${cat} row through audit_record_event()`,
           r.status < 300, `status=${r.status} ${JSON.stringify(r.body).slice(0, 90)}`);
       } else {

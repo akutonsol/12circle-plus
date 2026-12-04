@@ -2,15 +2,18 @@
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under environments.qa.pending["246"].
 -- Grant, trigger and one function-body change only; no data change, no table rewrite, no backfill.
--- Each fix is a NEW object (a separate trigger) or a REVOKE, never a redefinition of a pending
--- migration's function, so no apply-order pair is created: re-applying an earlier migration cannot
--- undo any of it. The one redefinition, admin_update_user_name, replaces 162 (applied everywhere,
--- below the frontier, never re-run).
+-- Each fix is a NEW object (a separate trigger) or a REVOKE, never a redefinition of a PENDING
+-- migration's function, so no apply-order pair with a pending migration is created. Two earlier,
+-- already-applied migrations would undo part of it if someone re-applied them by hand (re-review
+-- RR3-3): 151 (re-grants audit_record_event to authenticated) and 162 (puts back the flag-less
+-- admin_update_user_name, after which the 246 rename trigger refuses support's RPC rename too --
+-- fail-closed). Applied migrations below the frontier are never re-run; do not re-run them.
 --
--- DEPENDS ON (by number): 142/150/151 audit_record_event + audit_mint_pseudonym, 153
--- admin_role_capabilities / admin_can, 162 admin_update_user_name, 203 coach_client_relationships
--- transitions, 226 is_content_editor use on custom_exercises, 231 has_coached, 232 user_profiles
--- declarations. Refuses to apply without them (guard below).
+-- DEPENDS ON (by number) ONLY what its own objects use, so it can reach QA without the 182-186
+-- window or 231/232 (re-review RR3-2): is_content_editor (083), 142/150/151 audit_record_event +
+-- audit_mint_pseudonym, 153 admin_role_capabilities / admin_can, 162 admin_update_user_name,
+-- is_coach_profile (113), is_admin (019). Refuses to apply without them (guard below). The B3 rule stands
+-- on its own (it narrows 203's coach pending -> cancelled; without 231 it is still the app's rule).
 --
 -- THE FINDINGS (cplus-run/p6/wp3/REVIEW_{A,B}_33c8a52.md; harness wp3_hardening_246_replay)
 --   WP3-A1 (P2, pre-existing 142/150/151) audit_record_event, the only writer of the append-only
@@ -51,11 +54,12 @@ BEGIN
   IF to_regprocedure('public.audit_record_event(text,text,text,uuid,uuid,text,uuid,jsonb,text[])') IS NULL
      OR to_regprocedure('public.audit_mint_pseudonym(uuid)') IS NULL
      OR to_regprocedure('public.admin_update_user_name(uuid,text,text)') IS NULL
-     OR to_regprocedure('public.has_coached(uuid)') IS NULL
-     OR to_regprocedure('public.profile_client_declarations_are_the_clients()') IS NULL
-     OR to_regprocedure('public.enforce_relationship_transitions()') IS NULL
+     OR to_regprocedure('public.is_content_editor()') IS NULL
+     OR to_regprocedure('public.is_coach_profile(uuid)') IS NULL
+     OR to_regprocedure('public.is_admin()') IS NULL
+     OR to_regprocedure('public.admin_can(text,text)') IS NULL
      OR to_regclass('public.admin_role_capabilities') IS NULL THEN
-    RAISE EXCEPTION '246 needs 151, 153, 162, 203, 231 and 232 first';
+    RAISE EXCEPTION '246 needs 019, 083, 113, 151, 153 and 162 first';
   END IF;
 END
 $guard$;
