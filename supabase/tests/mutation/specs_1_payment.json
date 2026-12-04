@@ -416,8 +416,8 @@
    "domain": "2-checkout-redirect",
    "type": "js",
    "file": "supabase/functions/stripe-connect/index.ts",
-   "old": "      const back = safeRedirect(returnUrl, `${APP_URL}/#/coach-payments`, REDIRECT_ORIGINS);",
-   "new": "      const back = returnUrl ?? `${APP_URL}/#/coach-payments`;",
+   "old": "      const back = safeRedirect(returnUrl, `${APP_ORIGIN}/#/coach-payments`, REDIRECT_ORIGINS);",
+   "new": "      const back = returnUrl ?? `${APP_ORIGIN}/#/coach-payments`;",
    "tests": [
     "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
    ],
