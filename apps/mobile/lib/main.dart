@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'core/identity/account_scope.dart';
 import 'core/theme/twelve_circle_theme.dart';
 import 'core/router/app_router.dart';
+import 'core/config/app_build.dart';
 import 'core/config/app_env.dart';
 import 'core/constants/app_constants.dart';
 import 'core/utils/web_logout.dart';
@@ -35,7 +36,14 @@ void main() async {
   await Supabase.initialize(
     url: AppConstants.supabaseUrl,
     publishableKey: AppConstants.supabaseAnonKey,
+    // OD-24 · every request says which build sent it (migration 236's gate).
+    headers: appBuildHeaders,
   );
+  // Whether this build is still supported is asked once somebody is signed in
+  // (the server's policy is not readable signed out).
+  Supabase.instance.client.auth.onAuthStateChange.listen((s) {
+    if (s.session != null) refreshAppVersionPolicy();
+  });
 
   // Password-reset deep link: Supabase parses the token during initialize() and
   // establishes a recovery session before the router exists. The launch URL
@@ -180,7 +188,9 @@ class _CircleFitnessAppState extends ConsumerState<CircleFitnessApp> {
       themeMode: ThemeMode.dark,
       scrollBehavior: _AppScrollBehavior(),
       scaffoldMessengerKey: _messenger,
-      builder: _later ? _orPending : null,
+      // OD-24 · over everything, once the server says this build is retired.
+      builder: (context, app) =>
+          AppUpdateGate(child: _later ? _orPending(context, app) : app!),
       routerConfig: _router,
     );
   }

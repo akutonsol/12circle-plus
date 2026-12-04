@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/config/app_build.dart';
 import '../../../core/observability/app_failure.dart';
 
 /// 12 Circle Automated Scoring Engine — client side.
@@ -50,6 +51,8 @@ class ScoreEngine {
       // Rule O: scoring never blocks the user action, but a sanctioned
       // swallow that records is an engineering decision and one that does
       // not is an outage nobody will ever see. Behaviour is unchanged.
+      // OD-24 · the server retired this build (236): say so over the app.
+      noteAppUpdateRequired(e);
       reportError('ScoreEngine._award', e,
           null, <String, Object?>{'category': category, 'action': action});
     }
@@ -67,6 +70,7 @@ class ScoreEngine {
       });
     } catch (e) {
       // Rule O, as above. Still non-blocking, now visible.
+      noteAppUpdateRequired(e);
       reportError('ScoreEngine._penalize', e,
           null, <String, Object?>{'category': category, 'action': action});
     }
