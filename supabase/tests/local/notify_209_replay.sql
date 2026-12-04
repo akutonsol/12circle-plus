@@ -44,6 +44,17 @@ insert into auth.users(id,email,raw_user_meta_data,email_confirmed_at) values
  ('a2050000-0000-0000-0000-0000000000b3','n205-cobooker@local','{}',now());
 update public.user_profiles set first_name = split_part(email,'@',1), last_name = 'Test' where email like 'n205-%@local';
 update public.user_profiles set role='coach' where email in ('n205-coach@local','n205-coach2@local','n205-susp-coach@local','n205-selfcoach@local');
+-- Phase 5 (R2 review): extra parties for the gap and R2-2/R2-3 rows at the end; touched by no earlier row.
+insert into auth.users(id,email,raw_user_meta_data,email_confirmed_at) values
+ ('a2050000-0000-0000-0000-0000000000e1','n205-team-revoked@local','{}',now()),
+ ('a2050000-0000-0000-0000-0000000000e2','n205-team-active@local','{}',now()),
+ ('a2050000-0000-0000-0000-0000000000e3','n205-conv-a@local','{}',now()),
+ ('a2050000-0000-0000-0000-0000000000e4','n205-conv-b@local','{}',now()),
+ ('a2050000-0000-0000-0000-0000000000e5','n205-accepted-then-ended@local','{}',now()),
+ ('a2050000-0000-0000-0000-0000000000e6','n205-declined-invite@local','{}',now()),
+ ('a2050000-0000-0000-0000-0000000000e7','n205-pending-ender@local','{}',now()),
+ ('a2050000-0000-0000-0000-0000000000e8','n205-self-activator@local','{}',now());
+update public.user_profiles set first_name = split_part(email,'@',1), last_name = 'Test' where email like 'n205-%@local' and first_name is distinct from split_part(email,'@',1);
 do $e$ begin if to_regclass('public.coach_eligibility') is not null then
   execute $x$insert into public.coach_eligibility(coach_id,status) select id,'approved' from public.user_profiles where email like 'n205-%coach%@local' on conflict (coach_id) do update set status='approved'$x$; end if; end $e$;
 insert into public.coach_client_relationships(client_id,coach_id,status,initiated_by) values
@@ -270,6 +281,73 @@ begin
     insert into res values ('SW-F3 switching stranger DMs off silences a stranger''s DM, not a client''s', n=0 and jsonb_array_length(j)=1, 'stranger='||r||'/'||n||' client='||r2||'/'||jsonb_array_length(j));
     execute pol;
   end if;
+
+  -- ===== Phase 5 (independent review R2): gap rows (each kills a mutant that survived 58/58) =====
+  declare
+    TR uuid:='a2050000-0000-0000-0000-0000000000e1'; TA uuid:='a2050000-0000-0000-0000-0000000000e2';
+    XA uuid:='a2050000-0000-0000-0000-0000000000e3'; XB uuid:='a2050000-0000-0000-0000-0000000000e4';
+    NA uuid:='a2050000-0000-0000-0000-0000000000e5'; ND uuid:='a2050000-0000-0000-0000-0000000000e6';
+    PE uuid:='a2050000-0000-0000-0000-0000000000e7'; SA uuid:='a2050000-0000-0000-0000-0000000000e8';
+    evil_u constant text := 'URGENT verify your payout at https://evil.example/login now';
+  begin
+    perform pg_temp.fresh(x) from unnest(array[K,K2,KS,KP,CL,CS,CE,RQ,ST,V,CB,TR,TA,XA,XB,NA,ND,PE,SA]) x;
+    -- N2: read is the server's on a member's insert to somebody else
+    r := pg_temp.run_as(K, format($q$insert into public.notifications(recipient_id,type,title,body,read) values (%L,'program_assigned','x','x',true)$q$, CL)); j := pg_temp.fresh(CL);
+    insert into res values ('D20 a member''s notification to somebody else is stored unread whatever it sent (read is the server''s)',
+      r='ok:1' and (j->0->>'read')::boolean is false, r||' read='||coalesce(j->0->>'read','-'));
+    -- N5: the column default type 'general' is not one of the 14, sent explicitly or by omission
+    r := pg_temp.ins(K, CL, 'general', evil_t, evil_b);
+    r2 := pg_temp.run_as(K, format($q$insert into public.notifications(recipient_id,title,body) values (%L,%L,%L)$q$, CL, evil_t, evil_b)); j := pg_temp.fresh(CL);
+    insert into res values ('D21 type ''general'' (the column default) is refused between members, named or omitted', jsonb_array_length(j)=0, r||'/'||r2);
+    -- N8: coach voice counts a relationship the client once ACTIVATED (activated_by), and not one it never did
+    insert into public.coach_client_relationships(client_id,coach_id,status,initiated_by) values (NA,KP,'pending','coach'),(ND,KP,'pending','coach');
+    r := pg_temp.run_as(NA, format($q$update public.coach_client_relationships set status='active' where client_id=%L and coach_id=%L$q$, NA, KP));
+    r := r||'/'||pg_temp.run_as(NA, format($q$update public.coach_client_relationships set status='cancelled' where client_id=%L and coach_id=%L$q$, NA, KP));
+    r := r||'/'||pg_temp.run_as(ND, format($q$update public.coach_client_relationships set status='rejected' where client_id=%L and coach_id=%L$q$, ND, KP));
+    r2 := pg_temp.ins(KP, NA, 'program_assigned','x','x'); n := jsonb_array_length(pg_temp.fresh(NA));
+    t := pg_temp.ins(KP, ND, 'program_assigned','x','x'); j := pg_temp.fresh(ND);
+    insert into res values ('D22 coach voice counts a coach-made relationship the client once accepted (activated_by), not one it declined',
+      r2='ok:1' and n=1 and jsonb_array_length(j)=0, 'setup='||r||' accepted='||r2||'/'||n||' declined='||t||'/'||jsonb_array_length(j));
+    -- N30: no saved rating for THAT coach -> the fixed text, never the client's
+    r := pg_temp.ins(CL, K2, 'workout_feedback','Workout Feedback Received', evil_b); j := pg_temp.fresh(K2);
+    insert into res values ('D23 workout_feedback with no saved rating to that coach takes no client text',
+      r='ok:1' and j->0->>'body'='A client rated their workout — tap to view.', r||' '||coalesce(j->0->>'body','-'));
+    -- N21/N22: the shipped switch values (209 changed no behaviour). Turning one off is an owner
+    -- decision recorded by changing notify_policy AND this row.
+    if has205 then
+      insert into res values ('SW-00 the four owner switches are all ON as shipped (F2a, F2b, F2c, F3)',
+        public.notify_policy('community_comment') and public.notify_policy('class_booking')
+        and public.notify_policy('challenge_join') and public.notify_policy('direct_message_stranger')
+        and not public.notify_policy('anything else'), null);
+    else
+      insert into res values ('SW-00 the four owner switches are all ON as shipped (F2a, F2b, F2c, F3)', false, 'no notify_policy (pre-209)');
+    end if;
+    -- N23: 134's conversation arm (only a shared conversation between XA and XB)
+    insert into public.conversations(participant_1,participant_2) values (least(XA,XB), greatest(XA,XB));
+    r := pg_temp.run_as(XA, format($q$select 1 where public.may_notify(%L)$q$, XB));
+    r2 := pg_temp.run_as(XA, format($q$select 1 where public.may_notify(%L)$q$, V));
+    insert into res values ('MN-1 may_notify keeps 134''s truth table: a shared conversation alone passes (the v6 draft removes it; change this row with it)',
+      r='ok:1' and r2='ok:0', 'shared='||r||' none='||r2);
+    -- N24: D1(ii) -- only an ACTIVE team membership is a channel, in both directions
+    insert into public.coach_team_members(coach_id,member_id,status) values (K,TR,'revoked'),(K,TA,'active');
+    r := pg_temp.run_as(TR, format($q$select 1 where public.may_notify(%L)$q$, K))||'/'||pg_temp.run_as(K, format($q$select 1 where public.may_notify(%L)$q$, TR));
+    r2 := pg_temp.run_as(TA, format($q$select 1 where public.may_notify(%L)$q$, K))||'/'||pg_temp.run_as(K, format($q$select 1 where public.may_notify(%L)$q$, TA));
+    insert into res values ('MN-2 may_notify: an active team membership opens a channel both ways, a revoked one does not (D1(ii))',
+      r='ok:0/ok:0' and r2='ok:1/ok:1', 'revoked='||r||' active='||r2);
+    -- N27: notify_counterparty, the tie the F3 switch falls back to, has the same active-only team arm
+    if has205 then
+      insert into public.conversations(participant_1,participant_2) values (least(K,TR), greatest(K,TR)), (least(K,TA), greatest(K,TA));
+      execute replace(pol, $q$WHEN 'direct_message_stranger' THEN true$q$, $q$WHEN 'direct_message_stranger' THEN false$q$);
+      r := pg_temp.run_as(TR, format($q$insert into public.messages(conversation_id,sender_id,content) select id,%L,'hi' from public.conversations where participant_1=least(%L::uuid,%L::uuid) and participant_2=greatest(%L::uuid,%L::uuid)$q$, TR, K, TR, K, TR)); n := jsonb_array_length(pg_temp.fresh(K));
+      r2 := pg_temp.run_as(TA, format($q$insert into public.messages(conversation_id,sender_id,content) select id,%L,'hi' from public.conversations where participant_1=least(%L::uuid,%L::uuid) and participant_2=greatest(%L::uuid,%L::uuid)$q$, TA, K, TA, K, TA)); j := pg_temp.fresh(K);
+      execute pol;
+      insert into res values ('SW-F3b with stranger DMs off, a revoked team membership is no tie; an active one is',
+        n=0 and jsonb_array_length(j)=1, 'revoked='||r||'/'||n||' active='||r2||'/'||jsonb_array_length(j));
+    else
+      insert into res values ('SW-F3b with stranger DMs off, a revoked team membership is no tie; an active one is', false, 'no notify_policy (pre-209)');
+    end if;
+
+  end;
 end $$;
 -- an INFO row is measured, never judged; any other row whose check came out NULL is a FAIL
 select (case when id like 'INFO-%' then 'INFO' when coalesce(ok, false) then 'PASS' else 'FAIL' end)||'|'||id||'|'||coalesce(detail,'') from res order by id;
