@@ -1,14 +1,14 @@
 {
   "summary": {
-    "authored": 246,
-    "range": "000–245",
+    "authored": 247,
+    "range": "000–246",
     "planAssignedRange": "123-131",
     "planFloor": 132,
     "qaRef": "eyqtldjqpgpljlqvpowh",
     "appliedThrough": 192,
     "preProgramme": 123,
     "preAssigned": 9,
-    "outsideByRule": 114,
+    "outsideByRule": 115,
     "unexplained": 0,
     "contiguous": true,
     "allDeclared": true
@@ -1733,6 +1733,13 @@
     {
       "migration": "245",
       "file": "supabase/migrations/245_payment_lifecycle_integrity.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "246",
+      "file": "supabase/migrations/246_wp3_decision_free_hardening.sql",
       "inManifest": true,
       "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
       "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"

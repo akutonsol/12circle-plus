@@ -74,8 +74,37 @@
 -- DROP FUNCTION public.goals_parties_fixed(); DROP TRIGGER trg_weekly_feedback_author_needs_active
 -- ON public.weekly_feedback; DROP FUNCTION public.weekly_feedback_author_needs_active();
 -- DROP FUNCTION public.has_coached(uuid).
+--
+-- DEPENDS ON 185 TOO (Phase 6 WP3-C1, added in place; 231 is applied nowhere): 231's closure of the
+-- coach WRITE arms on client_habits, client_nutrition_plans, action_items, coaching_calls (two
+-- arms), workout_program_assignments and coach_video_responses (insert) is 185's ALTER POLICY; 231
+-- adds only extra permissive SELECT policies, which restrict nothing. On a database without 185 (QA's
+-- shape: 182-186 not applied) the old coach-only arms would still let an ended or unrelated coach
+-- read and write those rows, and 231's claim "only the ACTIVE coach writes" would be false. So 231
+-- refuses to apply until those seven arms carry is_active_coach_of. The 182-186 window (OD-15 / Z3)
+-- must therefore precede 231 on QA.
 
 BEGIN;
+
+DO $dep185$
+DECLARE v_missing text;
+BEGIN
+  SELECT string_agg(a.tbl || ' / ' || a.pol, '; ') INTO v_missing
+    FROM (VALUES ('client_habits', 'coach client habits'),
+                 ('action_items', 'coach manages assigned action items'),
+                 ('coaching_calls', 'Coach and client can see calls'),
+                 ('coaching_calls', 'calls_participant_access'),
+                 ('coach_video_responses', 'Coach can insert video responses'),
+                 ('client_nutrition_plans', 'coach client nutrition'),
+                 ('workout_program_assignments', 'coaches manage assignments')) AS a(tbl, pol)
+   WHERE NOT EXISTS (SELECT 1 FROM pg_policies p
+                      WHERE p.schemaname = 'public' AND p.tablename = a.tbl AND p.policyname = a.pol
+                        AND coalesce(p.qual, '') || ' ' || coalesce(p.with_check, '') ~ 'is_active_coach_of');
+  IF v_missing IS NOT NULL THEN
+    RAISE EXCEPTION '231 needs 185 first: these coach arms do not require an active relationship: %', v_missing;
+  END IF;
+END
+$dep185$;
 
 -- ── the hinge ────────────────────────────────────────────────────────────────────────────────
 CREATE OR REPLACE FUNCTION public.has_coached(p_client uuid)
