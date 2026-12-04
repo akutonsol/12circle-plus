@@ -68,6 +68,48 @@ Set<String> _allowlist() {
       .toSet();
 }
 
+/// Functions that a FORWARD migration (after 116) grants EXECUTE to
+/// `authenticated`, net of any later REVOKE from `authenticated`, applied in
+/// migration order. 116's allowlist is not the only source of an `authenticated`
+/// grant: e.g. 199 grants `can_write_exercise_media(text)` (the catalog of a
+/// 000–244 build confirms has_function_privilege('authenticated', …) = t).
+/// Precision, not relaxation: a function is only counted when a GRANT naming it
+/// and `authenticated` is literally present and not revoked later.
+Set<String> _forwardGrants() {
+  final dir = Directory('${_repoRoot().path}/supabase/migrations');
+  final files = dir
+      .listSync()
+      .whereType<File>()
+      .where((f) => RegExp(r'^\d{3}_.*\.sql$').hasMatch(f.path.split('/').last))
+      .where((f) => int.parse(f.path.split('/').last.substring(0, 3)) > 116)
+      .toList()
+    ..sort((x, y) => x.path.split('/').last.compareTo(y.path.split('/').last));
+  final stmt = RegExp(
+      r'\b(GRANT|REVOKE)\s+(?:EXECUTE|ALL(?:\s+PRIVILEGES)?)\s+ON\s+FUNCTION\s+(?:public\.)?([a-z_0-9]+)\s*\([^)]*\)\s+(TO|FROM)\s+([^;]*);',
+      caseSensitive: false);
+  final granted = <String>{};
+  for (final f in files) {
+    final sql = f
+        .readAsStringSync()
+        .split('\n')
+        .map((l) => l.split('--').first)
+        .join('\n');
+    for (final m in stmt.allMatches(sql)) {
+      if (!RegExp(r'\bauthenticated\b', caseSensitive: false)
+          .hasMatch(m.group(4)!)) {
+        continue;
+      }
+      final verb = m.group(1)!.toUpperCase();
+      final dir = m.group(3)!.toUpperCase();
+      if (verb == 'GRANT' && dir == 'TO') granted.add(m.group(2)!.toLowerCase());
+      if (verb == 'REVOKE' && dir == 'FROM') {
+        granted.remove(m.group(2)!.toLowerCase());
+      }
+    }
+  }
+  return granted;
+}
+
 /// One `.rpc('name')` call site in an Edge Function, with the Supabase client
 /// variable it was called on.
 typedef EdgeCall = ({String function, String client, String rpc});
@@ -121,8 +163,16 @@ void main() {
     // client. Do not add to this list to make a new failure go away.
     const knownUnreachable = {'seed_exercise'};
 
+    test('a forward migration grant counts as reachable (199 can_write_exercise_media)', () {
+      // Pins the precision step above: 199's grant is recognised, and the
+      // known-unreachable RPC is NOT granted by any forward migration.
+      final fwd = _forwardGrants();
+      expect(fwd, contains('can_write_exercise_media'));
+      expect(fwd.intersection(knownUnreachable), isEmpty);
+    });
+
     test('no Edge Function calls an RPC the caller cannot execute', () {
-      final allowed = _allowlist();
+      final allowed = {..._allowlist(), ..._forwardGrants()};
       final unreachable = <String, Set<String>>{};
 
       for (final c in _edgeRpcCalls()) {
@@ -159,6 +209,11 @@ void main() {
       expect(serviceRoleCalls, {
         'ai-coaching-engine:ai_detect_patterns',
         'ai-coaching-engine:ai_adjust_nutrition',
+        // Phase 5 storage (224): the published-copy registry is service-only by
+        // design -- bind-exercise-media checks the CALLER with
+        // can_write_exercise_media on the user client, then registers as service.
+        'bind-exercise-media:exercise_media_object_version',
+        'bind-exercise-media:register_exercise_media_copy',
         'enrich-exercise-content:snapshot_exercise_content',
       });
     });

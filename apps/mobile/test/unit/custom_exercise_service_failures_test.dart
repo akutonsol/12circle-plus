@@ -56,6 +56,20 @@ void main() {
   });
   tearDown(resetFailureSink);
 
+  // Phase 5 integration review IR-2: migration 228 (exercise content review)
+  // refuses any authenticated change of the editorial reviewer column
+  // `last_reviewed_by` -- admins included -- so an approve that still sends it
+  // fails 42501 and the submission never lands. The approval act and its actor
+  // are recorded by 241's audit trigger instead.
+  test('approveGlobalExercise sends the submission decision without the editorial reviewer column', () async {
+    expect(await svc.approveGlobalExercise('ex-1'), isTrue);
+    final w = server.writes.single;
+    expect(w, contains('"submission_status":"approved"'));
+    expect(w, contains('"visibility":"global"'));
+    expect(w, isNot(contains('last_reviewed_by')),
+        reason: '228 refuses a member-written last_reviewed_by (42501)');
+  });
+
   List<String> origins() => reported.map((f) => f.origin).toList();
 
   // ── best-effort enrichments: default kept, failure recorded ───────────────

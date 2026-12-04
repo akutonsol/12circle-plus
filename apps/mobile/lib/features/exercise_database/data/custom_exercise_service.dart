@@ -1277,12 +1277,15 @@ class CustomExerciseService {
   Future<bool> approveGlobalExercise(String exerciseId) async {
     lastError = null; // never report an earlier call's error
     try {
-      // I-COM-03(a) / 3A-9: the reviewer column is `last_reviewed_by` (083);
-      // `approved_by` never existed, so this update always 400'd.
+      // I-COM-03(a) / 3A-9: `approved_by` never existed, so this update once
+      // always 400'd. Phase 5 (228): the editorial reviewer column
+      // `last_reviewed_by` is written only by a recorded content review
+      // (record_exercise_review), so it is NOT sent here -- 228 refuses it with
+      // 42501, admins included. Approving a submission is the publication act;
+      // 241's audit trigger records it and its actor.
       final res = await _db.from('custom_exercises').update({
         'submission_status': 'approved',
         'visibility': 'global',
-        'last_reviewed_by': _uid,
         'approved_at': DateTime.now().toUtc().toIso8601String(),
       }).eq('id', exerciseId).select('id');
       if ((res as List).isEmpty) {

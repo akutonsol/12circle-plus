@@ -386,6 +386,10 @@ begin
      and (select current_cycle_score from public.user_scores where user_id=M) = (select score from public.score_cycles where user_id=M and period=to_char(now(),'YYYY-MM')))::int
     into strict n;
   insert into res values ('T01 lifetime = the sum of the member''s events, cycle = this period''s row', n = 1, 'consistent='||n);
+  -- T02 (Phase 5 integration, SEC-027): the rule table is the server's -- read only by the SECURITY
+  -- DEFINER award/penalty functions; no member reads it and no blanket read policy exists.
+  r := pg_temp.run_as(M, 'select count(*)::text from public.score_rules');
+  insert into res values ('T02 a member cannot read score_rules (no USING (true) policy; definers read it)', r like '42501%', r);
 end $$;
 
 -- ============================================================================================
@@ -408,6 +412,11 @@ begin
   r := pg_temp.run_as(M, 'update public.app_release_policy set enforced = true, min_supported_build = 1 returning 1');
   r2 := pg_temp.run_as(M, 'insert into public.app_release_policy(id) values (false) returning 1');
   insert into res values ('V04 a member cannot change the version policy', r not like 'ok:1%' and r2 not like 'ok:1%', r||' / '||r2);
+  -- V04b (Phase 5 integration, SEC-027 "no blanket read policy"): the table itself is not member-readable;
+  -- the app reads the policy only through app_version_policy() (SECURITY DEFINER), which still answers.
+  r := pg_temp.run_as(M, 'select count(*)::text from public.app_release_policy');
+  r2 := pg_temp.run_as(M, 'select enforced::text from public.app_version_policy()', '{"x-app-build":"7"}');
+  insert into res values ('V04b the release-policy table is not member-readable; app_version_policy() still answers', r like '42501%' and r2 = 'ok:false', r||' / '||r2);
   -- the owner turns it on (service path)
   begin
     update public.app_release_policy set enforced = true, min_supported_build = 5;

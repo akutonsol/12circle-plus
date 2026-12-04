@@ -222,7 +222,12 @@ class AdminMetricsService {
       'p_action': action,
       'p_reason': reason,
     });
-    return (n as num?)?.toInt() ?? 0;
+    // 234 returns the number of reports it closed (an integer, 0 included). No
+    // count is not "closed none": it is an answer the app does not understand.
+    if (n is! num) {
+      throw StateError('admin_act_on_reports returned no count ($n)');
+    }
+    return n.toInt();
   }
 
   Future<bool> canCreateEvents() async {

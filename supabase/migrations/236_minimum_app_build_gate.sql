@@ -11,7 +11,8 @@
 --
 -- THE MECHANISM (enforcement is the OWNER's switch; this migration leaves it OFF):
 --   * public.app_release_policy -- one row: enforced (false), min_supported_build (NULL). Clients
---     read it; nothing but the service path writes it.
+--     read it only through app_version_policy() (SECURITY DEFINER; no member table grant or
+--     policy -- SEC-027); nothing but the service path writes it.
 --   * public.client_app_build() -- the build number the app sends in the `x-app-build` request
 --     header (PostgREST exposes request headers as `request.headers`). Digits only, else NULL.
 --   * public.app_version_policy() -- what the app asks after sign-in: enforced, min_supported_build,
@@ -48,10 +49,8 @@ INSERT INTO public.app_release_policy (id) VALUES (true) ON CONFLICT (id) DO NOT
 
 ALTER TABLE public.app_release_policy ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.app_release_policy FROM PUBLIC, anon, authenticated;
-GRANT SELECT ON TABLE public.app_release_policy TO authenticated;
-DROP POLICY IF EXISTS "signed-in apps read the release policy" ON public.app_release_policy;
-CREATE POLICY "signed-in apps read the release policy" ON public.app_release_policy
-  FOR SELECT TO authenticated USING (true);
+-- No member grant and no member policy (Phase 5 integration, guard SEC-027 "no blanket read policy"):
+-- the app reads the policy only through app_version_policy() below, which is SECURITY DEFINER.
 
 CREATE OR REPLACE FUNCTION public.client_app_build()
 RETURNS integer
@@ -78,6 +77,7 @@ CREATE OR REPLACE FUNCTION public.app_version_policy()
 RETURNS TABLE (enforced boolean, min_supported_build integer, your_build integer, supported boolean)
 LANGUAGE sql
 STABLE
+SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $function$
   SELECT p.enforced,

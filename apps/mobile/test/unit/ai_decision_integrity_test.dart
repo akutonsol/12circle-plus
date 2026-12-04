@@ -772,8 +772,17 @@ void main() {
           reason: 'it refuses an empty answer rather than persisting one');
       final engine = _edgeFn('ai-coaching-engine');
       expect(engine, contains("(aiData.content?.[0]?.text ?? '{}')"));
-      expect(engine, contains("title: out.title ?? 'Today’s Coaching', body: out.body ?? ''"),
+      // Phase 5 (R3-14, hardening F2) moved the engine's persistence into
+      // ai-coaching-engine/persist.mjs unchanged in substance (insights are now
+      // upserted once per day). The defect is still there, so the pin follows
+      // the code: the empty-output path still writes a "Today’s Coaching" row.
+      final persist = File(
+              '${_repoRoot().path}/supabase/functions/ai-coaching-engine/persist.mjs')
+          .readAsStringSync();
+      expect(persist, contains("out.title ?? 'Today’s Coaching', out.body ?? ''"),
           reason: 'the empty-output path writes a row rather than failing');
+      expect(persist, isNot(contains('stop_reason')),
+          reason: 'F-J-20 is fixed in persist.mjs — invert this test');
     });
 
     test('[characterizes F-J-21] no Anthropic call is bounded by a timeout', () {
