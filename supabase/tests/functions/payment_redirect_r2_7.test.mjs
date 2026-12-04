@@ -163,3 +163,30 @@ test('stripe-connect (onboard): an external returnUrl never reaches Stripe', { s
   assert.equal(seen.link.return_url, 'https://12circle.app/#/coach-payments');
   assert.ok(!String(seen.link.refresh_url ?? '').includes('evil'), 'refresh_url is not client-chosen either');
 });
+
+// ── WP1 independent review W1-10 / W1-11 ────────────────────────────────────────────────────
+test('W1-10: a path starting with // is refused (a host that rewrites it would emit a relative //evil Location)', { skip: NO_GUARD }, () => {
+  assert.equal(guard.safeRedirect('https://12circle.app//evil.com/x', FALLBACK, origins()), FALLBACK);
+});
+
+test('W1-10: with a LIVE Stripe key, a plain-http loopback origin is not accepted from configuration', { skip: NO_GUARD }, () => {
+  const live = guard.allowedOrigins({ appUrl: APP, extra: 'http://localhost:62130', live: true });
+  assert.deepEqual([...live], [APP]);
+  const test_ = guard.allowedOrigins({ appUrl: APP, extra: 'http://localhost:62130', live: false });
+  assert.ok(test_.has('http://localhost:62130'));
+});
+
+test('W1-10: every configuration entry that is not used is reported', { skip: NO_GUARD }, () => {
+  const rejected = [];
+  guard.allowedOrigins({ appUrl: APP, extra: 'HTTPS://Web.12circle.app, https://web.12circle.app/path, javascript:x', onReject: (e) => rejected.push(e) });
+  assert.deepEqual(rejected.sort(), ['HTTPS://Web.12circle.app', 'https://web.12circle.app/path', 'javascript:x'].sort());
+});
+
+test('W1-11: the server default follows APP_URL (a staging deployment never sends members to production)', { skip: SKIP }, async () => {
+  const { seen } = await call('create-checkout', { kind: 'ai_guided', successUrl: 'https://evil.example/ok' },
+    { env: { APP_URL: 'https://staging.12circle.app' } });
+  assert.equal(seen.checkout.success_url, 'https://staging.12circle.app/payment-success');
+  assert.equal(seen.checkout.cancel_url, 'https://staging.12circle.app/payment-cancel');
+  const portal = await call('create-portal-session', { returnUrl: 'https://evil.example' }, { env: { APP_URL: 'https://staging.12circle.app' } });
+  assert.equal(portal.seen.portal.return_url, 'https://staging.12circle.app/account');
+});

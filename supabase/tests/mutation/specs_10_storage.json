@@ -1,0 +1,417 @@
+{
+ "_comment": "Domain 10: storage and exercise-media authorization. Ported from payment review R2 m210.py/m210b.py (run on the pre-fix 210); re-checked against the integrated bodies (210 was edited in place after R2, so stale patterns show as count != 1 and are rewritten or dropped with a reason).",
+ "mutants": [
+  {
+   "id": "S01",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "no tab/CR/LF removal (R2 S1)",
+   "kind": "fn",
+   "fn": "public.media_text_normalised(text)",
+   "old": "t := translate(t, E'\\t\\r\\n', '');",
+   "new": "NULL;"
+  },
+  {
+   "id": "S02",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "decode once only (R2 S2)",
+   "kind": "fn",
+   "fn": "public.media_text_normalised(text)",
+   "old": "EXIT WHEN t = prev OR i >= 8;",
+   "new": "EXIT WHEN true;"
+  },
+  {
+   "id": "S03",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "backslash not read as slash (R2 S3)",
+   "kind": "fn",
+   "fn": "public.media_text_normalised(text)",
+   "old": "t := replace(t, '\\', '/');",
+   "new": "NULL;"
+  },
+  {
+   "id": "S04",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "no dot-segment removal (R2 S4)",
+   "kind": "fn",
+   "fn": "public.media_text_normalised(text)",
+   "old": "LOOP prev := t; t := regexp_replace(t, '/\\.(/|$)', '/', 'g'); EXIT WHEN t = prev; END LOOP;",
+   "new": ""
+  },
+  {
+   "id": "S05",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "no seg/.. removal (R2 S5; rewritten for 210's linear R2-4 loop)",
+   "kind": "fn",
+   "fn": "public.media_text_normalised(text)",
+   "old": "IF seg = '..' AND k >= 2 AND outs[k] <> '' AND outs[k] <> '..' AND outs[k] !~ '[?#[:space:]\"]' THEN",
+   "new": "IF false THEN"
+  },
+  {
+   "id": "S06",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "no repeated-slash collapse (R2 S6)",
+   "kind": "fn",
+   "fn": "public.media_text_normalised(text)",
+   "old": "LOOP prev := t; t := regexp_replace(t, '([^:/])//+', '\\1/', 'g'); EXIT WHEN t = prev; END LOOP;",
+   "new": ""
+  },
+  {
+   "id": "S07",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "exception returns input (R2 S7)",
+   "kind": "fn",
+   "fn": "public.media_text_normalised(text)",
+   "old": "RETURN ' /storage/v1/%undecodable ';",
+   "new": "RETURN p_text;"
+  },
+  {
+   "id": "S08",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "normalised-only refs accepted (R2 S8)",
+   "kind": "fn",
+   "fn": "public.exercise_storage_refs(text)",
+   "old": "SELECT 'normalised-only:' || norm.ref FROM norm",
+   "new": "SELECT norm.ref FROM norm"
+  },
+  {
+   "id": "S09",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "normalised copy ignored (R2 S9)",
+   "kind": "fn",
+   "fn": "public.exercise_storage_refs(text)",
+   "old": "UNION ALL\n          SELECT 'normalised-only:' || norm.ref FROM norm\n           WHERE NOT EXISTS (SELECT 1 FROM raw WHERE raw.ref = norm.ref)",
+   "new": ""
+  },
+  {
+   "id": "S10",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "refs case-sensitive detect (R2 S10; rewritten for 210's in-place body)",
+   "kind": "fn",
+   "fn": "public.exercise_storage_refs(text)",
+   "old": "'([^[:space:]\"?#]*(?:/storage/v1/|exercise-media/)[^[:space:]\"?#]*)', 'gi') AS m),\n  norm",
+   "new": "'([^[:space:]\"?#]*(?:/storage/v1/|exercise-media/)[^[:space:]\"?#]*)', 'g') AS m),\n  norm"
+  },
+  {
+   "id": "S11",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "canonical allows sub-folders (R2 S11)",
+   "kind": "fn",
+   "fn": "public.exercise_storage_refs_ok(uuid,text)",
+   "old": "'/[A-Za-z0-9][A-Za-z0-9._-]{0,254}$'",
+   "new": "'/[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$'"
+  },
+  {
+   "id": "S12",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "canonical allows any bucket (R2 S12)",
+   "kind": "fn",
+   "fn": "public.exercise_storage_refs_ok(uuid,text)",
+   "old": "|| 'exercise-media/exercises/' || p_exercise_id::text",
+   "new": "|| '[a-z-]+/exercises/' || p_exercise_id::text"
+  },
+  {
+   "id": "S13",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "published excludes pending (R2 S13)",
+   "kind": "fn",
+   "fn": "public.exercise_is_published(text,text)",
+   "old": "p_submission_status IN ('pending', 'approved')",
+   "new": "p_submission_status IN ('approved')"
+  },
+  {
+   "id": "S14",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "lock ignores child rows (R2 S14)",
+   "kind": "fn",
+   "fn": "public.exercise_media_object_locked(text)",
+   "old": "OR EXISTS (SELECT 1 FROM public.exercise_media m\n                        WHERE m.exercise_id = e.id\n                          AND strpos(m.url, 'exercise-media/' || p_name) > 0)",
+   "new": ""
+  },
+  {
+   "id": "S15",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "editor exemption dropped (R2 S15)",
+   "kind": "fn",
+   "fn": "public.storage_write_keeps_published_media(text,text)",
+   "old": "OR public.is_content_editor();",
+   "new": ";"
+  },
+  {
+   "id": "S16",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "anon allowed through upload lock (R2 S16)",
+   "kind": "sql",
+   "sql": "alter policy \"published exercise media is immutable (upload)\" on storage.objects with check (CASE WHEN bucket_id IS DISTINCT FROM 'exercise-media' THEN true WHEN (SELECT auth.uid()) IS NULL THEN true ELSE public.storage_write_keeps_published_media(bucket_id, name) END)"
+  },
+  {
+   "id": "S17",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "UPDATE lock: WITH CHECK only (move away allowed) (R2 S17)",
+   "kind": "sql",
+   "sql": "alter policy \"published exercise media is immutable (overwrite, move)\" on storage.objects using (true)"
+  },
+  {
+   "id": "S18",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "delete lock dropped (R2 S18)",
+   "kind": "sql",
+   "sql": "drop policy \"published exercise media is immutable (delete)\" on storage.objects"
+  },
+  {
+   "id": "S19",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "rule1 not re-checked on entering published (R2 S19)",
+   "kind": "fn",
+   "fn": "public.enforce_exercise_storage_refs()",
+   "old": "OR (public.exercise_is_published(NEW.visibility, NEW.submission_status)\n         AND NOT public.exercise_is_published(OLD.visibility, OLD.submission_status))",
+   "new": ""
+  },
+  {
+   "id": "S20",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "children rule1 not checked on publish (R2 S20)",
+   "kind": "fn",
+   "fn": "public.enforce_exercise_children_on_publish()",
+   "old": "IF EXISTS (SELECT 1 FROM public.exercise_media m\n                WHERE m.exercise_id = NEW.id\n                  AND NOT public.exercise_storage_refs_ok(NEW.id, m.url)) THEN",
+   "new": "IF false THEN"
+  },
+  {
+   "id": "S21",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "children rule3 not checked on publish (R2 S21)",
+   "kind": "fn",
+   "fn": "public.enforce_exercise_children_on_publish()",
+   "old": "AND NOT (m.url <> '' AND m.url = ANY (v_carried))) THEN",
+   "new": "AND false) THEN"
+  },
+  {
+   "id": "S22",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "child row: empty url accepted (R2 S22)",
+   "kind": "fn",
+   "fn": "public.enforce_exercise_media_row()",
+   "old": "AND NOT (NEW.url <> ''\n                             AND NEW.url = ANY",
+   "new": "AND NOT (true\n                             AND NEW.url = ANY"
+  },
+  {
+   "id": "S23",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "carried: video_assets dropped (R2 S23)",
+   "kind": "fn",
+   "fn": "public.exercise_carried_media_urls(jsonb)",
+   "old": "ARRAY['video_variants', 'video_assets', 'image_assets',",
+   "new": "ARRAY['video_variants', 'image_assets',"
+  },
+  {
+   "id": "S24",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "carried: mobility/form videos dropped (R2 S24)",
+   "kind": "fn",
+   "fn": "public.exercise_carried_media_urls(jsonb)",
+   "old": "'form_correction_videos', 'mobility_videos']",
+   "new": "'x']"
+  },
+  {
+   "id": "S25",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "carried: substring of any column (pre RV4-4) (R2 S25)",
+   "kind": "fn",
+   "fn": "public.enforce_exercise_media_row()",
+   "old": "NEW.url = ANY (public.exercise_carried_media_urls(to_jsonb(e)))",
+   "new": "strpos(to_jsonb(e)::text, NEW.url) > 0"
+  },
+  {
+   "id": "S26",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "row text: unescaped values dropped (R2 S26)",
+   "kind": "fn",
+   "fn": "public.exercise_row_media_text(jsonb)",
+   "old": "SELECT coalesce(p_row::text, '') || ' '\n      || coalesce(",
+   "new": "SELECT coalesce(p_row::text, '') || ' ' || ''::text || coalesce(nullif('',''),'') || left(coalesce("
+  },
+  {
+   "id": "S27",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "rule1 skipped for id change (R2 S27)",
+   "kind": "fn",
+   "fn": "public.enforce_exercise_storage_refs()",
+   "old": "OR NEW.id IS DISTINCT FROM OLD.id",
+   "new": ""
+  },
+  {
+   "id": "S28",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "child row rule1 dropped (R2 S28)",
+   "kind": "fn",
+   "fn": "public.enforce_exercise_media_row()",
+   "old": "IF NOT public.exercise_storage_refs_ok(NEW.exercise_id, NEW.url) THEN",
+   "new": "IF false THEN"
+  },
+  {
+   "id": "S29",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "child row rule3 editor check dropped (editors refused) (R2 S29)",
+   "kind": "fn",
+   "fn": "public.enforce_exercise_media_row()",
+   "old": "IF (SELECT auth.uid()) IS NOT NULL AND NOT public.is_content_editor()\n     AND EXISTS",
+   "new": "IF (SELECT auth.uid()) IS NOT NULL\n     AND EXISTS"
+  },
+  {
+   "id": "S30",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "upload lock dropped (R2 S30)",
+   "kind": "sql",
+   "sql": "drop policy \"published exercise media is immutable (upload)\" on storage.objects"
+  }
+ ]
+}

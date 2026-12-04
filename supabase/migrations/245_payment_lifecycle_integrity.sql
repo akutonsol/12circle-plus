@@ -42,14 +42,17 @@
 --   after a committed end left the coach never told, because the redelivery changed no row.
 --
 -- R2-9 THE MECHANISM: the state change and its notice are ONE transaction.
---   * schedule_coaching_end(subscription row, ends_at): sets cancel_at_period_end only where it is
---     not already set and, when that changed a COACH-scoped row, writes "coaching_ending" in the same
---     transaction. A retry after a commit changes nothing and tells nobody; a retry after a failure
---     does both.
+--   * schedule_coaching_end(subscription row, ends_at): sets cancel_at_period_end (if not set) and,
+--     for a COACH-scoped row whose "coaching_ending" notice has not been sent for that period
+--     (subscriptions.coaching_end_noticed_for), writes the notice in the same transaction. Keyed on
+--     the notice, not on the flag, because the webhook also sets the flag (WP1 review W1-1); the
+--     webhook calls this function too (covers Billing Portal cancels). Withdrawing the cancellation
+--     clears the key (trg_subscription_coaching_end_reset), so a later cancellation is told again.
 --   * end_coaching_for_subscription(subscription row, by): ends the relationship the subscription
---     paid for ('billing': an ACTIVE one, as the webhook did; 'client': any not-yet-cancelled one, as
---     cancel-subscription did) and, only when this call ended it, writes "coaching_ended" in the same
---     transaction. A relationship the client had already ended (e.g. from the app) is not re-notified.
+--     paid for ('billing': an ACTIVE one; 'client': an active or pending one -- not a rejected or
+--     suspended row, W1-9) and, only when this call ended it, writes "coaching_ended" in the same
+--     transaction. Nothing ends while another LIVE coaching subscription for the same client and
+--     coach still pays (W1-6). A relationship already ended (e.g. from the app) is not re-notified.
 --   Notice texts are the ones the functions wrote before (unchanged copy; display names in
 --   coach-bound text remain the open owner item from 209's report).
 --
@@ -57,7 +60,9 @@
 --   attach to an account), who may dismiss it, how long rows are kept. See the register (Phase 6).
 --
 -- ROLLBACK: DROP TRIGGER trg_subscription_review_matched ON public.subscriptions;
---   DROP FUNCTION public.subscription_review_matched(), public.record_subscription_review(text, text,
+--   DROP TRIGGER trg_subscription_coaching_end_reset ON public.subscriptions; ALTER TABLE
+--   public.subscriptions DROP COLUMN coaching_end_noticed_for; DROP FUNCTION
+--   public.subscription_coaching_end_reset(), public.subscription_review_matched(), public.record_subscription_review(text, text,
 --   text, timestamptz, text, text, text, text, jsonb), public.schedule_coaching_end(uuid, timestamptz),
 --   public.end_coaching_for_subscription(uuid, text); DROP TABLE public.stripe_subscription_reviews;
 --   and redeploy the previous cancel-subscription / stripe-webhook (they call these functions).
@@ -168,12 +173,15 @@ BEGIN
          last_event_type    = p_event_type,
          last_event_created = p_event_created,
          last_seen_at       = now(),
-         -- a new unexpected price re-opens a review a reconciliation had closed
-         state              = CASE WHEN p_reason = 'unexpected_price'
-                                     AND p_price_id IS DISTINCT FROM v_row.stripe_price_id
+         -- re-opened: a new unexpected price, or (WP1 review W1-8) a once-matched subscription that has
+         -- no local row any more while Stripe still bills it
+         state              = CASE WHEN (p_reason = 'unexpected_price'
+                                         AND p_price_id IS DISTINCT FROM v_row.stripe_price_id)
+                                     OR (p_reason = 'unknown_subscription' AND v_live)
                                    THEN 'open' ELSE state END,
-         resolved_at        = CASE WHEN p_reason = 'unexpected_price'
-                                     AND p_price_id IS DISTINCT FROM v_row.stripe_price_id
+         resolved_at        = CASE WHEN (p_reason = 'unexpected_price'
+                                         AND p_price_id IS DISTINCT FROM v_row.stripe_price_id)
+                                     OR (p_reason = 'unknown_subscription' AND v_live)
                                    THEN NULL ELSE resolved_at END
    WHERE stripe_subscription_id = p_subscription_id AND reason = p_reason;
   RETURN 'updated';
@@ -193,6 +201,9 @@ SET search_path = public, pg_temp
 AS $$
 BEGIN
   IF NEW.stripe_subscription_id IS NOT NULL THEN
+    -- WP1 review W1-7: the same per-subscription lock as record_subscription_review, so a review
+    -- written concurrently with this row is either seen here or sees the row (no orphan 'open').
+    PERFORM pg_advisory_xact_lock(hashtextextended('stripe_subscription_review:' || NEW.stripe_subscription_id, 0));
     UPDATE public.stripe_subscription_reviews
        SET state = 'matched', resolved_at = now()
      WHERE stripe_subscription_id = NEW.stripe_subscription_id
@@ -209,6 +220,33 @@ CREATE TRIGGER trg_subscription_review_matched
   FOR EACH ROW EXECUTE FUNCTION public.subscription_review_matched();
 
 -- ── R2-9 · a state change and its notice in one transaction ────────────────────────────────
+-- WP1 review W1-1: the once-only rule is keyed on the NOTICE (which period it announced), not on
+-- cancel_at_period_end -- the webhook's customer.subscription.updated also sets that flag (it is
+-- triggered by cancel-subscription's own Stripe call, and by a Billing Portal cancel), so "this call
+-- set the flag" is not "the coach has not been told". The webhook calls this function too.
+ALTER TABLE public.subscriptions ADD COLUMN IF NOT EXISTS coaching_end_noticed_for timestamptz;
+COMMENT ON COLUMN public.subscriptions.coaching_end_noticed_for IS
+  '245 (R2-9) · the period end whose "coaching ending" notice was sent (server-written; cleared when '
+  'the period-end cancellation is withdrawn, so a later cancellation is told again).';
+
+CREATE OR REPLACE FUNCTION public.subscription_coaching_end_reset()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF NEW.cancel_at_period_end IS NOT TRUE AND OLD.cancel_at_period_end IS TRUE THEN
+    NEW.coaching_end_noticed_for := NULL;      -- withdrawn: the next cancellation is a new one
+  END IF;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.subscription_coaching_end_reset() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS trg_subscription_coaching_end_reset ON public.subscriptions;
+CREATE TRIGGER trg_subscription_coaching_end_reset
+  BEFORE UPDATE OF cancel_at_period_end ON public.subscriptions
+  FOR EACH ROW EXECUTE FUNCTION public.subscription_coaching_end_reset();
+
 CREATE OR REPLACE FUNCTION public.schedule_coaching_end(p_subscription uuid, p_ends_at timestamptz)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -216,34 +254,42 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_sub  record;
-  v_name text;
-  v_when text;
+  v_sub     public.subscriptions%ROWTYPE;
+  v_changed boolean;
+  v_key     timestamptz;
+  v_name    text;
+  v_when    text;
 BEGIN
   IF p_subscription IS NULL THEN
     RAISE EXCEPTION 'schedule_coaching_end: a subscription is required' USING ERRCODE = '22023';
   END IF;
-  UPDATE public.subscriptions
-     SET cancel_at_period_end = true
-   WHERE id = p_subscription
-     AND cancel_at_period_end IS NOT TRUE
-  RETURNING user_id, coach_id, kind INTO v_sub;
+  SELECT * INTO v_sub FROM public.subscriptions WHERE id = p_subscription FOR UPDATE;
   IF NOT FOUND THEN
     RETURN jsonb_build_object('changed', false, 'notified', false);
   END IF;
-  IF v_sub.kind NOT IN ('coach', 'package_monthly') OR v_sub.coach_id IS NULL THEN
-    RETURN jsonb_build_object('changed', true, 'notified', false);
+  v_changed := v_sub.cancel_at_period_end IS NOT TRUE;
+  IF v_changed THEN
+    UPDATE public.subscriptions SET cancel_at_period_end = true WHERE id = p_subscription;
+    v_sub.coaching_end_noticed_for := NULL;            -- the reset trigger's effect, already known
   END IF;
+  IF v_sub.kind NOT IN ('coach', 'package_monthly') OR v_sub.coach_id IS NULL THEN
+    RETURN jsonb_build_object('changed', v_changed, 'notified', false);
+  END IF;
+  v_key := coalesce(p_ends_at, v_sub.current_period_end, 'infinity'::timestamptz);
+  IF v_sub.coaching_end_noticed_for IS NOT DISTINCT FROM v_key THEN
+    RETURN jsonb_build_object('changed', v_changed, 'notified', false);   -- this period already told
+  END IF;
+  UPDATE public.subscriptions SET coaching_end_noticed_for = v_key WHERE id = p_subscription;
   SELECT nullif(btrim(concat_ws(' ', first_name, last_name)), '') INTO v_name
     FROM public.user_profiles WHERE id = v_sub.user_id;
-  v_when := CASE WHEN p_ends_at IS NULL THEN 'the end of their paid period'
-                 ELSE to_char(p_ends_at AT TIME ZONE 'UTC', 'Dy Mon DD YYYY') END;
+  v_when := CASE WHEN v_key = 'infinity'::timestamptz THEN 'the end of their paid period'
+                 ELSE to_char(v_key AT TIME ZONE 'UTC', 'Dy Mon DD YYYY') END;
   INSERT INTO public.notifications (recipient_id, type, title, body, data, read)
   VALUES (v_sub.coach_id, 'coaching_ending', 'A client is ending coaching',
           coalesce(v_name, 'A client') || ' has cancelled. Coaching continues until ' || v_when
             || ', the end of the period they paid for.',
           jsonb_build_object('client_id', v_sub.user_id, 'subscription_id', p_subscription), false);
-  RETURN jsonb_build_object('changed', true, 'notified', true);
+  RETURN jsonb_build_object('changed', v_changed, 'notified', true);
 END;
 $$;
 REVOKE ALL ON FUNCTION public.schedule_coaching_end(uuid, timestamptz) FROM PUBLIC, anon, authenticated;
@@ -269,6 +315,15 @@ BEGIN
      OR v_sub.coach_id IS NULL OR v_sub.user_id IS NULL THEN
     RETURN jsonb_build_object('ended', 0, 'notified', false);
   END IF;
+  -- WP1 review W1-6: another LIVE coaching subscription for the same client and coach still pays for
+  -- the coaching (a re-purchase while an old deletion was being redelivered, or a package plus a
+  -- coach subscription): this one ending ends nothing and announces nothing.
+  IF EXISTS (SELECT 1 FROM public.subscriptions o
+              WHERE o.user_id = v_sub.user_id AND o.coach_id = v_sub.coach_id AND o.id <> p_subscription
+                AND o.kind IN ('coach', 'package_monthly')
+                AND o.status IN ('active', 'trialing', 'past_due', 'unpaid')) THEN
+    RETURN jsonb_build_object('ended', 0, 'notified', false, 'still_paid_by_another', true);
+  END IF;
 
   IF p_by = 'billing' THEN
     -- the webhook's rule: the subscription ending ends the ACTIVE coaching it paid for
@@ -277,11 +332,13 @@ BEGIN
            cancel_reason = 'subscription_ended', cancelled_at = now()
      WHERE client_id = v_sub.user_id AND coach_id = v_sub.coach_id AND status = 'active';
   ELSE
-    -- cancel-subscription's rule: the client's own end; an already-ended row is left alone so a
-    -- coach's or the billing label is never overwritten; no reason is supplied (OD-28)
+    -- cancel-subscription's rule: the client's own end of a LIVE request or coaching; an ended,
+    -- rejected or platform-suspended row is left alone (WP1 review W1-9: it used to be relabelled
+    -- cancelled-by-client and announced); no reason is supplied (OD-28). Whether a client's own
+    -- cancellation should end a SUSPENDED relationship is an owner decision (register).
     UPDATE public.coach_client_relationships
        SET status = 'cancelled', cancelled_by = 'client'
-     WHERE client_id = v_sub.user_id AND coach_id = v_sub.coach_id AND status <> 'cancelled';
+     WHERE client_id = v_sub.user_id AND coach_id = v_sub.coach_id AND status IN ('active', 'pending');
   END IF;
   GET DIAGNOSTICS v_ended = ROW_COUNT;
   IF v_ended = 0 THEN

@@ -1,0 +1,387 @@
+{
+ "_comment": "Domain 9: notification authorization and delivery. Ported from payment review R2 m209.py (R2 ran them on the pre-F3 209); re-checked against the integrated 000-245 bodies.",
+ "mutants": [
+  {
+   "id": "N01",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "created_at not server-set (R2 N1)",
+   "kind": "fn",
+   "fn": "public.notifications_member_insert()",
+   "old": "NEW.created_at := now();",
+   "new": "NULL;"
+  },
+  {
+   "id": "N02",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "read not forced false (R2 N2)",
+   "kind": "fn",
+   "fn": "public.notifications_member_insert()",
+   "old": "NEW.read := false;",
+   "new": "NULL;"
+  },
+  {
+   "id": "N03",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "data kept from client (R2 N3)",
+   "kind": "fn",
+   "fn": "public.notifications_member_insert()",
+   "old": "NEW.data  := t.data;",
+   "new": "NULL;"
+  },
+  {
+   "id": "N04",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "actor_id not nulled on system path (R2 N4)",
+   "kind": "fn",
+   "fn": "public.notifications_member_insert()",
+   "old": "NEW.actor_id := NULL;                 -- a system path",
+   "new": "NULL;"
+  },
+  {
+   "id": "N05",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "own-feed shortcut for ANY recipient when actor set (R2 N5)",
+   "kind": "fn",
+   "fn": "public.notifications_member_insert()",
+   "old": "IF NEW.recipient_id = NEW.actor_id THEN",
+   "new": "IF NEW.recipient_id = NEW.actor_id OR NEW.type = 'general' THEN"
+  },
+  {
+   "id": "N06",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "real coach: suspended counts (R2 N6)",
+   "kind": "fn",
+   "fn": "public.notify_real_coach_of(uuid)",
+   "old": "AND r.status IS DISTINCT FROM 'suspended'",
+   "new": ""
+  },
+  {
+   "id": "N07",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "real coach: any relationship row (R2 N7)",
+   "kind": "fn",
+   "fn": "public.notify_real_coach_of(uuid)",
+   "old": "AND (r.status = 'active' OR r.initiated_by = 'client'\n                         OR r.activated_by IS NOT NULL)",
+   "new": ""
+  },
+  {
+   "id": "N08",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "real coach: activated_by arm dropped (over-strict) (R2 N8)",
+   "kind": "fn",
+   "fn": "public.notify_real_coach_of(uuid)",
+   "old": "OR r.activated_by IS NOT NULL",
+   "new": ""
+  },
+  {
+   "id": "N09",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "booked: no call required (R2 N9)",
+   "kind": "fn",
+   "fn": "public.notification_member_template(text,uuid,text)",
+   "old": "OR (v_voice = 'booked'    AND NOT EXISTS (SELECT 1 FROM public.coaching_calls c\n                                                WHERE c.client_id = v_uid AND c.coach_id = p_recipient))",
+   "new": ""
+  },
+  {
+   "id": "N10",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "community: no comment required (R2 N10)",
+   "kind": "fn",
+   "fn": "public.notification_member_template(text,uuid,text)",
+   "old": "OR (v_voice = 'community' AND NOT (public.notify_policy('community_comment')\n                                        AND public.notify_arm_community(p_recipient)))",
+   "new": ""
+  },
+  {
+   "id": "N11",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "cancelled: client may pick coach text (R2 N11)",
+   "kind": "fn",
+   "fn": "public.notification_member_template(text,uuid,text)",
+   "old": "IF v_coach AND (NOT v_client OR p_body = coach_cancel) THEN",
+   "new": "IF v_coach OR p_body = coach_cancel THEN"
+  },
+  {
+   "id": "N12",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "client voice: no relationship required (R2 N12)",
+   "kind": "fn",
+   "fn": "public.notification_member_template(text,uuid,text)",
+   "old": "OR (v_voice = 'client'    AND NOT v_client)",
+   "new": ""
+  },
+  {
+   "id": "N13",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "unknown type passes as community (R2 N13)",
+   "kind": "fn",
+   "fn": "public.notification_member_template(text,uuid,text)",
+   "old": "RAISE EXCEPTION 'notification: type % is not one a member may send to another member', p_type",
+   "new": "v_voice := 'x'; title := p_type; body := p_body; RAISE NOTICE '%', p_type"
+  },
+  {
+   "id": "N14",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "checkin: any relationship status (R2 N14)",
+   "kind": "fn",
+   "fn": "public.trg_notify_coach_on_checkin()",
+   "old": "AND r.status = 'active'",
+   "new": ""
+  },
+  {
+   "id": "N15",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "review: no relationship check (R2 N15)",
+   "kind": "fn",
+   "fn": "public.trg_notify_on_coach_review()",
+   "old": "IF NOT EXISTS (SELECT 1 FROM coach_client_relationships r\n                  WHERE r.client_id = NEW.client_id AND r.coach_id = NEW.coach_id) THEN\n    RETURN NEW;\n  END IF;",
+   "new": ""
+  },
+  {
+   "id": "N16",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "action assigned: no active-coach check (R2 N16)",
+   "kind": "fn",
+   "fn": "public.trg_notify_action_assigned()",
+   "old": "AND NOT (NEW.coach_id = (SELECT auth.uid()) AND public.is_active_coach_of(NEW.client_id))",
+   "new": "AND false"
+  },
+  {
+   "id": "N17",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "action completed: no relationship check (R2 N17)",
+   "kind": "fn",
+   "fn": "public.trg_notify_action_completed()",
+   "old": "AND EXISTS (SELECT 1 FROM coach_client_relationships r\n                  WHERE r.client_id = NEW.client_id AND r.coach_id = NEW.coach_id)",
+   "new": ""
+  },
+  {
+   "id": "N18",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "message: non-participant notifies participant_1 (R2 N18)",
+   "kind": "fn",
+   "fn": "public.trg_notify_on_message()",
+   "old": "WHEN participant_2 = NEW.sender_id THEN participant_1\n  END",
+   "new": "ELSE participant_1\n  END"
+  },
+  {
+   "id": "N19",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "message policy dropped (R2 N19)",
+   "kind": "sql",
+   "sql": "drop policy \"message goes into the sender's own conversation\" on public.messages"
+  },
+  {
+   "id": "N20",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "member-insert trigger disabled (R2 N20)",
+   "kind": "sql",
+   "sql": "alter table public.notifications disable trigger trg_notifications_member_insert"
+  },
+  {
+   "id": "N21",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "F2a switched OFF (R2 N21)",
+   "kind": "fn",
+   "fn": "public.notify_policy(text)",
+   "old": "WHEN 'community_comment'       THEN true",
+   "new": "WHEN 'community_comment'       THEN false"
+  },
+  {
+   "id": "N22",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "F3 switched OFF (R2 N22)",
+   "kind": "fn",
+   "fn": "public.notify_policy(text)",
+   "old": "WHEN 'direct_message_stranger' THEN true",
+   "new": "WHEN 'direct_message_stranger' THEN false"
+  },
+  {
+   "id": "N23",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "may_notify: shares_conversation arm dropped (R2 N23)",
+   "kind": "fn",
+   "fn": "public.may_notify(uuid)",
+   "old": "OR public.shares_conversation_with(recipient)",
+   "new": ""
+  },
+  {
+   "id": "N24",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "may_notify: team arm any status (R2 N24)",
+   "kind": "fn",
+   "fn": "public.may_notify(uuid)",
+   "old": "WHERE t.status = 'active'\n                    AND ((t.coach_id  = (SELECT auth.uid()) AND t.member_id = recipient)",
+   "new": "WHERE true\n                    AND ((t.coach_id  = (SELECT auth.uid()) AND t.member_id = recipient)"
+  },
+  {
+   "id": "N25",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "may_notify: class arm dropped (R2 N25)",
+   "kind": "fn",
+   "fn": "public.may_notify(uuid)",
+   "old": "OR (public.notify_policy('class_booking')     AND public.notify_arm_class(recipient))",
+   "new": ""
+  },
+  {
+   "id": "N26",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "template granted to anon (R2 N26)",
+   "kind": "sql",
+   "sql": "grant execute on function public.notification_member_template(text,uuid,text) to anon"
+  },
+  {
+   "id": "N27",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "notify_counterparty: team arm any status (R2 N27)",
+   "kind": "fn",
+   "fn": "public.notify_counterparty(uuid)",
+   "old": "WHERE t.status = 'active'",
+   "new": "WHERE true"
+  },
+  {
+   "id": "N28",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "calls parties backstop removed (R2 N28)",
+   "kind": "sql",
+   "sql": "drop trigger trg_coaching_calls_parties_fixed on public.coaching_calls"
+  },
+  {
+   "id": "N29",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "coach_voice: checkin template uses client name text (R2 N29)",
+   "kind": "fn",
+   "fn": "public.notification_member_template(text,uuid,text)",
+   "old": "body := trim(body) || ' reviewed your check-in and left feedback.';",
+   "new": "body := trim(body) || ' reviewed your check-in and left feedback. ' || coalesce(p_body,'');"
+  },
+  {
+   "id": "N30",
+   "domain": "9-notifications",
+   "type": "sql",
+   "harness": [
+    "notify_209"
+   ],
+   "what": "workout_feedback body takes client body (R2 N30)",
+   "kind": "fn",
+   "fn": "public.notification_member_template(text,uuid,text)",
+   "old": "ELSE 'A client rated their workout \u2014 tap to view.' END;",
+   "new": "ELSE coalesce(p_body,'') END;"
+  }
+ ]
+}

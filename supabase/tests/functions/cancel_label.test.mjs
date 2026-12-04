@@ -48,7 +48,11 @@ test("a client-initiated end is labelled cancelled_by 'client', not left to the 
 });
 
 test('an already-ended relationship is not relabelled (status filter)', () => {
-  assert.match(clientBranch(), /status <> 'cancelled'/);
+  // WP1 review W1-9 tightened the filter to live rows only (active / pending): an ended, rejected or
+  // suspended row is left alone. Still excludes 'cancelled', as the original pin required.
+  const m = clientBranch().match(/status IN \(([^)]*)\)/);
+  assert.ok(m, 'the client branch filters on a status list');
+  assert.deepEqual(m[1].split(',').map((x) => x.trim()).sort(), ["'active'", "'pending'"]);
 });
 
 test('no cancellation reason is invented (OD-28 / owner territory)', () => {

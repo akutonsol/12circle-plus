@@ -16,6 +16,7 @@
 // supabase/tests/functions/current_subscription.test.mjs.
 
 export async function currentSubscription(stripe, eventType, payload) {
-  if (eventType !== 'customer.subscription.updated') return payload;
+  // `created` (WP1 review W1-3) is re-read like `updated`: its payload may be older than Stripe's state.
+  if (eventType !== 'customer.subscription.updated' && eventType !== 'customer.subscription.created') return payload;
   return await stripe.subscriptions.retrieve(payload.id);
 }

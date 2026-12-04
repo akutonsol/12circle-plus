@@ -7,7 +7,7 @@
 // Runs in test mode until live keys are set. Secret key never leaves the server.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import Stripe from 'https://esm.sh/stripe@16.12.0?target=deno';
-import { allowedOrigins, safeRedirect } from '../redirect_guard.mjs';
+import { allowedOrigins, primaryOrigin, safeRedirect } from '../redirect_guard.mjs';
 import { eventCapacityRefusal } from './event_capacity.mjs';
 
 const STRIPE_SECRET_KEY = Deno.env.get('STRIPE_SECRET_KEY') ?? '';
@@ -27,7 +27,10 @@ const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
 const REDIRECT_ORIGINS = allowedOrigins({
   appUrl: Deno.env.get('APP_URL'),
   extra: Deno.env.get('CHECKOUT_REDIRECT_ORIGINS'),
+  live: (Deno.env.get('STRIPE_SECRET_KEY') ?? '').startsWith('sk_live_'),
+  onReject: (entry: string) => console.warn('redirect allow-list: ignored configuration entry', JSON.stringify(entry)),
 });
+const APP_ORIGIN = primaryOrigin(REDIRECT_ORIGINS);   // W1-11: server defaults follow APP_URL
 
 const stripe = new Stripe(STRIPE_SECRET_KEY, {
   apiVersion: '2024-06-20',
@@ -218,8 +221,8 @@ Deno.serve(async (req: Request) => {
       await db.from('user_profiles').update({ stripe_customer_id: customerId }).eq('id', user.id);
     }
 
-    const success = safeRedirect(successUrl, 'https://12circle.app/payment-success', REDIRECT_ORIGINS);
-    const cancel = safeRedirect(cancelUrl, 'https://12circle.app/payment-cancel', REDIRECT_ORIGINS);
+    const success = safeRedirect(successUrl, `${APP_ORIGIN}/payment-success`, REDIRECT_ORIGINS);
+    const cancel = safeRedirect(cancelUrl, `${APP_ORIGIN}/payment-cancel`, REDIRECT_ORIGINS);
 
     // ── Build the per-kind session parameters (mode, line items, metadata) ──
     let mode: 'subscription' | 'payment';

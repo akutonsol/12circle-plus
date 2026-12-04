@@ -220,6 +220,7 @@ void main() {
         'cancel-subscription:end_coaching_for_subscription',
         'cancel-subscription:schedule_coaching_end',
         'stripe-webhook:end_coaching_for_subscription',
+        'stripe-webhook:schedule_coaching_end',
         'stripe-webhook:record_subscription_review',
       });
     });

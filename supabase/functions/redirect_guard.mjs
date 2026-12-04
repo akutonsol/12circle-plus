@@ -36,17 +36,31 @@ function bareOrigin(value, { allowLoopbackHttp }) {
   return u.origin;
 }
 
-/** The approved origins: APP_URL's origin (or the default) plus CHECKOUT_REDIRECT_ORIGINS entries. */
-export function allowedOrigins({ appUrl, extra } = {}) {
-  const out = new Set([bareOrigin(appUrl, { allowLoopbackHttp: false }) ?? DEFAULT_APP_ORIGIN]);
+/**
+ * The approved origins: APP_URL's origin (or the default) FIRST, then CHECKOUT_REDIRECT_ORIGINS
+ * entries. `live` (the deployment uses a live Stripe key) refuses plain-http loopback entries.
+ * `onReject(entry)` is told about every configuration entry that is not used (WP1 review W1-10), so
+ * an operator who mistyped an origin finds out at cold start instead of from a member.
+ */
+export function allowedOrigins({ appUrl, extra, live = false, onReject = null } = {}) {
+  const app = bareOrigin(appUrl, { allowLoopbackHttp: false });
+  if (appUrl && !app && onReject) onReject(String(appUrl));
+  const out = new Set([app ?? DEFAULT_APP_ORIGIN]);
   for (const part of String(extra ?? '').split(',')) {
     const p = part.trim();
     if (!p) continue;
-    const o = bareOrigin(p, { allowLoopbackHttp: true });
+    const o = bareOrigin(p, { allowLoopbackHttp: !live });
     // only a BARE origin is accepted as configuration (no path, query or fragment)
     if (o && (p === o || p === `${o}/`)) out.add(o);
+    else if (onReject) onReject(p);
   }
   return out;
+}
+
+/** The deployment's own origin (APP_URL's, or the default): where server defaults point. */
+export function primaryOrigin(origins) {
+  for (const o of origins) return o;
+  return DEFAULT_APP_ORIGIN;
 }
 
 /** True when `candidate` may be handed to Stripe as a return URL. */
@@ -59,6 +73,9 @@ export function isAllowedRedirect(candidate, origins) {
     if (!prefixed) continue;
     let u;
     try { u = new URL(candidate); } catch { return false; }
+    // W1-10: a path that starts with '//' could become a protocol-relative Location on a host that
+    // rewrites it (e.g. a trailing-slash redirect); refused.
+    if (u.pathname.startsWith('//')) return false;
     return u.origin === o && !u.username && !u.password;
   }
   return false;

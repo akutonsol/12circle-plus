@@ -29,13 +29,18 @@ function fake245(tables) {
       reviews.push({ ...a });
       return 'recorded';
     },
-    schedule_coaching_end: ({ p_subscription }) => {
+    // keyed on the NOTICE per period (WP1 review W1-1), as migration 245 now is
+    schedule_coaching_end: ({ p_subscription, p_ends_at }) => {
       const s = tables.subscriptions.find((r) => r.id === p_subscription);
-      if (!s || s.cancel_at_period_end === true) return { changed: false, notified: false };
+      if (!s) return { changed: false, notified: false };
+      const changed = s.cancel_at_period_end !== true;
       s.cancel_at_period_end = true;
-      if (!['coach', 'package_monthly'].includes(s.kind) || !s.coach_id) return { changed: true, notified: false };
+      if (!['coach', 'package_monthly'].includes(s.kind) || !s.coach_id) return { changed, notified: false };
+      const key = p_ends_at ?? s.current_period_end ?? 'infinity';
+      if (s.coaching_end_noticed_for === key) return { changed, notified: false };
+      s.coaching_end_noticed_for = key;
       notices.push({ recipient_id: s.coach_id, type: 'coaching_ending' });
-      return { changed: true, notified: true };
+      return { changed, notified: true };
     },
     end_coaching_for_subscription: ({ p_subscription, p_by }) => {
       const s = tables.subscriptions.find((r) => r.id === p_subscription);
@@ -56,7 +61,8 @@ function webhookStripe(now = {}) {
     subscriptions: {
       retrieve: async (id) => {
         if (!now[id]) throw Object.assign(new Error('No such subscription'), { code: 'resource_missing' });
-        return { id, customer: 'cus_1', metadata: {}, items: { data: [{ price: { id: now[id].price ?? 'price_ai' } }] },
+        const prices = now[id].prices ?? [now[id].price ?? 'price_ai'];
+        return { id, customer: 'cus_1', metadata: {}, items: { data: prices.map((p) => ({ price: { id: p } })) },
                  current_period_end: PERIOD_END, cancel_at_period_end: false, ...now[id] };
       },
     },
@@ -244,4 +250,77 @@ test('R2-9: on the immediate path a refused end-of-coaching write answers 500', 
   const tables = coachTables();
   const { res } = await cancel({ tables, gone: true, fail: (step) => step === 'rpc:end_coaching_for_subscription' });
   assert.equal(res.status, 500);
+});
+
+// ── WP1 independent review (W1-1, W1-3, W1-4) ───────────────────────────────────────────────
+test('W1-3: a subscription CREATED live with no local row (e.g. in the Stripe dashboard) is flagged', { skip: SKIP }, async () => {
+  const tables = { subscriptions: [] };
+  const { res, db } = await deliver({ tables, stripeNow: { sub_new: { status: 'active' } },
+    event: ev('customer.subscription.created', { id: 'sub_new', status: 'active' }) });
+  assert.equal(res.status, 200);
+  const c = calls(db, 'record_subscription_review');
+  assert.equal(c.length, 1, 'THE gap W1-3: created events were acknowledged with nothing recorded');
+  assert.equal(c[0].args.p_reason, 'unknown_subscription');
+  assert.equal(c[0].args.p_event_type, 'customer.subscription.created');
+});
+
+test('W1-1: a period-end cancel reported by the webhook (cancel-subscription or Billing Portal) tells the coach once', { skip: SKIP }, async () => {
+  const tables = {
+    subscriptions: [{ id: 's1', stripe_subscription_id: 'sub_A', user_id: CLIENT, kind: 'coach', coach_id: COACH, status: 'active', cancel_at_period_end: false }],
+    notifications: [],
+  };
+  const event = ev('customer.subscription.updated', { id: 'sub_A', status: 'active' });
+  const { res, db } = await deliver({ tables, stripeNow: { sub_A: { status: 'active', cancel_at_period_end: true } }, event });
+  assert.equal(res.status, 200);
+  const c = calls(db, 'schedule_coaching_end');
+  assert.equal(c.length, 1, 'THE defect W1-1: the webhook set the flag and nobody told the coach');
+  assert.deepEqual(c[0].args, { p_subscription: 's1', p_ends_at: new Date(PERIOD_END * 1000).toISOString() });
+  assert.equal(tables.notifications.filter((n) => n.type === 'coaching_ending').length, 1);
+  await deliver({ tables, stripeNow: { sub_A: { status: 'active', cancel_at_period_end: true } }, event: ev('customer.subscription.updated', { id: 'sub_A' }, 'evt_2') });
+  assert.equal(tables.notifications.filter((n) => n.type === 'coaching_ending').length, 1, 'a second report tells nobody again');
+});
+
+test('W1-1: the webhook first, cancel-subscription second (or a retry after a failure): still exactly one notice', { skip: SKIP }, async () => {
+  const tables = coachTables();
+  tables.subscriptions[0].current_period_end = new Date(PERIOD_END * 1000).toISOString();
+  await deliver({ tables, stripeNow: { sub_A: { status: 'active', cancel_at_period_end: true } },
+    event: ev('customer.subscription.updated', { id: 'sub_A' }) });
+  const a = await cancel({ tables });
+  assert.equal(a.res.status, 200);
+  assert.equal(tables.notifications.filter((n) => n.type === 'coaching_ending').length, 1);
+});
+
+test('W1-1: a refused schedule write from the webhook answers 500 (Stripe redelivers; the notice is not lost)', { skip: SKIP }, async () => {
+  const tables = { subscriptions: [{ id: 's1', stripe_subscription_id: 'sub_A', user_id: CLIENT, kind: 'coach', coach_id: COACH, status: 'active' }], notifications: [] };
+  const { res } = await deliver({ tables, stripeNow: { sub_A: { status: 'active', cancel_at_period_end: true } },
+    event: ev('customer.subscription.updated', { id: 'sub_A' }), fail: (step) => step === 'rpc:schedule_coaching_end' });
+  assert.equal(res.status, 500);
+});
+
+test('W1-4: a platform subscription on ANOTHER plan\'s sold price is flagged (ai_guided paying the self_guided price)', { skip: SKIP }, async () => {
+  const tables = { subscriptions: [{ id: 's1', stripe_subscription_id: 'sub_1', user_id: CLIENT, kind: 'ai_guided', status: 'active' }] };
+  const { db } = await deliver({ tables, stripeNow: { sub_1: { status: 'active', price: 'price_self' } },
+    event: ev('customer.subscription.updated', { id: 'sub_1' }) });
+  const c = calls(db, 'record_subscription_review');
+  assert.equal(c.length, 1, 'THE gap W1-4: any sold price passed, whatever the plan');
+  assert.equal(c[0].args.p_reason, 'unexpected_price');
+});
+
+test('W1-4: a coach plan is checked against ITS tier\'s price', { skip: SKIP }, async () => {
+  const row = { id: 's1', stripe_subscription_id: 'sub_1', user_id: CLIENT, kind: 'coach_plan', plan_tier: 'growth', status: 'active' };
+  const wrong = await deliver({ tables: { subscriptions: [{ ...row }] }, stripeNow: { sub_1: { status: 'active', price: 'price_starter' } },
+    event: ev('customer.subscription.updated', { id: 'sub_1' }) });
+  assert.equal(calls(wrong.db, 'record_subscription_review').length, 1, 'growth tier on the starter price');
+  const right = await deliver({ tables: { subscriptions: [{ ...row }] }, stripeNow: { sub_1: { status: 'active', price: 'price_growth' } },
+    event: ev('customer.subscription.updated', { id: 'sub_1' }) });
+  assert.equal(calls(right.db, 'record_subscription_review').length, 0);
+});
+
+test('W1-4: every item is checked (a second item on an unsold price is flagged)', { skip: SKIP }, async () => {
+  const tables = { subscriptions: [{ id: 's1', stripe_subscription_id: 'sub_1', user_id: CLIENT, kind: 'ai_guided', status: 'active' }] };
+  const { db } = await deliver({ tables, stripeNow: { sub_1: { status: 'active', prices: ['price_ai', 'price_unsold'] } },
+    event: ev('customer.subscription.updated', { id: 'sub_1' }) });
+  const c = calls(db, 'record_subscription_review');
+  assert.equal(c.length, 1);
+  assert.equal(c[0].args.p_price_id, 'price_unsold');
 });

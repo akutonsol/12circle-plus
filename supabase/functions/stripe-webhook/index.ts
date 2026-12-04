@@ -27,14 +27,24 @@ const cryptoProvider = Stripe.createSubtleCryptoProvider();
 
 const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
 
-// R2-8: the prices this deployment SELLS for platform plans (the same configuration create-checkout
-// reads). A known platform subscription on any other price is flagged for review; access is never
+// R2-8: the price(s) this deployment SELLS for each platform plan (the same configuration
+// create-checkout reads). A known platform subscription with any item on a price that is not its OWN
+// plan's (WP1 review W1-4: not merely "some sold price") is flagged for review; access is never
 // changed by it. Coach and package subscriptions use per-coach inline prices and are not judged.
-const PLATFORM_KINDS = new Set(['self_guided', 'ai_guided', 'coach_plan']);
-const SOLD_PLATFORM_PRICES = new Set([
-  'STRIPE_SELF_GUIDED_PRICE_ID', 'STRIPE_AI_GUIDED_PRICE_ID', 'STRIPE_COACH_STARTER_PRICE_ID',
-  'STRIPE_COACH_GROWTH_PRICE_ID', 'STRIPE_COACH_ELITE_PRICE_ID',
-].map((k) => Deno.env.get(k) ?? '').filter(Boolean));
+const envPrice = (k: string) => Deno.env.get(k) ?? '';
+const TIER_PRICE: Record<string, string> = {
+  starter: envPrice('STRIPE_COACH_STARTER_PRICE_ID'),
+  growth: envPrice('STRIPE_COACH_GROWTH_PRICE_ID'),
+  elite: envPrice('STRIPE_COACH_ELITE_PRICE_ID'),
+};
+function soldPricesFor(kind: string, tier: string | null): Set<string> {
+  const pick = (xs: string[]) => new Set(xs.filter(Boolean));
+  if (kind === 'self_guided') return pick([envPrice('STRIPE_SELF_GUIDED_PRICE_ID')]);
+  if (kind === 'ai_guided') return pick([envPrice('STRIPE_AI_GUIDED_PRICE_ID')]);
+  if (kind === 'coach_plan') return tier && TIER_PRICE[tier] ? pick([TIER_PRICE[tier]]) : pick(Object.values(TIER_PRICE));
+  return new Set();          // coach / package_monthly: per-coach inline prices, not judged
+}
+const COACH_SCOPED = new Set(['coach', 'package_monthly']);
 
 // `canceled_at` is optional here and set only on the deleted event (Q11). Typed
 // explicitly so adding it below is a checked assignment rather than a widening cast.
@@ -99,6 +109,7 @@ Deno.serve(async (req: Request) => {
         break;
       }
 
+      case 'customer.subscription.created':     // WP1 review W1-3: a subscription made live outside checkout
       case 'customer.subscription.updated':
       case 'customer.subscription.deleted': {
         // The subscription as Stripe holds it now, not as this (possibly late)
@@ -143,10 +154,10 @@ Deno.serve(async (req: Request) => {
         let update = db.from('subscriptions')
           .update(fields)
           .eq('stripe_subscription_id', sub.id);
-        if (event.type === 'customer.subscription.updated') {
+        if (event.type !== 'customer.subscription.deleted') {
           update = update.neq('status', 'canceled');
         }
-        const matched = await mustRows(update.select('id, kind'), 'update subscription status');
+        const matched = await mustRows(update.select('id, kind, plan_tier'), 'update subscription status');
 
         // R2-8 (payment review R2; migration 245): an event that matched no live local row used to be
         // acknowledged with nothing recorded -- a LIVE subscription billing a customer with no local
@@ -169,10 +180,30 @@ Deno.serve(async (req: Request) => {
         };
         if (matched.length === 0) {
           await review('unknown_subscription');
-        } else if (event.type === 'customer.subscription.updated' && SOLD_PLATFORM_PRICES.size > 0
-                   && fields.stripe_price_id && !SOLD_PLATFORM_PRICES.has(fields.stripe_price_id)
-                   && matched.some((m: { kind?: string }) => PLATFORM_KINDS.has(m.kind ?? ''))) {
-          await review('unexpected_price');
+        } else if (event.type !== 'customer.subscription.deleted') {
+          const itemPrices: string[] = (sub.items?.data ?? [])
+            .map((i: { price?: { id?: string } }) => i.price?.id ?? '').filter(Boolean);
+          for (const m of matched as { kind?: string; plan_tier?: string | null }[]) {
+            const sold = soldPricesFor(m.kind ?? '', m.plan_tier ?? null);
+            const odd = itemPrices.find((p) => !sold.has(p));
+            if (sold.size > 0 && odd) {
+              fields.stripe_price_id = odd;      // the price that needs a human, for the review row
+              await review('unexpected_price');
+              break;
+            }
+          }
+          // WP1 review W1-1 (R2-9): a period-end cancellation Stripe reports -- the update
+          // cancel-subscription just made, or one made in the Billing Portal -- tells the coach through
+          // the same once-per-period function cancel-subscription calls, whichever runs first.
+          if (fields.cancel_at_period_end === true) {
+            for (const m of matched as { id: string; kind?: string }[]) {
+              if (!COACH_SCOPED.has(m.kind ?? '')) continue;
+              const { error: schedError } = await db.rpc('schedule_coaching_end', {
+                p_subscription: m.id, p_ends_at: fields.current_period_end,
+              });
+              if (schedError) throw new Error(`record coaching end notice failed: ${schedError.message ?? schedError}`);
+            }
+          }
         }
         if (handledAt) {
           // First value wins: a row that already carries a cancellation time keeps it.

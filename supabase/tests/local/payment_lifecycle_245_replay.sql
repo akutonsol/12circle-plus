@@ -1,13 +1,13 @@
 -- Migration 245 regression (Phase 6 WP1; payment review R2-8 and R2-9). LOCAL REPLAY only (loopback
 -- scratch DB). One transaction, always ROLLED BACK. Output: `PASS|id|detail` / `FAIL|id|detail`.
 --
---   U01-U14  R2-8 record_subscription_review: unknown LIVE subscriptions are queued (never granted),
+--   U01-U15  R2-8 record_subscription_review: unknown LIVE subscriptions are queued (never granted),
 --            redelivery / stale / out-of-order events are idempotent, incomplete ones are not queued,
 --            known rows are not queued, reconciliation marks the review 'matched', unexpected prices
 --            on known platform rows are queued, server-only writer, admin-only reader
---   C01-C05  R2-9 schedule_coaching_end: the period-end flag and the "coaching_ending" notice commit
+--   C01-C08  R2-9 schedule_coaching_end: the period-end flag and the "coaching_ending" notice commit
 --            together, once; a failed notice leaves nothing changed and the retry sends it
---   E01-E08  R2-9 end_coaching_for_subscription: the relationship end and the "coaching_ended"
+--   E01-E10  R2-9 end_coaching_for_subscription: the relationship end and the "coaching_ended"
 --            notice commit together, once; billing ends only ACTIVE coaching, the client path any
 --            live one; another coach is untouched; an already-ended relationship is not re-notified
 -- On 000-244 the harness stops with PSQL-ERROR (exit 5): the objects do not exist. The before/after
@@ -81,7 +81,7 @@ declare
   AD uuid := 'a2450000-0000-0000-0000-0000000000ad';
   t0 timestamptz := '2026-12-01T00:00:00Z';
   r text; r2 text; n int; n2 int;
-  s_coach uuid; s_plat uuid; s_pkg uuid; s_c3 uuid;
+  s_coach uuid; s_plat uuid; s_pkg uuid; s_c3 uuid; s_w uuid; s_old uuid; s_new uuid; s_rj uuid;
 begin
   -- ── R2-8 · unknown and unexpected subscriptions ─────────────────────────────────────────
   r := pg_temp.val($$public.record_subscription_review('unknown_subscription','evt_1','customer.subscription.updated',
@@ -244,6 +244,55 @@ begin
   begin perform public.end_coaching_for_subscription(s_coach, 'refund'); exception when others then n2 := 1; end;
   perform pg_temp.ok('E08', r like 'ERR 42501%' and r2 like 'ERR 42501%' and n2 = 1,
     'members cannot call either function; an unknown "by" is refused: '||r||' / '||r2||' badby_refused='||n2);
+
+  -- ── WP1 review W1-1: the notice is keyed on itself, not on a flag the webhook also writes ──
+  -- The webhook's customer.subscription.updated (triggered by cancel-subscription's own Stripe call,
+  -- or a Billing Portal cancel) sets cancel_at_period_end BEFORE the function runs.
+  insert into public.subscriptions(user_id, kind, coach_id, status, stripe_subscription_id, cancel_at_period_end, current_period_end)
+  values (C3, 'coach', K2, 'active', 'sub_w', true, '2027-02-01T00:00:00Z') returning id into s_w;
+  r := pg_temp.val(format('public.schedule_coaching_end(%L, %L)', s_w, '2027-02-01T00:00:00Z'));
+  select count(*) into n from public.notifications where type = 'coaching_ending' and data->>'subscription_id' = s_w::text;
+  perform pg_temp.ok('C06', r = '{"changed": false, "notified": true}' and n = 1,
+    'W1-1: the flag already set by the webhook still lets the coach be told, once: '||r||' notices='||n);
+  r := pg_temp.val(format('public.schedule_coaching_end(%L, %L)', s_w, '2027-02-01T00:00:00Z'));
+  select count(*) into n from public.notifications where type = 'coaching_ending' and data->>'subscription_id' = s_w::text;
+  perform pg_temp.ok('C07', r = '{"changed": false, "notified": false}' and n = 1,
+    'webhook and cancel-subscription both reporting the same period tell the coach once: '||r||' notices='||n);
+  update public.subscriptions set cancel_at_period_end = false where id = s_w;     -- the client un-cancels
+  r := pg_temp.val(format('public.schedule_coaching_end(%L, %L)', s_w, '2027-02-01T00:00:00Z'));
+  select count(*) into n from public.notifications where type = 'coaching_ending' and data->>'subscription_id' = s_w::text;
+  perform pg_temp.ok('C08', r = '{"changed": true, "notified": true}' and n = 2,
+    'un-cancel then cancel again in the same period is a new cancellation and is told again: '||r||' notices='||n);
+
+  -- ── W1-6: a subscription ending does not end coaching another LIVE subscription still pays for ──
+  insert into public.subscriptions(user_id, kind, coach_id, status, stripe_subscription_id)
+  values (C3, 'coach', K, 'canceled', 'sub_old') returning id into s_old;
+  insert into public.subscriptions(user_id, kind, coach_id, status, stripe_subscription_id)
+  values (C3, 'coach', K, 'active', 'sub_new') returning id into s_new;
+  delete from public.coach_client_relationships where coach_id = K and client_id = C3;
+  insert into public.coach_client_relationships(coach_id, client_id, status, initiated_by) values (K, C3, 'active', 'client');
+  r := pg_temp.val(format('public.end_coaching_for_subscription(%L, %L)', s_old, 'billing'));
+  select status into r2 from public.coach_client_relationships where coach_id = K and client_id = C3;
+  select count(*) into n from public.notifications where recipient_id = K and type = 'coaching_ended' and data->>'client_id' = C3::text;
+  perform pg_temp.ok('E09', r like '{"ended": 0%' and r2 = 'active' and n = 0,
+    'W1-6: an old subscription''s late deletion does not end coaching a live one pays for: '||r||' rel='||r2||' notices='||n);
+
+  -- ── W1-9: the client path ends a live request or coaching only (not a rejected / suspended row) ──
+  insert into public.subscriptions(user_id, kind, coach_id, status, stripe_subscription_id)
+  values (C2, 'package_monthly', K, 'canceled', 'sub_rj') returning id into s_rj;
+  insert into public.coach_client_relationships(coach_id, client_id, status, initiated_by) values (K, C2, 'rejected', 'client');
+  r := pg_temp.val(format('public.end_coaching_for_subscription(%L, %L)', s_rj, 'client'));
+  select status into r2 from public.coach_client_relationships where coach_id = K and client_id = C2;
+  perform pg_temp.ok('E10', r like '{"ended": 0%' and r2 = 'rejected',
+    'W1-9: a rejected request is not relabelled cancelled-by-client nor announced: '||r||' rel='||r2);
+
+  -- ── W1-8: a matched review re-opens when the local row is gone and Stripe still bills ──
+  delete from public.subscriptions where stripe_subscription_id = 'sub_late_checkout';
+  r := pg_temp.val($$public.record_subscription_review('unknown_subscription','evt_20','customer.subscription.updated',
+         '2026-12-05T00:00:00Z','sub_late_checkout','active',null,null,'{}')$$);
+  select state || '/' || (resolved_at is null)::text into r2 from public.stripe_subscription_reviews where stripe_subscription_id = 'sub_late_checkout';
+  perform pg_temp.ok('U15', r = 'updated' and r2 = 'open/true',
+    'W1-8: a once-matched subscription with no local row any more is back in the open queue: '||r||' '||r2);
 end
 $t$;
 

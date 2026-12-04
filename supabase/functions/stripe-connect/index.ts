@@ -5,7 +5,7 @@
 //   action 'status'  → returns { connected, charges_enabled, payouts_enabled }
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import Stripe from 'https://esm.sh/stripe@16.12.0?target=deno';
-import { allowedOrigins, safeRedirect } from '../redirect_guard.mjs';
+import { allowedOrigins, primaryOrigin, safeRedirect } from '../redirect_guard.mjs';
 
 const STRIPE_SECRET_KEY = Deno.env.get('STRIPE_SECRET_KEY') ?? '';
 const APP_URL = Deno.env.get('APP_URL') ?? 'https://12circle.app';
@@ -16,7 +16,10 @@ const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
 const REDIRECT_ORIGINS = allowedOrigins({
   appUrl: Deno.env.get('APP_URL'),
   extra: Deno.env.get('CHECKOUT_REDIRECT_ORIGINS'),
+  live: (Deno.env.get('STRIPE_SECRET_KEY') ?? '').startsWith('sk_live_'),
+  onReject: (entry: string) => console.warn('redirect allow-list: ignored configuration entry', JSON.stringify(entry)),
 });
+const APP_ORIGIN = primaryOrigin(REDIRECT_ORIGINS);   // W1-11: server defaults follow APP_URL
 
 const stripe = new Stripe(STRIPE_SECRET_KEY, {
   apiVersion: '2024-06-20',
