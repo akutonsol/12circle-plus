@@ -1,101 +1,390 @@
 {
-  "_comment": "Domains 5 (authorization & relationship lifecycle), 6 (invitation & acceptance) and 8 (workout session & call integrity). Integrated 000-245 bodies.",
-  "mutants": [
-    {"id": "A01", "domain": "5-authorization-relationships", "type": "sql", "kind": "fn", "fn": "public.has_coached(uuid)",
-     "old": "                        AND r.status IN ('active', 'suspended', 'cancelled')));", "new": "));",
-     "harness": ["client_data_access_231"], "what": "231: a pending or rejected request reads the client's data"},
-    {"id": "A02", "domain": "5-authorization-relationships", "type": "sql", "kind": "fn", "fn": "public.has_coached(uuid)",
-     "old": "                      WHERE r.coach_id  = (SELECT auth.uid())\n", "new": "                      WHERE true\n",
-     "harness": ["client_data_access_231"], "what": "231: any member who is anyone's coach reads every client"},
-    {"id": "A03", "domain": "5-authorization-relationships", "type": "sql", "kind": "fn", "fn": "public.profile_client_declarations_are_the_clients()",
-     "old": "  IF v_uid IS NULL OR v_uid = OLD.id OR public.is_admin() THEN", "new": "  IF true THEN",
-     "harness": ["client_data_access_231"], "what": "232: the coach rewrites the client's declarations"},
-    {"id": "A04", "domain": "5-authorization-relationships", "type": "sql", "kind": "fn", "fn": "public.profile_client_declarations_are_the_clients()",
-     "old": "  IF v_changed IS NOT NULL AND v_changed <@ ARRAY['first_name', 'last_name']", "new": "  IF v_changed IS NOT NULL",
-     "harness": ["client_data_access_231"], "what": "232: the support allowance widens beyond the name columns (PR07)"},
-    {"id": "A05", "domain": "5-authorization-relationships", "type": "sql", "kind": "fn", "fn": "public.profile_client_declarations_are_the_clients()",
-     "old": "     AND public.admin_can('Users', 'update') THEN", "new": "     AND false THEN",
-     "harness": ["client_data_access_231"], "what": "232: the Admin-layer rename is refused again (IR-3, PR06)"},
-    {"id": "A06", "domain": "5-authorization-relationships", "type": "sql", "kind": "sql",
-     "sql": "drop trigger trg_profile_client_declarations on public.user_profiles",
-     "harness": ["client_data_access_231"], "what": "232 trigger removed"},
-    {"id": "A07", "domain": "5-authorization-relationships", "type": "sql", "kind": "fn", "fn": "public.enforce_relationship_transitions()",
-     "old": "  IF v_uid IS DISTINCT FROM OLD.coach_id AND v_uid IS DISTINCT FROM OLD.client_id THEN", "new": "  IF false THEN",
-     "harness": ["relationship_transitions_203"], "what": "203: a third party changes someone else's relationship"},
-    {"id": "A08", "domain": "5-authorization-relationships", "type": "sql", "kind": "fn", "fn": "public.enforce_relationship_transitions()",
-     "old": "  IF 'suspended' IN (OLD.status, NEW.status) THEN", "new": "  IF false THEN",
-     "harness": ["relationship_transitions_203"], "what": "203: a party sets or lifts a platform suspension"},
-    {"id": "A09", "domain": "5-authorization-relationships", "type": "sql", "kind": "sql",
-     "sql": "alter table public.coach_client_relationships drop constraint coach_client_relationships_two_parties",
-     "harness": ["hardening_220_223"], "what": "221: a self-relationship (coach = client) is accepted"},
-    {"id": "A10", "domain": "5-authorization-relationships", "type": "sql", "kind": "fn", "fn": "public.enforce_relationship_transitions()",
-     "old": "      NEW.cancelled_by := CASE WHEN v_uid = OLD.client_id THEN 'client'", "new": "      NEW.cancelled_by := CASE WHEN v_uid = OLD.client_id THEN 'coach'",
-     "harness": ["relationship_transitions_203"], "what": "203: a client's end is recorded as the coach's"},
-
-    {"id": "I01", "domain": "6-invitations", "type": "sql", "kind": "fn", "fn": "public.accept_coach_invite(text)",
-     "old": "     OR v_inv.status IS DISTINCT FROM 'pending'\n", "new": "\n",
-     "harness": ["policy_193_194"], "what": "an accepted or revoked invite is accepted again"},
-    {"id": "I02", "domain": "6-invitations", "type": "sql", "kind": "fn", "fn": "public.accept_coach_invite(text)",
-     "old": "     OR (v_inv.expires_at IS NOT NULL AND v_inv.expires_at <= now())\n", "new": "\n",
-     "harness": ["policy_193_194"], "what": "an expired invite is accepted"},
-    {"id": "I03", "domain": "6-invitations", "type": "sql", "kind": "fn", "fn": "public.accept_coach_invite(text)",
-     "old": "     OR NOT public.is_coach_profile(v_inv.coach_id)\n", "new": "\n",
-     "harness": ["policy_193_194"], "what": "218: an invite from a non-coach makes the inviter the victim's coach"},
-    {"id": "I04", "domain": "6-invitations", "type": "sql", "kind": "fn", "fn": "public.accept_coach_invite(text)",
-     "old": "     OR lower(v_inv.invitee_email) IS DISTINCT FROM v_email THEN", "new": "     THEN",
-     "harness": ["policy_193_194"], "what": "an invite for another address is accepted"},
-    {"id": "I05", "domain": "6-invitations", "type": "sql", "kind": "fn", "fn": "public.accept_coach_invite(text)",
-     "old": "     OR v_inv.coach_id = v_uid\n", "new": "\n",
-     "harness": ["policy_193_194"], "what": "a coach accepts its own invite (self-relationship; M23 class)"},
-    {"id": "I06", "domain": "6-invitations", "type": "sql", "kind": "fn", "fn": "public.accept_coach_invite(text)",
-     "old": "   WHERE id = v_uid AND email_confirmed_at IS NOT NULL;", "new": "   WHERE id = v_uid;",
-     "harness": ["policy_193_194"], "what": "an unconfirmed email accepts an invite"},
-    {"id": "I07", "domain": "6-invitations", "type": "sql", "kind": "fn", "fn": "public.my_confirmed_email()",
-     "old": " AND email_confirmed_at IS NOT NULL;", "new": ";",
-     "harness": ["policy_193_194", "followups_211_217"], "what": "219: an unconfirmed address reads invites sent to it (M18 class)"},
-
-    {"id": "W01", "domain": "8-workout-integrity", "type": "sql", "kind": "fn", "fn": "public.workout_sessions_server_lifecycle()",
-     "old": "    IF NEW.status IS NOT DISTINCT FROM 'completed' THEN\n      RAISE EXCEPTION 'a workout is completed by finishing its session, not by inserting one'",
-     "new": "    IF false THEN\n      RAISE EXCEPTION 'a workout is completed by finishing its session, not by inserting one'",
-     "harness": ["scoring_evidence_205_207"], "what": "207: a completed session can be inserted directly (points farming)"},
-    {"id": "W02", "domain": "8-workout-integrity", "type": "sql", "kind": "fn", "fn": "public.workout_sessions_server_lifecycle()",
-     "old": "  NEW.started_at := OLD.started_at;", "new": "  NULL;",
-     "harness": ["scoring_evidence_205_207", "followups_211_217"], "what": "207: a member rewrites when its session started"},
-    {"id": "W03", "domain": "8-workout-integrity", "type": "sql", "kind": "fn", "fn": "public.workout_sessions_server_lifecycle()",
-     "old": "     AND OLD.status IS DISTINCT FROM 'in_progress' THEN\n    RAISE EXCEPTION 'only a session in progress can be completed (session %)', OLD.id",
-     "new": "     AND false THEN\n    RAISE EXCEPTION 'only a session in progress can be completed (session %)', OLD.id",
-     "harness": ["followups_211_217", "scoring_evidence_205_207"], "what": "215: an abandoned session is completed (R1 M09 survivor class)"},
-    {"id": "W04", "domain": "8-workout-integrity", "type": "sql", "kind": "fn", "fn": "public.workout_sessions_server_lifecycle()",
-     "old": "  IF NEW.workout_id IS DISTINCT FROM OLD.workout_id THEN", "new": "  IF false THEN",
-     "harness": ["scoring_evidence_205_207"], "what": "207: a session is re-pointed to another workout (renamed-workout farming)"},
-    {"id": "W05", "domain": "8-workout-integrity", "type": "sql", "kind": "fn", "fn": "public.workout_sessions_server_lifecycle()",
-     "old": "  IF NEW.status IS NULL THEN\n    RAISE EXCEPTION 'a workout session needs a status'",
-     "new": "  IF false THEN\n    RAISE EXCEPTION 'a workout session needs a status'",
-     "harness": ["followups_211_217"], "what": "215: a NULL-status session bypasses every rule"},
-    {"id": "W06", "domain": "8-workout-integrity", "type": "sql", "kind": "sql",
-     "sql": "drop policy \"completed sessions are kept\" on public.workout_sessions",
-     "harness": ["hardening_220_223", "scoring_integrity_235_240"], "what": "220: a member deletes its completed session"},
-    {"id": "W07", "domain": "8-workout-integrity", "type": "sql", "kind": "sql",
-     "sql": "drop policy \"client never deletes its calls\" on public.coaching_calls",
-     "harness": ["hardening_220_223"], "what": "220 / R1-1: a client deletes a completed call and reopens the slot"},
-    {"id": "W08", "domain": "8-workout-integrity", "type": "sql", "kind": "sql",
-     "sql": "drop policy \"paid or attended registrations are kept\" on public.event_registrations",
-     "harness": ["hardening_220_223"], "what": "220: a member deletes a paid / attended ticket"},
-    {"id": "W09", "domain": "8-workout-integrity", "type": "sql", "kind": "fn", "fn": "public.coaching_calls_parties()",
-     "old": "     AND NEW.meeting_link IS DISTINCT FROM OLD.meeting_link THEN", "new": "     AND false THEN",
-     "harness": ["followups_211_217", "hardening_220_223"], "what": "211 / R1-6: the client sets the coach's meeting link"},
-    {"id": "W10", "domain": "8-workout-integrity", "type": "sql", "kind": "fn", "fn": "public.coaching_calls_parties()",
-     "old": "        NEW.call_type := COALESCE(v_type, 'check_in');", "new": "        NULL;",
-     "harness": ["followups_211_217", "hardening_220_223"], "what": "211 / R1-7: the client keeps its own call type"},
-    {"id": "W11", "domain": "8-workout-integrity", "type": "sql", "kind": "fn", "fn": "public.coaching_calls_parties()",
-     "old": "    IF OLD.status IS DISTINCT FROM 'scheduled' THEN\n      RAISE EXCEPTION 'only a scheduled call can be cancelled by its client'",
-     "new": "    IF false THEN\n      RAISE EXCEPTION 'only a scheduled call can be cancelled by its client'",
-     "harness": ["followups_211_217"], "what": "211: a client cancels a completed call (voiding it)"},
-    {"id": "W12", "domain": "8-workout-integrity", "type": "sql", "kind": "sql",
-     "sql": "drop trigger trg_conversations_preview_server_owned on public.conversations",
-     "harness": ["conversation_participants_201", "hardening_220_223"], "what": "223 / R3-17: a participant spoofs the conversation preview"},
-    {"id": "W13", "domain": "8-workout-integrity", "type": "sql", "kind": "sql",
-     "sql": "drop trigger trg_event_registrations_seat on public.event_registrations",
-     "harness": ["hardening_220_223"], "what": "222 / R3-10: event capacity no longer enforced"}
-  ]
+ "_comment": "Domains 5 (authorization & relationship lifecycle), 6 (invitation & acceptance) and 8 (workout session & call integrity). Integrated 000-245 bodies.",
+ "mutants": [
+  {
+   "id": "A01",
+   "domain": "5-authorization-relationships",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.has_coached(uuid)",
+   "old": "                        AND r.status IN ('active', 'suspended', 'cancelled')));",
+   "new": "));",
+   "harness": [
+    "client_data_access_231"
+   ],
+   "what": "231: a pending or rejected request reads the client's data"
+  },
+  {
+   "id": "A02",
+   "domain": "5-authorization-relationships",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.has_coached(uuid)",
+   "old": "                      WHERE r.coach_id  = (SELECT auth.uid())\n",
+   "new": "                      WHERE true\n",
+   "harness": [
+    "client_data_access_231"
+   ],
+   "what": "231: any member who is anyone's coach reads every client"
+  },
+  {
+   "id": "A03",
+   "domain": "5-authorization-relationships",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.profile_client_declarations_are_the_clients()",
+   "old": "  IF v_uid IS NULL OR v_uid = OLD.id OR public.is_admin() THEN",
+   "new": "  IF true THEN",
+   "harness": [
+    "client_data_access_231"
+   ],
+   "what": "232: the coach rewrites the client's declarations"
+  },
+  {
+   "id": "A04",
+   "domain": "5-authorization-relationships",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.profile_client_declarations_are_the_clients()",
+   "old": "  IF v_changed IS NOT NULL AND v_changed <@ ARRAY['first_name', 'last_name']",
+   "new": "  IF v_changed IS NOT NULL",
+   "harness": [
+    "client_data_access_231"
+   ],
+   "what": "232: the support allowance widens beyond the name columns (PR07)"
+  },
+  {
+   "id": "A05",
+   "domain": "5-authorization-relationships",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.profile_client_declarations_are_the_clients()",
+   "old": "     AND public.admin_can('Users', 'update') THEN",
+   "new": "     AND false THEN",
+   "harness": [
+    "client_data_access_231"
+   ],
+   "what": "232: the Admin-layer rename is refused again (IR-3, PR06)",
+   "class": "over-strict"
+  },
+  {
+   "id": "A06",
+   "domain": "5-authorization-relationships",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop trigger trg_profile_client_declarations on public.user_profiles",
+   "harness": [
+    "client_data_access_231"
+   ],
+   "what": "232 trigger removed"
+  },
+  {
+   "id": "A07",
+   "domain": "5-authorization-relationships",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.enforce_relationship_transitions()",
+   "old": "  IF v_uid IS DISTINCT FROM OLD.coach_id AND v_uid IS DISTINCT FROM OLD.client_id THEN",
+   "new": "  IF false THEN",
+   "harness": [
+    "relationship_transitions_203"
+   ],
+   "what": "203: the early exemption for a SECURITY DEFINER acting for someone else is removed (OVER-STRICT; relabelled per WP2 review MR-4 -- the third-party barrier is the 113 policy, mutated as A11)",
+   "class": "over-strict"
+  },
+  {
+   "id": "A08",
+   "domain": "5-authorization-relationships",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.enforce_relationship_transitions()",
+   "old": "  IF 'suspended' IN (OLD.status, NEW.status) THEN",
+   "new": "  IF false THEN",
+   "harness": [
+    "relationship_transitions_203"
+   ],
+   "what": "203: a party sets or lifts a platform suspension"
+  },
+  {
+   "id": "A09",
+   "domain": "5-authorization-relationships",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "alter table public.coach_client_relationships drop constraint coach_client_relationships_two_parties",
+   "harness": [
+    "hardening_220_223"
+   ],
+   "what": "221: a self-relationship (coach = client) is accepted"
+  },
+  {
+   "id": "A10",
+   "domain": "5-authorization-relationships",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.enforce_relationship_transitions()",
+   "old": "      NEW.cancelled_by := CASE WHEN v_uid = OLD.client_id THEN 'client'",
+   "new": "      NEW.cancelled_by := CASE WHEN v_uid = OLD.client_id THEN 'coach'",
+   "harness": [
+    "relationship_transitions_203"
+   ],
+   "what": "203: a client's end is recorded as the coach's"
+  },
+  {
+   "id": "I01",
+   "domain": "6-invitations",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.accept_coach_invite(text)",
+   "old": "     OR v_inv.status IS DISTINCT FROM 'pending'\n",
+   "new": "\n",
+   "harness": [
+    "policy_193_194"
+   ],
+   "what": "an accepted or revoked invite is accepted again"
+  },
+  {
+   "id": "I02",
+   "domain": "6-invitations",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.accept_coach_invite(text)",
+   "old": "     OR (v_inv.expires_at IS NOT NULL AND v_inv.expires_at <= now())\n",
+   "new": "\n",
+   "harness": [
+    "policy_193_194"
+   ],
+   "what": "an expired invite is accepted"
+  },
+  {
+   "id": "I03",
+   "domain": "6-invitations",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.accept_coach_invite(text)",
+   "old": "     OR NOT public.is_coach_profile(v_inv.coach_id)\n",
+   "new": "\n",
+   "harness": [
+    "policy_193_194"
+   ],
+   "what": "218: an invite from a non-coach makes the inviter the victim's coach"
+  },
+  {
+   "id": "I04",
+   "domain": "6-invitations",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.accept_coach_invite(text)",
+   "old": "     OR lower(v_inv.invitee_email) IS DISTINCT FROM v_email THEN",
+   "new": "     THEN",
+   "harness": [
+    "policy_193_194"
+   ],
+   "what": "an invite for another address is accepted"
+  },
+  {
+   "id": "I05",
+   "domain": "6-invitations",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.accept_coach_invite(text)",
+   "old": "     OR v_inv.coach_id = v_uid\n",
+   "new": "\n",
+   "harness": [
+    "policy_193_194"
+   ],
+   "what": "a coach accepts its own invite (self-relationship; M23 class)"
+  },
+  {
+   "id": "I06",
+   "domain": "6-invitations",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.accept_coach_invite(text)",
+   "old": "   WHERE id = v_uid AND email_confirmed_at IS NOT NULL;",
+   "new": "   WHERE id = v_uid;",
+   "harness": [
+    "policy_193_194"
+   ],
+   "what": "an unconfirmed email accepts an invite"
+  },
+  {
+   "id": "I07",
+   "domain": "6-invitations",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.my_confirmed_email()",
+   "old": " AND email_confirmed_at IS NOT NULL;",
+   "new": ";",
+   "harness": [
+    "policy_193_194",
+    "followups_211_217"
+   ],
+   "what": "219: an unconfirmed address reads invites sent to it (M18 class)"
+  },
+  {
+   "id": "W01",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.workout_sessions_server_lifecycle()",
+   "old": "    IF NEW.status IS NOT DISTINCT FROM 'completed' THEN\n      RAISE EXCEPTION 'a workout is completed by finishing its session, not by inserting one'",
+   "new": "    IF false THEN\n      RAISE EXCEPTION 'a workout is completed by finishing its session, not by inserting one'",
+   "harness": [
+    "scoring_evidence_205_207"
+   ],
+   "what": "207: a completed session can be inserted directly (points farming)"
+  },
+  {
+   "id": "W02",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.workout_sessions_server_lifecycle()",
+   "old": "  NEW.started_at := OLD.started_at;",
+   "new": "  NULL;",
+   "harness": [
+    "scoring_evidence_205_207",
+    "followups_211_217"
+   ],
+   "what": "207: a member rewrites when its session started"
+  },
+  {
+   "id": "W03",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.workout_sessions_server_lifecycle()",
+   "old": "     AND OLD.status IS DISTINCT FROM 'in_progress' THEN\n    RAISE EXCEPTION 'only a session in progress can be completed (session %)', OLD.id",
+   "new": "     AND false THEN\n    RAISE EXCEPTION 'only a session in progress can be completed (session %)', OLD.id",
+   "harness": [
+    "followups_211_217",
+    "scoring_evidence_205_207"
+   ],
+   "what": "215: an abandoned session is completed (R1 M09 survivor class)"
+  },
+  {
+   "id": "W04",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.workout_sessions_server_lifecycle()",
+   "old": "  IF NEW.workout_id IS DISTINCT FROM OLD.workout_id THEN",
+   "new": "  IF false THEN",
+   "harness": [
+    "scoring_evidence_205_207"
+   ],
+   "what": "207: a session is re-pointed to another workout (renamed-workout farming)"
+  },
+  {
+   "id": "W05",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.workout_sessions_server_lifecycle()",
+   "old": "  IF NEW.status IS NULL THEN\n    RAISE EXCEPTION 'a workout session needs a status'",
+   "new": "  IF false THEN\n    RAISE EXCEPTION 'a workout session needs a status'",
+   "harness": [
+    "followups_211_217"
+   ],
+   "what": "215: a NULL-status session bypasses every rule"
+  },
+  {
+   "id": "W06",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop policy \"completed sessions are kept\" on public.workout_sessions",
+   "harness": [
+    "hardening_220_223",
+    "scoring_integrity_235_240"
+   ],
+   "what": "220: a member deletes its completed session"
+  },
+  {
+   "id": "W07",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop policy \"client never deletes its calls\" on public.coaching_calls",
+   "harness": [
+    "hardening_220_223"
+   ],
+   "what": "220 / R1-1: a client deletes a completed call and reopens the slot"
+  },
+  {
+   "id": "W08",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop policy \"paid or attended registrations are kept\" on public.event_registrations",
+   "harness": [
+    "hardening_220_223"
+   ],
+   "what": "220: a member deletes a paid / attended ticket"
+  },
+  {
+   "id": "W09",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.coaching_calls_parties()",
+   "old": "     AND NEW.meeting_link IS DISTINCT FROM OLD.meeting_link THEN",
+   "new": "     AND false THEN",
+   "harness": [
+    "followups_211_217",
+    "hardening_220_223"
+   ],
+   "what": "211 / R1-6: the client sets the coach's meeting link"
+  },
+  {
+   "id": "W10",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.coaching_calls_parties()",
+   "old": "        NEW.call_type := COALESCE(v_type, 'check_in');",
+   "new": "        NULL;",
+   "harness": [
+    "followups_211_217",
+    "hardening_220_223"
+   ],
+   "what": "211 / R1-7: the client keeps its own call type"
+  },
+  {
+   "id": "W11",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.coaching_calls_parties()",
+   "old": "    IF OLD.status IS DISTINCT FROM 'scheduled' THEN\n      RAISE EXCEPTION 'only a scheduled call can be cancelled by its client'",
+   "new": "    IF false THEN\n      RAISE EXCEPTION 'only a scheduled call can be cancelled by its client'",
+   "harness": [
+    "followups_211_217"
+   ],
+   "what": "211: a client cancels a completed call (voiding it)"
+  },
+  {
+   "id": "W12",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop trigger trg_conversations_preview_server_owned on public.conversations",
+   "harness": [
+    "conversation_participants_201",
+    "hardening_220_223"
+   ],
+   "what": "223 / R3-17: a participant spoofs the conversation preview"
+  },
+  {
+   "id": "W13",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop trigger trg_event_registrations_seat on public.event_registrations",
+   "harness": [
+    "hardening_220_223"
+   ],
+   "what": "222 / R3-10: event capacity no longer enforced"
+  }
+ ]
 }

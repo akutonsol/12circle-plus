@@ -209,7 +209,8 @@
    "kind": "fn",
    "fn": "public.storage_write_keeps_published_media(text,text)",
    "old": "OR public.is_content_editor();",
-   "new": ";"
+   "new": ";",
+   "class": "over-strict"
   },
   {
    "id": "S16",
@@ -315,7 +316,8 @@
    "kind": "fn",
    "fn": "public.exercise_carried_media_urls(jsonb)",
    "old": "ARRAY['video_variants', 'video_assets', 'image_assets',",
-   "new": "ARRAY['video_variants', 'image_assets',"
+   "new": "ARRAY['video_variants', 'image_assets',",
+   "class": "over-strict"
   },
   {
    "id": "S24",
@@ -329,7 +331,8 @@
    "kind": "fn",
    "fn": "public.exercise_carried_media_urls(jsonb)",
    "old": "'form_correction_videos', 'mobility_videos']",
-   "new": "'x']"
+   "new": "'x']",
+   "class": "over-strict"
   },
   {
    "id": "S25",
@@ -399,7 +402,8 @@
    "kind": "fn",
    "fn": "public.enforce_exercise_media_row()",
    "old": "IF (SELECT auth.uid()) IS NOT NULL AND NOT public.is_content_editor()\n     AND EXISTS",
-   "new": "IF (SELECT auth.uid()) IS NOT NULL\n     AND EXISTS"
+   "new": "IF (SELECT auth.uid()) IS NOT NULL\n     AND EXISTS",
+   "class": "over-strict"
   },
   {
    "id": "S30",

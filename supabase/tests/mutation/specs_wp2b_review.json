@@ -1,0 +1,455 @@
+{
+ "_comment": "WP2 additions after the independent methodology review (REVIEW_WP2_METHODOLOGY.md): MR-1 behavioural ownership, MR-2 unmutated payment guards, MR-3/MR-4 policy widenings and audit/check coverage, MR-6 pairs.",
+ "mutants": [
+  {
+   "id": "J25",
+   "domain": "1-payment-lifecycle",
+   "type": "js",
+   "file": "supabase/functions/update-subscription/index.ts",
+   "old": "      .eq('user_id', user.id)\n      .in('kind', ['self_guided', 'ai_guided'])\n      .in('status', ['active', 'trialing'])",
+   "new": "      .in('kind', ['self_guided', 'ai_guided'])\n      .in('status', ['active', 'trialing'])",
+   "tests": [
+    "supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"
+   ],
+   "expect": [
+    "MR-1"
+   ],
+   "what": "update-subscription changes another member's membership"
+  },
+  {
+   "id": "J26",
+   "domain": "1-payment-lifecycle",
+   "type": "js",
+   "file": "supabase/functions/stripe-webhook/index.ts",
+   "old": "  if (!sig) return new Response('Missing signature', { status: 400 });",
+   "new": "",
+   "tests": [
+    "supabase/tests/functions/payment_guards_wp2.test.mjs"
+   ],
+   "expect": [
+    "webhook: no stripe-signature"
+   ],
+   "what": "unsigned webhook requests are processed"
+  },
+  {
+   "id": "J27",
+   "domain": "1-payment-lifecycle",
+   "type": "js",
+   "file": "supabase/functions/stripe-webhook/index.ts",
+   "old": "    return new Response(`Bad signature: ${e}`, { status: 400 });",
+   "new": "    event = JSON.parse(raw);",
+   "tests": [
+    "supabase/tests/functions/payment_guards_wp2.test.mjs"
+   ],
+   "expect": [
+    "webhook: a signature that does not verify"
+   ],
+   "what": "a forged (unverified) event is processed"
+  },
+  {
+   "id": "J28",
+   "domain": "1-payment-lifecycle",
+   "type": "js",
+   "file": "supabase/functions/stripe-webhook/checkout_fulfilment.mjs",
+   "old": "        return { action: 'await', reason: 'completed unpaid: a delayed payment method is still processing' };",
+   "new": "        return { action: 'fulfil', reason: 'completed unpaid: a delayed payment method is still processing' };",
+   "tests": [
+    "supabase/tests/functions/checkout_fulfilment.test.mjs"
+   ],
+   "what": "an unpaid completed checkout is granted"
+  },
+  {
+   "id": "J29",
+   "domain": "1-payment-lifecycle",
+   "type": "js",
+   "file": "supabase/functions/stripe-webhook/checkout_fulfilment.mjs",
+   "old": "      if (paymentStatus === 'paid') return { action: 'fulfil', reason: 'delayed payment succeeded' };",
+   "new": "      return { action: 'fulfil', reason: 'delayed payment succeeded' };",
+   "tests": [
+    "supabase/tests/functions/checkout_fulfilment.test.mjs"
+   ],
+   "what": "async success without a paid session is granted"
+  },
+  {
+   "id": "J30",
+   "domain": "1-payment-lifecycle",
+   "type": "js",
+   "file": "supabase/functions/create-checkout/index.ts",
+   "old": "    if (kind === 'coach' && coachId === user.id) return json({ error: 'You cannot subscribe to your own coaching.' }, 400);",
+   "new": "",
+   "tests": [
+    "supabase/tests/functions/payment_guards_wp2.test.mjs"
+   ],
+   "expect": [
+    "create-checkout: a coach cannot buy its OWN"
+   ],
+   "what": "a coach buys its own coaching"
+  },
+  {
+   "id": "J31",
+   "domain": "1-payment-lifecycle",
+   "type": "js",
+   "file": "supabase/functions/create-checkout/index.ts",
+   "old": "      if (existing) {",
+   "new": "      if (false) {",
+   "tests": [
+    "supabase/tests/functions/payment_guards_wp2.test.mjs"
+   ],
+   "expect": [
+    "create-checkout: a second live membership"
+   ],
+   "what": "a second live subscription to the same product is sold"
+  },
+  {
+   "id": "P09",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.set_relationship_activated_by()",
+   "old": "      WHEN v_uid = NEW.client_id     THEN 'client'",
+   "new": "      WHEN v_uid = NEW.client_id     THEN 'invite'",
+   "harness": [
+    "policy_193_194"
+   ],
+   "what": "193: a client's self-activation is labelled invite (Coach-Guided for free)"
+  },
+  {
+   "id": "P10",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.client_plan()",
+   "old": "        AND activated_by IS DISTINCT FROM 'client'",
+   "new": "",
+   "harness": [
+    "policy_193_194"
+   ],
+   "what": "193: a self-activated relationship counts as Coach-Guided"
+  },
+  {
+   "id": "P11",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.set_relationship_client_source()",
+   "old": "    IF NEW.client_id = v_uid AND NEW.monthly_price IS NOT NULL THEN",
+   "new": "    IF false THEN",
+   "harness": [
+    "integrity_187_192",
+    "policy_193_194",
+    "client_data_access_231"
+   ],
+   "what": "194/192: the client names its own monthly price"
+  },
+  {
+   "id": "P12",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.enforce_registration_integrity()",
+   "old": "                  AND e.is_free IS FALSE) THEN",
+   "new": "                  AND false) THEN",
+   "harness": [
+    "followups_211_217",
+    "hardening_220_223"
+   ],
+   "what": "214: a member registers for a PAID event without paying"
+  },
+  {
+   "id": "P13",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.enforce_registration_integrity()",
+   "old": "    NEW.paid       := false;",
+   "new": "    NULL;",
+   "harness": [
+    "followups_211_217",
+    "hardening_220_223"
+   ],
+   "what": "214/205: a member inserts its own registration as paid"
+  },
+  {
+   "id": "P14",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.coaching_calls_client_needs_access()",
+   "old": "     AND NOT public.has_coach_guided_access(NEW.client_id, NEW.coach_id) THEN",
+   "new": "     AND false THEN",
+   "harness": [
+    "policy_193_194",
+    "followups_211_217",
+    "integrity_187_192"
+   ],
+   "what": "195: a client books coaching calls without Coach-Guided access"
+  },
+  {
+   "id": "P15",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.enforce_profile_privilege()",
+   "old": "    RAISE EXCEPTION 'user_profiles Stripe Connect state is written by the Stripe webhook only'",
+   "new": "    RETURN NEW; RAISE EXCEPTION 'user_profiles Stripe Connect state is written by the Stripe webhook only'",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "expect": [
+    "PR1",
+    "PR2"
+   ],
+   "what": "115: a member rewrites its Stripe customer / Connect ids (portal trusts them)"
+  },
+  {
+   "id": "P16",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.enforce_profile_privilege()",
+   "old": "    RAISE EXCEPTION 'user_profiles.membership_tier is set by billing, not by the client'",
+   "new": "    RETURN NEW; RAISE EXCEPTION 'user_profiles.membership_tier is set by billing, not by the client'",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "expect": [
+    "PR3"
+   ],
+   "what": "115: a member sets its own membership tier"
+  },
+  {
+   "id": "A11",
+   "domain": "5-authorization-relationships",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop policy \"relationship parties update\" on public.coach_client_relationships; create policy \"relationship parties update\" on public.coach_client_relationships for update to authenticated using (true) with check (true)",
+   "harness": [
+    "relationship_transitions_203",
+    "client_data_access_231"
+   ],
+   "what": "113: any member updates any relationship (the real third-party barrier; WP2 review MR-4)"
+  },
+  {
+   "id": "A12",
+   "domain": "5-authorization-relationships",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop policy \"coach reads client goals\" on public.goals; create policy \"coach reads client goals\" on public.goals for select to authenticated using (coach_id = (select auth.uid()))",
+   "harness": [
+    "client_data_access_231"
+   ],
+   "what": "231: an ended/pending coach reads goals it authored (has_coached dropped from a policy)"
+  },
+  {
+   "id": "I08",
+   "domain": "6-invitations",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop policy \"coaches manage invites\" on public.coach_invites; create policy \"coaches manage invites\" on public.coach_invites for all to authenticated using (true) with check (true)",
+   "harness": [
+    "policy_193_194"
+   ],
+   "what": "218: any member manages any invite"
+  },
+  {
+   "id": "I09",
+   "domain": "6-invitations",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop policy \"invitees read own\" on public.coach_invites; create policy \"invitees read own\" on public.coach_invites for select to authenticated using (true)",
+   "harness": [
+    "policy_193_194",
+    "followups_211_217"
+   ],
+   "what": "219: any member reads every invite (tokens, emails)"
+  },
+  {
+   "id": "W14",
+   "domain": "8-workout-integrity",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.enforce_conversation_participants_locked()",
+   "old": "  IF NEW.participant_1 IS DISTINCT FROM OLD.participant_1\n     OR NEW.participant_2 IS DISTINCT FROM OLD.participant_2 THEN",
+   "new": "  IF false THEN",
+   "harness": [
+    "conversation_participants_201"
+   ],
+   "what": "201: a participant re-points a conversation to someone else"
+  },
+  {
+   "id": "G09",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop policy \"exercise-media published copies are server-only (delete)\" on storage.objects",
+   "harness": [
+    "storage_signed_upload_224"
+   ],
+   "what": "224: members delete published copies"
+  },
+  {
+   "id": "G10",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop policy \"exercise-media published copies are server-only (overwrite, move)\" on storage.objects",
+   "harness": [
+    "storage_signed_upload_224"
+   ],
+   "what": "224: members overwrite / move published copies"
+  },
+  {
+   "id": "T17",
+   "domain": "13-audit",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop trigger trg_audit_241_ccr_insert on public.coach_client_relationships",
+   "harness": [
+    "audit_coverage_241"
+   ],
+   "what": "a new (active) relationship is unaudited"
+  },
+  {
+   "id": "T18",
+   "domain": "13-audit",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop trigger trg_audit_241_subscription_insert on public.subscriptions",
+   "harness": [
+    "audit_coverage_241"
+   ],
+   "what": "a new subscription is unaudited"
+  },
+  {
+   "id": "T19",
+   "domain": "13-audit",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop trigger trg_audit_241_platform_settings on public.platform_settings",
+   "harness": [
+    "audit_coverage_241"
+   ],
+   "what": "the platform commission rate changes unaudited"
+  },
+  {
+   "id": "T20",
+   "domain": "13-audit",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop trigger trg_audit_241_profile_role on public.user_profiles",
+   "harness": [
+    "audit_coverage_241"
+   ],
+   "what": "user role changes unaudited"
+  },
+  {
+   "id": "T21",
+   "domain": "13-status-checks",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "alter table public.coaching_calls drop constraint coaching_calls_status_check_243",
+   "harness": [
+    "lifecycle_checks_243"
+   ],
+   "what": "an unknown call status is accepted"
+  },
+  {
+   "id": "T22",
+   "domain": "13-status-checks",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "alter table public.class_bookings drop constraint class_bookings_status_check_243",
+   "harness": [
+    "lifecycle_checks_243"
+   ],
+   "what": "an unknown class booking status is accepted"
+  },
+  {
+   "id": "T23",
+   "domain": "13-status-checks",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "alter table public.custom_exercises drop constraint custom_exercises_submission_status_check_243",
+   "harness": [
+    "lifecycle_checks_243"
+   ],
+   "what": "an unknown submission status is accepted"
+  },
+  {
+   "id": "T24",
+   "domain": "13-status-checks",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "alter table public.coach_client_relationships drop constraint coach_client_relationships_cancelled_by_check_243",
+   "harness": [
+    "lifecycle_checks_243"
+   ],
+   "what": "an unknown cancelled_by label is accepted"
+  },
+  {
+   "id": "R11",
+   "domain": "3-reconciliation",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "alter table public.stripe_subscription_reviews drop constraint stripe_subscription_reviews_reason_check",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "245: the review reason CHECK dropped (expected masked by the writer's own validation)"
+  },
+  {
+   "id": "N28b",
+   "domain": "9-notifications",
+   "type": "sql",
+   "kind": "steps",
+   "steps": [
+    {
+     "kind": "sql",
+     "sql": "drop trigger trg_coaching_calls_parties_fixed on public.coaching_calls"
+    },
+    {
+     "kind": "fn",
+     "fn": "public.coaching_calls_parties()",
+     "old": "  IF NEW.client_id IS DISTINCT FROM OLD.client_id\n  OR NEW.coach_id  IS DISTINCT FROM OLD.coach_id THEN",
+     "new": "  IF false THEN"
+    }
+   ],
+   "harness": [
+    "notify_209",
+    "followups_211_217",
+    "hardening_220_223"
+   ],
+   "what": "PAIR: both party-change guards on coaching_calls removed (N28's masking guard + 209's backstop)"
+  },
+  {
+   "id": "M18b",
+   "domain": "11-exercise-identity",
+   "type": "sql",
+   "kind": "steps",
+   "steps": [
+    {
+     "kind": "fn",
+     "fn": "public.record_exercise_review(uuid,text,text)",
+     "old": "  IF v_uid IS NULL OR NOT public.is_content_editor() THEN",
+     "new": "  IF v_uid IS NULL THEN"
+    },
+    {
+     "kind": "sql",
+     "sql": "drop trigger exercise_editorial_fields_are_editors on public.custom_exercises"
+    }
+   ],
+   "harness": [
+    "exercise_identity_227_230"
+   ],
+   "expect": [
+    "RV10"
+   ],
+   "what": "PAIR: record_exercise_review's editor check AND 226's trigger removed (M18's masking guard) -- run on the shared 000-245 template, which lacks the harness's legacy fixture: the 8 BF rows are absent (MIN_RESULTS 65); the RV rows this pair targets do not need it",
+   "harness_env": {
+    "exercise_identity_227_230": {
+     "MIN_RESULTS": "65"
+    }
+   }
+  }
+ ]
+}

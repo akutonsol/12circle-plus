@@ -103,7 +103,8 @@
    "kind": "fn",
    "fn": "public.notify_real_coach_of(uuid)",
    "old": "OR r.activated_by IS NOT NULL",
-   "new": ""
+   "new": "",
+   "class": "over-strict"
   },
   {
    "id": "N09",
@@ -129,7 +130,8 @@
    "kind": "fn",
    "fn": "public.notification_member_template(text,uuid,text)",
    "old": "OR (v_voice = 'community' AND NOT (public.notify_policy('community_comment')\n                                        AND public.notify_arm_community(p_recipient)))",
-   "new": ""
+   "new": "",
+   "class": "over-strict"
   },
   {
    "id": "N11",
@@ -268,7 +270,8 @@
    "kind": "fn",
    "fn": "public.notify_policy(text)",
    "old": "WHEN 'community_comment'       THEN true",
-   "new": "WHEN 'community_comment'       THEN false"
+   "new": "WHEN 'community_comment'       THEN false",
+   "class": "over-strict"
   },
   {
    "id": "N22",
@@ -281,7 +284,8 @@
    "kind": "fn",
    "fn": "public.notify_policy(text)",
    "old": "WHEN 'direct_message_stranger' THEN true",
-   "new": "WHEN 'direct_message_stranger' THEN false"
+   "new": "WHEN 'direct_message_stranger' THEN false",
+   "class": "over-strict"
   },
   {
    "id": "N23",
@@ -294,7 +298,8 @@
    "kind": "fn",
    "fn": "public.may_notify(uuid)",
    "old": "OR public.shares_conversation_with(recipient)",
-   "new": ""
+   "new": "",
+   "class": "over-strict"
   },
   {
    "id": "N24",
@@ -320,7 +325,8 @@
    "kind": "fn",
    "fn": "public.may_notify(uuid)",
    "old": "OR (public.notify_policy('class_booking')     AND public.notify_arm_class(recipient))",
-   "new": ""
+   "new": "",
+   "class": "over-strict"
   },
   {
    "id": "N26",

@@ -155,7 +155,8 @@
    "harness": [
     "lifecycle_checks_243"
    ],
-   "what": "IR-1 back: 'superseded' refused (self-guided switch rolls back)"
+   "what": "IR-1 back: 'superseded' refused (self-guided switch rolls back)",
+   "class": "over-strict"
   },
   {
    "id": "T14",
@@ -223,11 +224,15 @@
    "kind": "fn",
    "fn": "public.client_app_build()",
    "old": "  IF v_build IS NULL OR v_build !~ '^[0-9]{1,9}$' THEN RETURN NULL; END IF;",
-   "new": "  IF v_build IS NULL OR v_build !~ '^[0-9]' THEN RETURN NULL; END IF;",
+   "new": "  IF v_build IS NULL THEN RETURN NULL; END IF;\n  v_build := substring(v_build from '^[0-9]+');",
    "harness": [
     "scoring_integrity_235_240"
    ],
-   "what": "a malformed build header ('7abc') is read as a build"
+   "what": "a malformed build header ('7abc') is read as build 7 (rewritten per MR-5 in M04's form: no crash)",
+   "expect": [
+    "V02",
+    "V05"
+   ]
   },
   {
    "id": "V04",

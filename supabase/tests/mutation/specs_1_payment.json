@@ -516,9 +516,12 @@
    "old": "    if (sub.user_id !== user.id) return json({ error: 'Forbidden' }, 403);",
    "new": "",
    "tests": [
-    "supabase/tests/functions/cancel_label.test.mjs"
+    "supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"
    ],
-   "what": "a member cancels someone else's subscription"
+   "what": "a member cancels someone else's subscription (now killed BEHAVIOURALLY: 403, no Stripe call; WP2 review MR-1)",
+   "expect": [
+    "MR-1"
+   ]
   },
   {
    "id": "X09",

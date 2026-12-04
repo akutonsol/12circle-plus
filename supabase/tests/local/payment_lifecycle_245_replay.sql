@@ -7,6 +7,7 @@
 --            on known platform rows are queued, server-only writer, admin-only reader
 --   C01-C10  R2-9 schedule_coaching_end: the period-end flag and the "coaching_ending" notice commit
 --            together, once; a failed notice leaves nothing changed and the retry sends it
+--   PR1-PR4  115's freeze on the Stripe ids and the membership tier (WP2 MR-2)
 --   E01-E11  R2-9 end_coaching_for_subscription: the relationship end and the "coaching_ended"
 --            notice commit together, once; billing ends only ACTIVE coaching, the client path any
 --            live one; another coach is untouched; an already-ended relationship is not re-notified
@@ -39,6 +40,19 @@ begin
   reset role;
   perform set_config('request.jwt.claims', '', true);
   return coalesce(v, 'null');
+end $$;
+
+-- As a signed-in member: run a statement; 'ok/n=<rows>' or '<sqlstate>:<message>'.
+create function pg_temp.run_as(u uuid, stmt text) returns text language plpgsql as $$
+declare r text; n int;
+begin
+  perform set_config('request.jwt.claims', json_build_object('sub',u,'role','authenticated')::text, true);
+  set local role authenticated;
+  begin execute stmt; get diagnostics n = row_count; r := 'ok/n='||n;
+  exception when others then r := sqlstate || ':' || left(sqlerrm, 70); end;
+  reset role;
+  perform set_config('request.jwt.claims', '', true);
+  return r;
 end $$;
 
 create function pg_temp.ok(p_id text, p_ok boolean, p_detail text) returns void language sql as $$
@@ -244,6 +258,17 @@ begin
   begin perform public.end_coaching_for_subscription(s_coach, 'refund'); exception when others then n2 := 1; end;
   perform pg_temp.ok('E08', r like 'ERR 42501%' and r2 like 'ERR 42501%' and n2 = 1,
     'members cannot call either function; an unknown "by" is refused: '||r||' / '||r2||' badby_refused='||n2);
+
+  -- PR1-PR4 (Phase 6 WP2, methodology review MR-2): 115's freeze -- a member never writes the Stripe ids
+  -- create-portal-session and the webhook trust, nor its own membership tier.
+  r := pg_temp.run_as(C, format('update public.user_profiles set stripe_customer_id = ''cus_forged'' where id = %L', C));
+  perform pg_temp.ok('PR1', r like '42501%', 'a member cannot point its profile at another Stripe customer: '||r);
+  r := pg_temp.run_as(C, format('update public.user_profiles set stripe_account_id = ''acct_forged'', stripe_charges_enabled = true where id = %L', C));
+  perform pg_temp.ok('PR2', r like '42501%', 'a member cannot set its own Stripe Connect account or state: '||r);
+  r := pg_temp.run_as(C, format('update public.user_profiles set membership_tier = ''elite'' where id = %L', C));
+  perform pg_temp.ok('PR3', r like '42501%', 'a member cannot set its own membership tier: '||r);
+  r := pg_temp.run_as(C, format('update public.user_profiles set first_name = ''Pat'' where id = %L', C));
+  perform pg_temp.ok('PR4', r = 'ok/n=1', 'positive control: a member still edits its own name: '||r);
 
   -- ── WP1 review W1-1: the notice is keyed on itself, not on a flag the webhook also writes ──
   -- The webhook's customer.subscription.updated (triggered by cancel-subscription's own Stripe call,

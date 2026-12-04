@@ -324,3 +324,61 @@ test('W1-4: every item is checked (a second item on an unsold price is flagged)'
   assert.equal(c.length, 1);
   assert.equal(c[0].args.p_price_id, 'price_unsold');
 });
+
+// ── WP2 methodology review MR-1: payment OWNERSHIP, behaviourally (not by source text) ───────
+const OTHER = '33333333-3333-4333-8333-333333333333';
+function countingStripe() {
+  const calls = [];
+  const rec = (name, ret) => async (...a) => { calls.push([name, ...a]); return ret(...a); };
+  return {
+    calls,
+    subscriptions: {
+      update: rec('update', (id) => ({ id, status: 'active', current_period_end: PERIOD_END, cancel_at_period_end: true })),
+      retrieve: rec('retrieve', (id) => ({ id, status: 'active', items: { data: [{ id: 'si_1', price: { id: 'price_ai' } }] } })),
+      cancel: rec('cancel', (id) => ({ id, status: 'canceled' })),
+    },
+  };
+}
+async function callAs(fnName, userId, body, tables) {
+  const db = fakeDb(tables, { rpc: fake245(tables) });
+  const stripe = countingStripe();
+  const handler = await loadFunction(fnName, {
+    remote: {
+      'https://esm.sh/@supabase/supabase-js@2': fakeSupabaseModule(db, { id: userId }),
+      'https://esm.sh/stripe@16.12.0?target=deno': fakeStripeModule(stripe),
+    },
+    env: { STRIPE_SELF_GUIDED_PRICE_ID: 'price_self', STRIPE_AI_GUIDED_PRICE_ID: 'price_ai' },
+    console: quietConsole(),
+  });
+  const res = await handler(new Request(`http://localhost/${fnName}`, {
+    method: 'POST', headers: { Authorization: 'Bearer x' }, body: JSON.stringify(body),
+  }));
+  return { res, db, stripe };
+}
+
+test('MR-1: a member cannot cancel ANOTHER member\'s subscription (403; no Stripe call; nothing written)', { skip: SKIP }, async () => {
+  const tables = coachTables();                       // s1 belongs to CLIENT
+  const { res, db, stripe } = await callAs('cancel-subscription', OTHER, { subscriptionId: 's1' }, tables);
+  assert.equal(res.status, 403);
+  assert.deepEqual(stripe.calls, [], 'Stripe was never asked to change someone else\'s subscription');
+  assert.equal(db.log.filter((l) => l.rpc).length, 0, 'no state-changing function was called');
+  assert.equal(tables.subscriptions[0].cancel_at_period_end, false);
+  assert.equal(tables.coach_client_relationships[0].status, 'active');
+  assert.equal(tables.notifications.length, 0);
+});
+
+test('MR-1: the owner\'s own cancellation still works (positive control)', { skip: SKIP }, async () => {
+  const tables = coachTables();
+  const { res, stripe } = await callAs('cancel-subscription', CLIENT, { subscriptionId: 's1' }, tables);
+  assert.equal(res.status, 200);
+  assert.ok(stripe.calls.some((c) => c[0] === 'update'));
+});
+
+test('MR-1: update-subscription changes only the CALLER\'s membership (another member\'s is never touched)', { skip: SKIP }, async () => {
+  const tables = { subscriptions: [{ id: 'sX', user_id: OTHER, kind: 'ai_guided', status: 'active', stripe_subscription_id: 'sub_X' }] };
+  const { res, stripe } = await callAs('update-subscription', CLIENT, { newKind: 'self_guided' }, tables);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { needsCheckout: true }, 'the caller has no membership of its own');
+  assert.deepEqual(stripe.calls, [], 'no Stripe call on someone else\'s subscription');
+  assert.equal(tables.subscriptions[0].kind, 'ai_guided');
+});

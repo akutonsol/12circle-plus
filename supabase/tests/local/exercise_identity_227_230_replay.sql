@@ -348,14 +348,14 @@ begin
   perform pg_temp.ok('RV20', r = 'ok/n=1', 'positive control: an admin edits a platform exercise directly (so RV17/RV18 reach the review gate): '||r);
   r := pg_temp.run_as(A, 'update public.custom_exercises set human_reviewed=true where id=''e2200000-0000-0000-0000-00000000d0e1''');
   x := pg_temp.v('(select human_reviewed from public.custom_exercises where id=''e2200000-0000-0000-0000-00000000d0e1'')');
-  perform pg_temp.ok('RV17', r like '42501:%' and x = 'false', 'an admin cannot mark content human-reviewed except through a recorded review: '||r||' '||x);
+  perform pg_temp.ok('RV17', r like '42501:exercise content is approved only by a recorded human review%' and x = 'false', 'an admin cannot mark content human-reviewed except through a recorded review: '||r||' '||x);
   r := pg_temp.run_as(A, format('update public.custom_exercises set last_reviewed_by=%L, last_reviewed_at=now() where id=''e2200000-0000-0000-0000-00000000d0e1''', A));
   x := pg_temp.v('(select coalesce(last_reviewed_by::text,''-'') from public.custom_exercises where id=''e2200000-0000-0000-0000-00000000d0e1'')');
-  perform pg_temp.ok('RV18', r like '42501:%' and x = '-', 'an admin cannot stamp a reviewer except through a recorded review: '||r||' '||x);
+  perform pg_temp.ok('RV18', r like '42501:exercise content is approved only by a recorded human review%' and x = '-', 'an admin cannot stamp a reviewer except through a recorded review: '||r||' '||x);
   -- the admin's OWN row (RLS refuses an admin's direct platform insert, so only this path reaches 228's insert gate)
   r := pg_temp.run_as(A, format('insert into public.custom_exercises(coach_id,name,slug,content_status,visibility) values (%L,''Zq Editor Born Published'',''zq-editor-born-published'',''published'',''private'')', A));
   select count(*) into n from public.custom_exercises where slug='zq-editor-born-published';
-  perform pg_temp.ok('RV19', r like '42501:%' and n = 0, 'an admin cannot insert content already published (no recorded review): '||r||' rows='||n);
+  perform pg_temp.ok('RV19', r like '42501:exercise content is approved only by a recorded human review%' and n = 0, 'an admin cannot insert content already published (no recorded review): '||r||' rows='||n);
   -- the enrich function's path (service role): >90 confidence used to write 'approved'
   r := pg_temp.run_service(format('update public.custom_exercises set instructions=''{"ai"}'', ai_confidence=95, content_status=''approved'' where id=%L', BACK));
   x := pg_temp.v(format('(select content_status from public.custom_exercises where id=%L)', BACK));
