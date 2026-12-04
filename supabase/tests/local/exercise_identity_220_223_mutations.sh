@@ -44,7 +44,6 @@ M={
 'M20_221_changed_since':('221',[("THEN 'reviewed_changed_since' ELSE 'reviewed' END","THEN 'reviewed' ELSE 'reviewed' END")]),
 'M21_221_readiness_gate':('221',[("  IF auth.uid() IS NOT NULL AND NOT public.is_content_editor() THEN\n    RAISE EXCEPTION 'exercise_content_readiness: content","  IF false THEN\n    RAISE EXCEPTION 'exercise_content_readiness: content")]),
 'M22_222_no_unique_index':('222',[("CREATE UNIQUE INDEX IF NOT EXISTS uq_custom_exercises_platform_slug\n  ON public.custom_exercises (slug) WHERE coach_id IS NULL;","DROP INDEX IF EXISTS public.uq_custom_exercises_platform_slug;")]),
-'M23_222_no_slug_check':('222',[("ALTER TABLE public.custom_exercises ADD CONSTRAINT custom_exercises_platform_slug_present\n  CHECK (coach_id IS NOT NULL OR (slug IS NOT NULL AND btrim(slug) <> ''));","")]),
 'M24_223_view_unscoped':('223',[("   WHERE public.exercise_readable(id)\n      OR public.is_content_editor()\n      OR current_user NOT IN ('authenticated', 'anon');",";")]),
 'M25_223_no_team_arm':('223',[("      or (ce.visibility = 'team' and ce.coach_id in (","      or (false and ce.coach_id in (")]),
 'M26_223_rank_unfiltered':('223',[("  where public.exercise_readable(e.id) or public.is_content_editor() or auth.uid() is null\n","")]),
@@ -74,6 +73,6 @@ for m in $(python3 "$TMP/mutate.py" list x); do
   k=$(grep '^FAIL|' <<<"$out" | cut -d'|' -f2 | tr '\n' ' ')
   if [[ -n "$k" ]]; then echo "KILLED|$m|$k"; elif grep -q 'PSQL-ERROR' <<<"$out"; then echo "ERROR|$m (harness error)"; bad=1; else echo "SURVIVED|$m"; bad=1; fi
 done
-(( n >= 31 )) || { echo "TOO-FEW|$n mutants" >&2; exit 1; }
+(( n >= 30 )) || { echo "TOO-FEW|$n mutants" >&2; exit 1; }
 (( bad == 0 )) && echo "ALL $n MUTANTS KILLED"
 exit $bad

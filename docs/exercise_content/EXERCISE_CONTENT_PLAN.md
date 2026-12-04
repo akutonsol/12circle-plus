@@ -92,3 +92,58 @@ reused for the matching database entries once a reviewer confirms the match.
 | 4 | The rest of the 621, by category | after beta feedback |
 
 Batches are content-only updates (no schema change) but are **QA writes** — each needs approval.
+
+## Phase 5 (2026-12-03): identity, review gate, readiness — measured on a loopback replay 000–223
+
+Nothing below is content. It is the mechanism, measured on the seeded library (621 rows); no
+instruction, cue, contraindication, media or safety text was written anywhere.
+
+**Stable key (migration 220).** Within an environment the key is `custom_exercises.id`:
+`workout_set_logs.library_exercise_id` (typed, set by the database from what the app already
+writes) and `exercise_id` in prescriptions. The resolver matches a name only when the match is
+exact (case/space) or exact after `normalizeExerciseName`, and unambiguous; anything else stays
+unkeyed and is counted (`exercise_identity_coverage()`, admin). Across environments the key is the
+platform slug, unique from migration 222. Deterministic ids are a variant
+(`docs/proposals/exercise_deterministic_ids_variant.sql`).
+
+**Content gaps the generator exposes** (`generator_content_gaps.csv`): 10 of the plan
+generator's 30 names have no library row — Barbell Squat, Bench Press, Bent-Over Row, Bicep Curl,
+Bodyweight Squat, Calf Raise, Dip, Incline DB Press, Leg Curl, Single-Leg RDL. Their days are
+still generated, unkeyed. No row was invented for them.
+
+**Built-in list** (`builtin_library_mapping.csv`): 34 of the 46 built-in exercises have a library
+row with the same name (all exact matches) and are listed twice today; 12 have none (bk2, bk5,
+ch3, cr3, hg3, hg4, hg6, lg1, mb2, sh1, sh2, tr1). `library_merge.dart` holds the three
+behaviours as a variant; the default is today's (both listed).
+
+**Review gate (migration 221).** `content_status` approved/published, `human_reviewed` and the
+reviewer columns change only through `record_exercise_review()` (content editors), which writes an
+append-only `exercise_review_decisions` row. AI enrichment no longer auto-approves. Step 3 of the
+workflow above therefore needs a content editor (admin or content_manager), not a coach.
+
+**Readiness** (`exercise_content_readiness()` / `_summary()`, content editors): per field,
+*reviewed* (present on an exercise whose last review approved it and whose content is unchanged
+since), *seeded* (present, not reviewed — seeds, AI, imports), *missing*. On the seeded library:
+
+| field | reviewed | seeded | missing |
+|---|---|---|---|
+| description | 0 | 20 | 601 |
+| instructions | 0 | 20 | 601 |
+| coaching cues | 0 | 20 | 601 |
+| common mistakes | 0 | 20 | 601 |
+| media | 0 | 0 | 621 |
+| contraindications | 0 | 0 | 621 |
+| modifications | 0 | 0 | 621 |
+| intelligence (engine) | 0 | 0 | 621 |
+| taxonomy populated | 0 | 619 | 2 |
+| taxonomy spelling normalised | 0 | 617 | 4 |
+
+The 20 "seeded" rows read `content_status = 'published'` because migration 083 marked every row
+that had instructions as published; none was reviewed by a person (`review_state =
+'unreviewed_marked_published'`).
+
+**Taxonomy (PROPOSAL, not applied)**: `taxonomy_muscles_proposal.csv` maps the 49 raw muscle
+values found across `primary_muscles` (43), `secondary_muscles` (34) and `muscle_group` (42) to 36
+proposed values; `taxonomy_equipment_proposal.csv` maps the 60 raw values of `equipment_required`
+(59) and `equipment` (58) to 58. Rows marked REVIEW (umbrella regions, non-muscles, synonyms) need
+a person.

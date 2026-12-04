@@ -174,7 +174,7 @@
           "gate": "Owner approval (OD-34 content review bar). Deploy with the enrich-exercise-content change (no auto-approve), or high-confidence AI writes are refused. QA and production application NOT approved."
         },
         "222": {
-          "reason": "OD-34 / D-APP-7: platform exercise slugs (coach_id NULL) unique and present -- the portable cross-environment key. Refuses (and creates nothing) if duplicates or blank slugs exist; merging duplicates is an owner decision.",
+          "reason": "OD-34 / D-APP-7: platform exercise slugs (coach_id NULL) unique -- the portable cross-environment key. Refuses (and creates nothing) if duplicates exist; merging duplicates is an owner decision. Blank slugs are reported, not refused.",
           "gate": "Owner approval (OD-34 unique slug). Separate from 220/221 so it can be held back. QA and production application NOT approved."
         },
         "223": {

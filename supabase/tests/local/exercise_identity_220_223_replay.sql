@@ -9,7 +9,7 @@
 --        BF*  the backfill of legacy rows (needs exercise_identity_220_223_legacy.sql loaded
 --             BEFORE 220 -- the .sh --build does that; without it these rows are TOO-FEW)
 --   221  RV*  no approval except a recorded human review; the decision audit; readiness
---   222  SG*  platform slugs unique and present
+--   222  SG*  platform slugs unique (a missing slug is not refused)
 --   223  VW*  one readability rule: the `exercises` view, team exercises' children, and the
 --             non-SEC-R3 engine readers (rank_exercises, validate_week, movement_graph)
 --
@@ -418,9 +418,10 @@ begin
   r := pg_temp.svc('insert into public.custom_exercises(coach_id,name,slug,visibility,submission_status) values (null,''Push-Up copy'',''push-up'',''global'',''approved'')');
   select count(*) into n from public.custom_exercises where slug='push-up' and coach_id is null;
   perform pg_temp.ok('SG01', r like '23505:%' and n = 1, 'a second platform row cannot take a platform slug: '||r||' rows='||n);
-  r := pg_temp.svc('insert into public.custom_exercises(coach_id,name,slug) values (null,''No slug'',null)');
-  select count(*) into n from public.custom_exercises where name='No slug';
-  perform pg_temp.ok('SG02', r like '23514:%' and n = 0, 'a platform row needs a slug: '||r||' rows='||n);
+  -- a missing slug is not a duplicate: two platform rows without one are still accepted
+  -- (requiring a slug is an owner decision; storage_publish_210's fixture writes one without)
+  r := pg_temp.svc('insert into public.custom_exercises(coach_id,name,slug) values (null,''No slug 1'',null),(null,''No slug 2'',null)');
+  perform pg_temp.ok('SG02', r = 'ok/n=2', 'positive control: platform rows without a slug are not refused: '||r);
   r := pg_temp.run_as(K, format('insert into public.custom_exercises(coach_id,name,slug) values (%L,''Push-Up'',''push-up'')', K));
   perform pg_temp.ok('SG03', r = 'ok/n=1', 'positive control: a coach''s copy may share a platform slug: '||r);
 end
