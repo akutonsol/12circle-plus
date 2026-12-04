@@ -76,6 +76,9 @@ export function isAllowedRedirect(candidate, origins) {
     // W1-10: a path that starts with '//' could become a protocol-relative Location on a host that
     // rewrites it (e.g. a trailing-slash redirect); refused.
     if (u.pathname.startsWith('//')) return false;
+    // re-review W2-6: an encoded '/' or '\' in the PATH could be decoded by a host into a '//' and
+    // collapsed into a protocol-relative redirect; refused (the query is data and is not checked).
+    if (/%2f|%5c/i.test(u.pathname)) return false;
     return u.origin === o && !u.username && !u.password;
   }
   return false;

@@ -7,7 +7,7 @@
 --            on known platform rows are queued, server-only writer, admin-only reader
 --   C01-C08  R2-9 schedule_coaching_end: the period-end flag and the "coaching_ending" notice commit
 --            together, once; a failed notice leaves nothing changed and the retry sends it
---   E01-E10  R2-9 end_coaching_for_subscription: the relationship end and the "coaching_ended"
+--   E01-E11  R2-9 end_coaching_for_subscription: the relationship end and the "coaching_ended"
 --            notice commit together, once; billing ends only ACTIVE coaching, the client path any
 --            live one; another coach is untouched; an already-ended relationship is not re-notified
 -- On 000-244 the harness stops with PSQL-ERROR (exit 5): the objects do not exist. The before/after
@@ -81,7 +81,7 @@ declare
   AD uuid := 'a2450000-0000-0000-0000-0000000000ad';
   t0 timestamptz := '2026-12-01T00:00:00Z';
   r text; r2 text; n int; n2 int;
-  s_coach uuid; s_plat uuid; s_pkg uuid; s_c3 uuid; s_w uuid; s_old uuid; s_new uuid; s_rj uuid;
+  s_coach uuid; s_plat uuid; s_pkg uuid; s_c3 uuid; s_w uuid; s_old uuid; s_new uuid; s_rj uuid; s_unpaid uuid; s_end uuid;
 begin
   -- ── R2-8 · unknown and unexpected subscriptions ─────────────────────────────────────────
   r := pg_temp.val($$public.record_subscription_review('unknown_subscription','evt_1','customer.subscription.updated',
@@ -293,6 +293,19 @@ begin
   select state || '/' || (resolved_at is null)::text into r2 from public.stripe_subscription_reviews where stripe_subscription_id = 'sub_late_checkout';
   perform pg_temp.ok('U15', r = 'updated' and r2 = 'open/true',
     'W1-8: a once-matched subscription with no local row any more is back in the open queue: '||r||' '||r2);
+
+  -- ── re-review W2-3: only a subscription that is really collecting keeps the coaching alive ──
+  insert into public.subscriptions(user_id, kind, coach_id, status, stripe_subscription_id)
+  values (C, 'package_monthly', K2, 'unpaid', 'sub_unpaid') returning id into s_unpaid;
+  insert into public.subscriptions(user_id, kind, coach_id, status, stripe_subscription_id, current_period_end)
+  values (C, 'coach', K2, 'canceled', 'sub_end', now() - interval '1 day') returning id into s_end;
+  insert into public.subscriptions(user_id, kind, coach_id, status, stripe_subscription_id)
+  values (C, 'coach', K2, 'active', null);                                       -- a stale row with no Stripe id
+  update public.coach_client_relationships set status = 'active', cancelled_by = null where coach_id = K2 and client_id = C;
+  r := pg_temp.val(format('public.end_coaching_for_subscription(%L, %L)', s_end, 'billing'));
+  select status into r2 from public.coach_client_relationships where coach_id = K2 and client_id = C;
+  perform pg_temp.ok('E11', r = '{"ended": 1, "notified": true}' and r2 = 'cancelled',
+    'W2-3: an unpaid (retries exhausted) subscription or a row with no Stripe id does not keep unpaid coaching alive: '||r||' rel='||r2);
 end
 $t$;
 

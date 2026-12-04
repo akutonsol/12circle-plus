@@ -225,6 +225,16 @@ CREATE TRIGGER trg_subscription_review_matched
 -- triggered by cancel-subscription's own Stripe call, and by a Billing Portal cancel), so "this call
 -- set the flag" is not "the coach has not been told". The webhook calls this function too.
 ALTER TABLE public.subscriptions ADD COLUMN IF NOT EXISTS coaching_end_noticed_for timestamptz;
+-- Re-review W2-1: before this migration every in-app period-end cancellation of coaching already told
+-- the coach, so those rows are marked as told -- otherwise the first later Stripe update for them
+-- (a card change, a Portal visit) would announce the same cancellation again. A Billing Portal
+-- cancellation from before this migration was never announced and stays so (as before; register).
+UPDATE public.subscriptions
+   SET coaching_end_noticed_for = coalesce(current_period_end, 'infinity'::timestamptz)
+ WHERE cancel_at_period_end IS TRUE
+   AND kind IN ('coach', 'package_monthly')
+   AND status IS DISTINCT FROM 'canceled'
+   AND coaching_end_noticed_for IS NULL;
 COMMENT ON COLUMN public.subscriptions.coaching_end_noticed_for IS
   '245 (R2-9) · the period end whose "coaching ending" notice was sent (server-written; cleared when '
   'the period-end cancellation is withdrawn, so a later cancellation is told again).';
@@ -318,10 +328,14 @@ BEGIN
   -- WP1 review W1-6: another LIVE coaching subscription for the same client and coach still pays for
   -- the coaching (a re-purchase while an old deletion was being redelivered, or a package plus a
   -- coach subscription): this one ending ends nothing and announces nothing.
+  -- Re-review W2-3: only a subscription that is really collecting counts -- not 'unpaid' (Stripe has
+  -- given up), not a row with no Stripe id, not one whose period is already over (a lost deletion).
   IF EXISTS (SELECT 1 FROM public.subscriptions o
               WHERE o.user_id = v_sub.user_id AND o.coach_id = v_sub.coach_id AND o.id <> p_subscription
                 AND o.kind IN ('coach', 'package_monthly')
-                AND o.status IN ('active', 'trialing', 'past_due', 'unpaid')) THEN
+                AND o.status IN ('active', 'trialing', 'past_due')
+                AND o.stripe_subscription_id IS NOT NULL
+                AND (o.current_period_end IS NULL OR o.current_period_end > now())) THEN
     RETURN jsonb_build_object('ended', 0, 'notified', false, 'still_paid_by_another', true);
   END IF;
 

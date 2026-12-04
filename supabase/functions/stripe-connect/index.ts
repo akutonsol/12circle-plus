@@ -103,7 +103,7 @@ Deno.serve(async (req: Request) => {
         acct = account.id;
         await db.from('user_profiles').update({ stripe_account_id: acct }).eq('id', user.id);
       }
-      const back = safeRedirect(returnUrl, `${APP_URL}/#/coach-payments`, REDIRECT_ORIGINS);
+      const back = safeRedirect(returnUrl, `${APP_ORIGIN}/#/coach-payments`, REDIRECT_ORIGINS);
       const link = await stripe.accountLinks.create({
         account: acct,
         refresh_url: back,

@@ -190,3 +190,17 @@ test('W1-11: the server default follows APP_URL (a staging deployment never send
   const portal = await call('create-portal-session', { returnUrl: 'https://evil.example' }, { env: { APP_URL: 'https://staging.12circle.app' } });
   assert.equal(portal.seen.portal.return_url, 'https://staging.12circle.app/account');
 });
+
+// ── WP1 re-review W2-4 / W2-6 ───────────────────────────────────────────────────────────────
+test('W2-6: an encoded slash or backslash in the path is refused (no decode-then-collapse chain)', { skip: NO_GUARD }, () => {
+  for (const u of ['https://12circle.app/%2F/evil.com', 'https://12circle.app/%2f%2fevil.com', 'https://12circle.app/%5C%5Cevil.com']) {
+    assert.equal(guard.safeRedirect(u, FALLBACK, origins()), FALLBACK, u);
+  }
+  assert.equal(guard.safeRedirect('https://12circle.app/a?next=%2F%2Fx', FALLBACK, origins()), 'https://12circle.app/a?next=%2F%2Fx',
+    'an encoded slash in the QUERY is data, not a path');
+});
+
+test('W2-4: stripe-connect\'s default also follows APP_URL\'s origin (a path or trailing slash in APP_URL is not glued on)', { skip: SKIP }, async () => {
+  const { seen } = await call('stripe-connect', { action: 'onboard', returnUrl: 'https://evil.example' }, { env: { APP_URL: 'https://staging.12circle.app/app/' } });
+  assert.equal(seen.link.return_url, 'https://staging.12circle.app/#/coach-payments');
+});

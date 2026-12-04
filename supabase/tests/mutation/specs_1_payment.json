@@ -1,166 +1,659 @@
 {
-  "_comment": "Domains 1-4: payment & subscription lifecycle, checkout & redirect validation, subscription reconciliation, cancellation idempotency. SQL mutants run on a fresh copy of the 000-245 template; JS mutants on a scratch copy of supabase/functions + tests.",
-  "mutants": [
-    {"id": "P01", "domain": "1-payment-lifecycle", "type": "sql", "kind": "fn",
-     "fn": "public.record_checkout_outcome(text,text,text,text,text,uuid,uuid,uuid,bigint,text,text,text,text)",
-     "old": "IF v_coach IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.user_profiles WHERE id = v_coach) THEN",
-     "new": "IF false THEN", "harness": ["checkout_ledger_208"], "what": "ledger stops flagging an unknown coach (L12 class)"},
-    {"id": "P02", "domain": "1-payment-lifecycle", "type": "sql", "kind": "fn",
-     "fn": "public.record_checkout_outcome(text,text,text,text,text,uuid,uuid,uuid,bigint,text,text,text,text)",
-     "old": "state                = CASE WHEN l.state = 'awaiting_payment' THEN EXCLUDED.state ELSE l.state END,",
-     "new": "state                = EXCLUDED.state,", "harness": ["checkout_ledger_208"], "what": "a terminal ledger state can be overwritten by a contradicting event"},
-    {"id": "P03", "domain": "1-payment-lifecycle", "type": "sql", "kind": "fn",
-     "fn": "public.record_checkout_outcome(text,text,text,text,text,uuid,uuid,uuid,bigint,text,text,text,text)",
-     "old": "relationship_outcome = CASE WHEN l.state = 'awaiting_payment' THEN EXCLUDED.relationship_outcome ELSE l.relationship_outcome END,",
-     "new": "relationship_outcome = EXCLUDED.relationship_outcome,", "harness": ["checkout_ledger_208"], "what": "relationship_outcome overwritten after terminal (L14 class)"},
-    {"id": "P04", "domain": "1-payment-lifecycle", "type": "sql", "kind": "fn",
-     "fn": "public.record_checkout_outcome(text,text,text,text,text,uuid,uuid,uuid,bigint,text,text,text,text)",
-     "old": "IF v_pay IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.payments WHERE id = v_pay) THEN",
-     "new": "IF false THEN", "harness": ["checkout_ledger_208"], "what": "unknown payment id no longer flagged (L6 class)"},
-    {"id": "P05", "domain": "1-payment-lifecycle", "type": "sql", "kind": "sql",
-     "sql": "grant execute on function public.record_checkout_outcome(text,text,text,text,text,uuid,uuid,uuid,bigint,text,text,text,text) to authenticated",
-     "harness": ["checkout_ledger_208"], "what": "members may write the payment ledger"},
-    {"id": "P06", "domain": "1-payment-lifecycle", "type": "sql", "kind": "fn",
-     "fn": "public.activate_paid_relationship(uuid,uuid,timestamp with time zone)",
-     "old": "              AND r.cancelled_at > p_purchased_at)", "new": "              AND false)",
-     "harness": ["webhook_activation_204"], "what": "a purchase made before a client's cancellation re-activates the ended relationship"},
-    {"id": "P07", "domain": "1-payment-lifecycle", "type": "sql", "kind": "fn",
-     "fn": "public.activate_paid_relationship(uuid,uuid,timestamp with time zone)",
-     "old": "IF p_client = p_coach THEN", "new": "IF false THEN",
-     "harness": ["webhook_activation_204"], "what": "a coach buying its own package becomes its own client"},
-    {"id": "P08", "domain": "1-payment-lifecycle", "type": "sql", "kind": "sql",
-     "sql": "grant execute on function public.activate_paid_relationship(uuid,uuid,timestamp with time zone) to authenticated",
-     "harness": ["webhook_activation_204"], "what": "members may activate a paid relationship"},
-
-    {"id": "R01", "domain": "3-reconciliation", "type": "sql", "kind": "fn",
-     "fn": "public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb)",
-     "old": "IF p_reason = 'unknown_subscription' AND v_known THEN", "new": "IF false THEN",
-     "harness": ["payment_lifecycle_245"], "what": "known (K-23 canceled) subscriptions are queued as unknown"},
-    {"id": "R02", "domain": "3-reconciliation", "type": "sql", "kind": "fn",
-     "fn": "public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb)",
-     "old": "    IF p_reason = 'unknown_subscription' AND NOT v_live THEN\n      RETURN 'ignored_not_live';",
-     "new": "    IF false THEN\n      RETURN 'ignored_not_live';",
-     "harness": ["payment_lifecycle_245"], "what": "every incomplete checkout subscription floods the queue"},
-    {"id": "R03", "domain": "3-reconciliation", "type": "sql", "kind": "fn",
-     "fn": "public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb)",
-     "old": "IF v_row.last_event_id = p_event_id THEN", "new": "IF false THEN",
-     "harness": ["payment_lifecycle_245"], "what": "a redelivered event is not recognised as a repeat"},
-    {"id": "R04", "domain": "3-reconciliation", "type": "sql", "kind": "fn",
-     "fn": "public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb)",
-     "old": "IF p_event_created < v_row.last_event_created THEN", "new": "IF false THEN",
-     "harness": ["payment_lifecycle_245"], "what": "an older event delivered late rolls the status back"},
-    {"id": "R05", "domain": "3-reconciliation", "type": "sql", "kind": "fn",
-     "fn": "public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb)",
-     "old": "  IF p_reason = 'unexpected_price' AND NOT v_known THEN\n    RETURN 'unknown';",
-     "new": "  IF false THEN\n    RETURN 'unknown';",
-     "harness": ["payment_lifecycle_245"], "what": "an unknown subscription is double-filed as an unexpected price"},
-    {"id": "R06", "domain": "3-reconciliation", "type": "sql", "kind": "sql",
-     "sql": "drop trigger trg_subscription_review_matched on public.subscriptions",
-     "harness": ["payment_lifecycle_245"], "what": "reconciliation never marks a later-matched subscription"},
-    {"id": "R07", "domain": "3-reconciliation", "type": "sql", "kind": "sql",
-     "sql": "drop policy \"monetization admins read subscription reviews\" on public.stripe_subscription_reviews; create policy \"monetization admins read subscription reviews\" on public.stripe_subscription_reviews for select to authenticated using (auth.uid() is not null)",
-     "harness": ["payment_lifecycle_245"], "what": "every member reads the subscription review queue"},
-    {"id": "R08", "domain": "3-reconciliation", "type": "sql", "kind": "sql",
-     "sql": "grant execute on function public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb) to authenticated",
-     "harness": ["payment_lifecycle_245"], "what": "members may write the review queue"},
-    {"id": "R09", "domain": "3-reconciliation", "type": "sql", "kind": "fn",
-     "fn": "public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb)",
-     "old": "IF p_reason IS NULL OR p_reason NOT IN ('unknown_subscription', 'unexpected_price') THEN",
-     "new": "IF p_reason IS NULL THEN", "harness": ["payment_lifecycle_245"], "what": "an unknown reason is accepted"},
-
-    {"id": "X01", "domain": "4-cancellation", "type": "sql", "kind": "fn",
-     "fn": "public.schedule_coaching_end(uuid,timestamp with time zone)",
-     "old": "     AND cancel_at_period_end IS NOT TRUE\n", "new": "\n",
-     "harness": ["payment_lifecycle_245"], "what": "a repeated period-end cancel notifies again"},
-    {"id": "X02", "domain": "4-cancellation", "type": "sql", "kind": "fn",
-     "fn": "public.schedule_coaching_end(uuid,timestamp with time zone)",
-     "old": "  IF v_sub.kind NOT IN ('coach', 'package_monthly') OR v_sub.coach_id IS NULL THEN",
-     "new": "  IF v_sub.coach_id IS NULL THEN", "harness": ["payment_lifecycle_245"], "what": "kind filter dropped (platform membership with a coach id notifies)"},
-    {"id": "X03", "domain": "4-cancellation", "type": "sql", "kind": "fn",
-     "fn": "public.end_coaching_for_subscription(uuid,text)",
-     "old": "  IF v_ended = 0 THEN\n    RETURN jsonb_build_object('ended', 0, 'notified', false);\n  END IF;",
-     "new": "", "harness": ["payment_lifecycle_245"], "what": "a redelivery with nothing ended still notifies"},
-    {"id": "X04", "domain": "4-cancellation", "type": "sql", "kind": "fn",
-     "fn": "public.end_coaching_for_subscription(uuid,text)",
-     "old": "     WHERE client_id = v_sub.user_id AND coach_id = v_sub.coach_id AND status = 'active';",
-     "new": "     WHERE client_id = v_sub.user_id AND status = 'active';",
-     "harness": ["payment_lifecycle_245"], "what": "the subscription's end ends the client's OTHER coaching (J30 class)"},
-    {"id": "X05", "domain": "4-cancellation", "type": "sql", "kind": "fn",
-     "fn": "public.end_coaching_for_subscription(uuid,text)",
-     "old": "     WHERE client_id = v_sub.user_id AND coach_id = v_sub.coach_id AND status = 'active';",
-     "new": "     WHERE client_id = v_sub.user_id AND coach_id = v_sub.coach_id AND status <> 'cancelled';",
-     "harness": ["payment_lifecycle_245"], "what": "billing ends a pending request too"},
-    {"id": "X06", "domain": "4-cancellation", "type": "sql", "kind": "fn",
-     "fn": "public.end_coaching_for_subscription(uuid,text)",
-     "old": "     WHERE client_id = v_sub.user_id AND coach_id = v_sub.coach_id AND status <> 'cancelled';",
-     "new": "     WHERE client_id = v_sub.user_id AND coach_id = v_sub.coach_id;",
-     "harness": ["payment_lifecycle_245"], "what": "client path relabels and re-announces an already-ended relationship"},
-    {"id": "X07", "domain": "4-cancellation", "type": "sql", "kind": "sql",
-     "sql": "grant execute on function public.end_coaching_for_subscription(uuid,text) to authenticated",
-     "harness": ["payment_lifecycle_245", "notify_209"], "what": "members may end coaching through the server function"},
-    {"id": "X08", "domain": "4-cancellation", "type": "sql", "kind": "fn",
-     "fn": "public.end_coaching_for_subscription(uuid,text)",
-     "old": "  IF p_by IS NULL OR p_by NOT IN ('billing', 'client') THEN",
-     "new": "  IF p_by IS NULL THEN", "harness": ["payment_lifecycle_245"], "what": "an unknown actor label is accepted"},
-
-    {"id": "J01", "domain": "2-checkout-redirect", "type": "js", "file": "supabase/functions/redirect_guard.mjs",
-     "old": "if (!/^[\\x21-\\x7e]+$/.test(candidate) || candidate.includes('\\\\')) return false;", "new": "",
-     "tests": ["supabase/tests/functions/payment_redirect_r2_7.test.mjs"], "what": "whitespace / control / backslash no longer refused"},
-    {"id": "J02", "domain": "2-checkout-redirect", "type": "js", "file": "supabase/functions/redirect_guard.mjs",
-     "old": "    return u.origin === o && !u.username && !u.password;", "new": "    return true;",
-     "tests": ["supabase/tests/functions/payment_redirect_r2_7.test.mjs"], "what": "the parsed-origin / credentials check is dropped"},
-    {"id": "J03", "domain": "2-checkout-redirect", "type": "js", "file": "supabase/functions/redirect_guard.mjs",
-     "old": "    const prefixed = candidate === o || candidate.startsWith(`${o}/`)", "new": "    const prefixed = candidate.startsWith(o)",
-     "tests": ["supabase/tests/functions/payment_redirect_r2_7.test.mjs"], "what": "prefix without a delimiter (12circle.app.evil.com)"},
-    {"id": "J04", "domain": "2-checkout-redirect", "type": "js", "file": "supabase/functions/redirect_guard.mjs",
-     "old": "  if (u.protocol !== 'https:' && !(allowLoopbackHttp && loopback && u.protocol === 'http:')) return null;",
-     "new": "  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;",
-     "tests": ["supabase/tests/functions/payment_redirect_r2_7.test.mjs"], "what": "plain http origins accepted from configuration"},
-    {"id": "J05", "domain": "2-checkout-redirect", "type": "js", "file": "supabase/functions/redirect_guard.mjs",
-     "old": "    if (o && (p === o || p === `${o}/`)) out.add(o);", "new": "    if (o) out.add(o);",
-     "tests": ["supabase/tests/functions/payment_redirect_r2_7.test.mjs"], "what": "a configured entry with a path or query widens the list"},
-    {"id": "J06", "domain": "2-checkout-redirect", "type": "js", "file": "supabase/functions/create-checkout/index.ts",
-     "old": "    const cancel = safeRedirect(cancelUrl, 'https://12circle.app/payment-cancel', REDIRECT_ORIGINS);",
-     "new": "    const cancel = cancelUrl ?? 'https://12circle.app/payment-cancel';",
-     "tests": ["supabase/tests/functions/payment_redirect_r2_7.test.mjs"], "what": "cancelUrl reaches Stripe unvalidated again"},
-    {"id": "J07", "domain": "2-checkout-redirect", "type": "js", "file": "supabase/functions/create-checkout/index.ts",
-     "old": "      const ret = safeRedirect(returnUrl, success, REDIRECT_ORIGINS);", "new": "      const ret = returnUrl ?? success;",
-     "tests": ["supabase/tests/functions/payment_redirect_r2_7.test.mjs"], "what": "embedded returnUrl reaches Stripe unvalidated again"},
-    {"id": "J08", "domain": "2-checkout-redirect", "type": "js", "file": "supabase/functions/create-portal-session/index.ts",
-     "old": "      return_url: safeRedirect(returnUrl, 'https://12circle.app/account', REDIRECT_ORIGINS),",
-     "new": "      return_url: returnUrl ?? 'https://12circle.app/account',",
-     "tests": ["supabase/tests/functions/payment_redirect_r2_7.test.mjs"], "what": "portal returnUrl unvalidated again"},
-    {"id": "J09", "domain": "2-checkout-redirect", "type": "js", "file": "supabase/functions/stripe-connect/index.ts",
-     "old": "      const back = safeRedirect(returnUrl, `${APP_URL}/#/coach-payments`, REDIRECT_ORIGINS);",
-     "new": "      const back = returnUrl ?? `${APP_URL}/#/coach-payments`;",
-     "tests": ["supabase/tests/functions/payment_redirect_r2_7.test.mjs"], "what": "Connect returnUrl unvalidated again"},
-
-    {"id": "J10", "domain": "3-reconciliation", "type": "js", "file": "supabase/functions/stripe-webhook/index.ts",
-     "old": "        if (matched.length === 0) {\n          await review('unknown_subscription');",
-     "new": "        if (false) {\n          await review('unknown_subscription');",
-     "tests": ["supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"], "what": "unknown live subscriptions acknowledged with nothing recorded (R2-8 back)"},
-    {"id": "J11", "domain": "3-reconciliation", "type": "js", "file": "supabase/functions/stripe-webhook/index.ts",
-     "old": "          if (reviewError) throw new Error(`record subscription review failed: ${reviewError.message ?? reviewError}`);",
-     "new": "", "tests": ["supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"], "what": "a failed review write answers 200"},
-    {"id": "J12", "domain": "3-reconciliation", "type": "js", "file": "supabase/functions/stripe-webhook/index.ts",
-     "old": "                   && fields.stripe_price_id && !SOLD_PLATFORM_PRICES.has(fields.stripe_price_id)",
-     "new": "                   && fields.stripe_price_id && false",
-     "tests": ["supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"], "what": "unexpected platform prices never flagged"},
-    {"id": "J13", "domain": "1-payment-lifecycle", "type": "js", "file": "supabase/functions/stripe-webhook/index.ts",
-     "old": "          update = update.neq('status', 'canceled');", "new": "",
-     "tests": ["supabase/tests/functions/stripe_webhook_subscription_events.test.mjs"], "what": "K-23: a late updated event un-cancels a canceled subscription"},
-    {"id": "J14", "domain": "4-cancellation", "type": "js", "file": "supabase/functions/stripe-webhook/index.ts",
-     "old": "            if (endError) throw new Error(`end coaching relationship failed: ${endError.message ?? endError}`);",
-     "new": "", "tests": ["supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"], "what": "a failed end-of-coaching write answers 200 (notice lost)"},
-    {"id": "J15", "domain": "4-cancellation", "type": "js", "file": "supabase/functions/cancel-subscription/index.ts",
-     "old": "          return json({ error: 'Could not record the cancellation. Try again.' }, 500);",
-     "new": "          return json({ ok: true, endsAt: scheduled.endsAt });",
-     "tests": ["supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"], "what": "a failed schedule write reports ok"},
-    {"id": "J16", "domain": "4-cancellation", "type": "js", "file": "supabase/functions/cancel-subscription/index.ts",
-     "old": "        p_subscription: sub.id, p_by: 'client',", "new": "        p_subscription: sub.id, p_by: 'billing',",
-     "tests": ["supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs", "supabase/tests/functions/cancel_label.test.mjs"], "what": "the client's own end is labelled billing"},
-    {"id": "J17", "domain": "1-payment-lifecycle", "type": "js", "file": "supabase/functions/cancel-subscription/index.ts",
-     "old": "    if (sub.user_id !== user.id) return json({ error: 'Forbidden' }, 403);", "new": "",
-     "tests": ["supabase/tests/functions/cancel_label.test.mjs"], "what": "a member cancels someone else's subscription"}
-  ]
+ "_comment": "Domains 1-4: payment & subscription lifecycle, checkout & redirect validation, subscription reconciliation, cancellation idempotency. SQL mutants run on a fresh copy of the 000-245 template; JS mutants on a scratch copy of supabase/functions + tests.",
+ "mutants": [
+  {
+   "id": "P01",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.record_checkout_outcome(text,text,text,text,text,uuid,uuid,uuid,bigint,text,text,text,text)",
+   "old": "IF v_coach IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.user_profiles WHERE id = v_coach) THEN",
+   "new": "IF false THEN",
+   "harness": [
+    "checkout_ledger_208"
+   ],
+   "what": "ledger stops flagging an unknown coach (L12 class)"
+  },
+  {
+   "id": "P02",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.record_checkout_outcome(text,text,text,text,text,uuid,uuid,uuid,bigint,text,text,text,text)",
+   "old": "state                = CASE WHEN l.state = 'awaiting_payment' THEN EXCLUDED.state ELSE l.state END,",
+   "new": "state                = EXCLUDED.state,",
+   "harness": [
+    "checkout_ledger_208"
+   ],
+   "what": "a terminal ledger state can be overwritten by a contradicting event"
+  },
+  {
+   "id": "P03",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.record_checkout_outcome(text,text,text,text,text,uuid,uuid,uuid,bigint,text,text,text,text)",
+   "old": "relationship_outcome = CASE WHEN l.state = 'awaiting_payment' THEN EXCLUDED.relationship_outcome ELSE l.relationship_outcome END,",
+   "new": "relationship_outcome = EXCLUDED.relationship_outcome,",
+   "harness": [
+    "checkout_ledger_208"
+   ],
+   "what": "relationship_outcome overwritten after terminal (L14 class)"
+  },
+  {
+   "id": "P04",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.record_checkout_outcome(text,text,text,text,text,uuid,uuid,uuid,bigint,text,text,text,text)",
+   "old": "IF v_pay IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.payments WHERE id = v_pay) THEN",
+   "new": "IF false THEN",
+   "harness": [
+    "checkout_ledger_208"
+   ],
+   "what": "unknown payment id no longer flagged (L6 class)"
+  },
+  {
+   "id": "P05",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "grant execute on function public.record_checkout_outcome(text,text,text,text,text,uuid,uuid,uuid,bigint,text,text,text,text) to authenticated",
+   "harness": [
+    "checkout_ledger_208"
+   ],
+   "what": "members may write the payment ledger"
+  },
+  {
+   "id": "P06",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.activate_paid_relationship(uuid,uuid,timestamp with time zone)",
+   "old": "              AND r.cancelled_at > p_purchased_at)",
+   "new": "              AND false)",
+   "harness": [
+    "webhook_activation_204"
+   ],
+   "what": "a purchase made before a client's cancellation re-activates the ended relationship"
+  },
+  {
+   "id": "P07",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.activate_paid_relationship(uuid,uuid,timestamp with time zone)",
+   "old": "IF p_client = p_coach THEN",
+   "new": "IF false THEN",
+   "harness": [
+    "webhook_activation_204"
+   ],
+   "what": "a coach buying its own package becomes its own client"
+  },
+  {
+   "id": "P08",
+   "domain": "1-payment-lifecycle",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "grant execute on function public.activate_paid_relationship(uuid,uuid,timestamp with time zone) to authenticated",
+   "harness": [
+    "webhook_activation_204"
+   ],
+   "what": "members may activate a paid relationship"
+  },
+  {
+   "id": "R01",
+   "domain": "3-reconciliation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb)",
+   "old": "IF p_reason = 'unknown_subscription' AND v_known THEN",
+   "new": "IF false THEN",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "known (K-23 canceled) subscriptions are queued as unknown"
+  },
+  {
+   "id": "R02",
+   "domain": "3-reconciliation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb)",
+   "old": "    IF p_reason = 'unknown_subscription' AND NOT v_live THEN\n      RETURN 'ignored_not_live';",
+   "new": "    IF false THEN\n      RETURN 'ignored_not_live';",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "every incomplete checkout subscription floods the queue"
+  },
+  {
+   "id": "R03",
+   "domain": "3-reconciliation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb)",
+   "old": "IF v_row.last_event_id = p_event_id THEN",
+   "new": "IF false THEN",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "a redelivered event is not recognised as a repeat"
+  },
+  {
+   "id": "R04",
+   "domain": "3-reconciliation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb)",
+   "old": "IF p_event_created < v_row.last_event_created THEN",
+   "new": "IF false THEN",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "an older event delivered late rolls the status back"
+  },
+  {
+   "id": "R05",
+   "domain": "3-reconciliation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb)",
+   "old": "  IF p_reason = 'unexpected_price' AND NOT v_known THEN\n    RETURN 'unknown';",
+   "new": "  IF false THEN\n    RETURN 'unknown';",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "an unknown subscription is double-filed as an unexpected price"
+  },
+  {
+   "id": "R06",
+   "domain": "3-reconciliation",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop trigger trg_subscription_review_matched on public.subscriptions",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "reconciliation never marks a later-matched subscription"
+  },
+  {
+   "id": "R07",
+   "domain": "3-reconciliation",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop policy \"monetization admins read subscription reviews\" on public.stripe_subscription_reviews; create policy \"monetization admins read subscription reviews\" on public.stripe_subscription_reviews for select to authenticated using (auth.uid() is not null)",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "every member reads the subscription review queue"
+  },
+  {
+   "id": "R08",
+   "domain": "3-reconciliation",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "grant execute on function public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb) to authenticated",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "members may write the review queue"
+  },
+  {
+   "id": "R09",
+   "domain": "3-reconciliation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb)",
+   "old": "IF p_reason IS NULL OR p_reason NOT IN ('unknown_subscription', 'unexpected_price') THEN",
+   "new": "IF p_reason IS NULL THEN",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "an unknown reason is accepted"
+  },
+  {
+   "id": "X01",
+   "domain": "4-cancellation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.schedule_coaching_end(uuid,timestamp with time zone)",
+   "old": "  IF v_sub.coaching_end_noticed_for IS NOT DISTINCT FROM v_key THEN",
+   "new": "  IF false THEN",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "the same period's cancellation notifies again"
+  },
+  {
+   "id": "X02",
+   "domain": "4-cancellation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.schedule_coaching_end(uuid,timestamp with time zone)",
+   "old": "  IF v_sub.kind NOT IN ('coach', 'package_monthly') OR v_sub.coach_id IS NULL THEN",
+   "new": "  IF v_sub.coach_id IS NULL THEN",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "kind filter dropped (platform membership with a coach id notifies)"
+  },
+  {
+   "id": "X03",
+   "domain": "4-cancellation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.end_coaching_for_subscription(uuid,text)",
+   "old": "  IF v_ended = 0 THEN\n    RETURN jsonb_build_object('ended', 0, 'notified', false);\n  END IF;",
+   "new": "",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "a redelivery with nothing ended still notifies"
+  },
+  {
+   "id": "X04",
+   "domain": "4-cancellation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.end_coaching_for_subscription(uuid,text)",
+   "old": "     WHERE client_id = v_sub.user_id AND coach_id = v_sub.coach_id AND status = 'active';",
+   "new": "     WHERE client_id = v_sub.user_id AND status = 'active';",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "the subscription's end ends the client's OTHER coaching (J30 class)"
+  },
+  {
+   "id": "X05",
+   "domain": "4-cancellation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.end_coaching_for_subscription(uuid,text)",
+   "old": "     WHERE client_id = v_sub.user_id AND coach_id = v_sub.coach_id AND status = 'active';",
+   "new": "     WHERE client_id = v_sub.user_id AND coach_id = v_sub.coach_id AND status <> 'cancelled';",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "billing ends a pending request too"
+  },
+  {
+   "id": "X06",
+   "domain": "4-cancellation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.end_coaching_for_subscription(uuid,text)",
+   "old": "     WHERE client_id = v_sub.user_id AND coach_id = v_sub.coach_id AND status IN ('active', 'pending');",
+   "new": "     WHERE client_id = v_sub.user_id AND coach_id = v_sub.coach_id;",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "client path relabels and re-announces ended / rejected rows (W1-9)"
+  },
+  {
+   "id": "X07",
+   "domain": "4-cancellation",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "grant execute on function public.end_coaching_for_subscription(uuid,text) to authenticated",
+   "harness": [
+    "payment_lifecycle_245",
+    "notify_209"
+   ],
+   "what": "members may end coaching through the server function"
+  },
+  {
+   "id": "X08",
+   "domain": "4-cancellation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.end_coaching_for_subscription(uuid,text)",
+   "old": "  IF p_by IS NULL OR p_by NOT IN ('billing', 'client') THEN",
+   "new": "  IF p_by IS NULL THEN",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "an unknown actor label is accepted"
+  },
+  {
+   "id": "J01",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/redirect_guard.mjs",
+   "old": "if (!/^[\\x21-\\x7e]+$/.test(candidate) || candidate.includes('\\\\')) return false;",
+   "new": "",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "whitespace / control / backslash no longer refused"
+  },
+  {
+   "id": "J02",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/redirect_guard.mjs",
+   "old": "    return u.origin === o && !u.username && !u.password;",
+   "new": "    return true;",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "the parsed-origin / credentials check is dropped"
+  },
+  {
+   "id": "J03",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/redirect_guard.mjs",
+   "old": "    const prefixed = candidate === o || candidate.startsWith(`${o}/`)",
+   "new": "    const prefixed = candidate.startsWith(o)",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "prefix without a delimiter (12circle.app.evil.com)"
+  },
+  {
+   "id": "J04",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/redirect_guard.mjs",
+   "old": "  if (u.protocol !== 'https:' && !(allowLoopbackHttp && loopback && u.protocol === 'http:')) return null;",
+   "new": "  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "plain http origins accepted from configuration"
+  },
+  {
+   "id": "J05",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/redirect_guard.mjs",
+   "old": "    if (o && (p === o || p === `${o}/`)) out.add(o);",
+   "new": "    if (o) out.add(o);",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "a configured entry with a path or query widens the list"
+  },
+  {
+   "id": "J06",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/create-checkout/index.ts",
+   "old": "    const cancel = safeRedirect(cancelUrl, `${APP_ORIGIN}/payment-cancel`, REDIRECT_ORIGINS);",
+   "new": "    const cancel = cancelUrl ?? `${APP_ORIGIN}/payment-cancel`;",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "cancelUrl reaches Stripe unvalidated again"
+  },
+  {
+   "id": "J07",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/create-checkout/index.ts",
+   "old": "      const ret = safeRedirect(returnUrl, success, REDIRECT_ORIGINS);",
+   "new": "      const ret = returnUrl ?? success;",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "embedded returnUrl reaches Stripe unvalidated again"
+  },
+  {
+   "id": "J08",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/create-portal-session/index.ts",
+   "old": "      return_url: safeRedirect(returnUrl, `${APP_ORIGIN}/account`, REDIRECT_ORIGINS),",
+   "new": "      return_url: returnUrl ?? `${APP_ORIGIN}/account`,",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "portal returnUrl unvalidated again"
+  },
+  {
+   "id": "J09",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/stripe-connect/index.ts",
+   "old": "      const back = safeRedirect(returnUrl, `${APP_URL}/#/coach-payments`, REDIRECT_ORIGINS);",
+   "new": "      const back = returnUrl ?? `${APP_URL}/#/coach-payments`;",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "Connect returnUrl unvalidated again"
+  },
+  {
+   "id": "J10",
+   "domain": "3-reconciliation",
+   "type": "js",
+   "file": "supabase/functions/stripe-webhook/index.ts",
+   "old": "        if (matched.length === 0) {\n          await review('unknown_subscription');",
+   "new": "        if (false) {\n          await review('unknown_subscription');",
+   "tests": [
+    "supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"
+   ],
+   "what": "unknown live subscriptions acknowledged with nothing recorded (R2-8 back)"
+  },
+  {
+   "id": "J11",
+   "domain": "3-reconciliation",
+   "type": "js",
+   "file": "supabase/functions/stripe-webhook/index.ts",
+   "old": "          if (reviewError) throw new Error(`record subscription review failed: ${reviewError.message ?? reviewError}`);",
+   "new": "",
+   "tests": [
+    "supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"
+   ],
+   "what": "a failed review write answers 200"
+  },
+  {
+   "id": "J12",
+   "domain": "3-reconciliation",
+   "type": "js",
+   "file": "supabase/functions/stripe-webhook/index.ts",
+   "old": "            if (sold.size > 0 && odd) {",
+   "new": "            if (false) {",
+   "tests": [
+    "supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"
+   ],
+   "what": "unexpected platform prices never flagged"
+  },
+  {
+   "id": "J13",
+   "domain": "1-payment-lifecycle",
+   "type": "js",
+   "file": "supabase/functions/stripe-webhook/index.ts",
+   "old": "          update = update.neq('status', 'canceled');",
+   "new": "",
+   "tests": [
+    "supabase/tests/functions/stripe_webhook_subscription_events.test.mjs"
+   ],
+   "what": "K-23: a late updated event un-cancels a canceled subscription"
+  },
+  {
+   "id": "J14",
+   "domain": "4-cancellation",
+   "type": "js",
+   "file": "supabase/functions/stripe-webhook/index.ts",
+   "old": "            if (endError) throw new Error(`end coaching relationship failed: ${endError.message ?? endError}`);",
+   "new": "",
+   "tests": [
+    "supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"
+   ],
+   "what": "a failed end-of-coaching write answers 200 (notice lost)"
+  },
+  {
+   "id": "J15",
+   "domain": "4-cancellation",
+   "type": "js",
+   "file": "supabase/functions/cancel-subscription/index.ts",
+   "old": "          return json({ error: 'Could not record the cancellation. Try again.' }, 500);",
+   "new": "          return json({ ok: true, endsAt: scheduled.endsAt });",
+   "tests": [
+    "supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"
+   ],
+   "what": "a failed schedule write reports ok"
+  },
+  {
+   "id": "J16",
+   "domain": "4-cancellation",
+   "type": "js",
+   "file": "supabase/functions/cancel-subscription/index.ts",
+   "old": "        p_subscription: sub.id, p_by: 'client',",
+   "new": "        p_subscription: sub.id, p_by: 'billing',",
+   "tests": [
+    "supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs",
+    "supabase/tests/functions/cancel_label.test.mjs"
+   ],
+   "what": "the client's own end is labelled billing"
+  },
+  {
+   "id": "J17",
+   "domain": "1-payment-lifecycle",
+   "type": "js",
+   "file": "supabase/functions/cancel-subscription/index.ts",
+   "old": "    if (sub.user_id !== user.id) return json({ error: 'Forbidden' }, 403);",
+   "new": "",
+   "tests": [
+    "supabase/tests/functions/cancel_label.test.mjs"
+   ],
+   "what": "a member cancels someone else's subscription"
+  },
+  {
+   "id": "X09",
+   "domain": "4-cancellation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.end_coaching_for_subscription(uuid,text)",
+   "old": "                AND o.status IN ('active', 'trialing', 'past_due')\n",
+   "new": "                AND false\n",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "W1-6: an old subscription's end ends coaching a live one pays for"
+  },
+  {
+   "id": "X10",
+   "domain": "4-cancellation",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop trigger trg_subscription_coaching_end_reset on public.subscriptions",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "W1-1: a withdrawn-then-repeated cancellation is never told again"
+  },
+  {
+   "id": "X11",
+   "domain": "4-cancellation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.schedule_coaching_end(uuid,timestamp with time zone)",
+   "old": "  UPDATE public.subscriptions SET coaching_end_noticed_for = v_key WHERE id = p_subscription;",
+   "new": "",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "W1-1: the notice key is never recorded (every report notifies)"
+  },
+  {
+   "id": "R10",
+   "domain": "3-reconciliation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.record_subscription_review(text,text,text,timestamp with time zone,text,text,text,text,jsonb)",
+   "old": "                                     OR (p_reason = 'unknown_subscription' AND v_live)\n                                   THEN 'open' ELSE state END,",
+   "new": "                                   THEN 'open' ELSE state END,",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "W1-8: a once-matched subscription billed again stays hidden"
+  },
+  {
+   "id": "J18",
+   "domain": "4-cancellation",
+   "type": "js",
+   "file": "supabase/functions/stripe-webhook/index.ts",
+   "old": "          if (fields.cancel_at_period_end === true) {",
+   "new": "          if (false) {",
+   "tests": [
+    "supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"
+   ],
+   "what": "W1-1: the webhook never tells the coach (Portal cancels silent)"
+  },
+  {
+   "id": "J19",
+   "domain": "3-reconciliation",
+   "type": "js",
+   "file": "supabase/functions/stripe-webhook/index.ts",
+   "old": "      case 'customer.subscription.created':     // WP1 review W1-3: a subscription made live outside checkout\n",
+   "new": "",
+   "tests": [
+    "supabase/tests/functions/payment_lifecycle_r2_8_r2_9.test.mjs"
+   ],
+   "what": "W1-3: created events acknowledged with nothing recorded"
+  },
+  {
+   "id": "J20",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/redirect_guard.mjs",
+   "old": "    if (u.pathname.startsWith('//')) return false;",
+   "new": "",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "W1-10: '//' paths accepted"
+  },
+  {
+   "id": "J21",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/redirect_guard.mjs",
+   "old": "    const o = bareOrigin(p, { allowLoopbackHttp: !live });",
+   "new": "    const o = bareOrigin(p, { allowLoopbackHttp: true });",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "W1-10: http loopback accepted with a live key"
+  },
+  {
+   "id": "J22",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/create-checkout/index.ts",
+   "old": "    const success = safeRedirect(successUrl, `${APP_ORIGIN}/payment-success`, REDIRECT_ORIGINS);",
+   "new": "    const success = safeRedirect(successUrl, 'https://12circle.app/payment-success', REDIRECT_ORIGINS);",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "W1-11: the fallback ignores APP_URL (staging -> production)"
+  },
+  {
+   "id": "X12",
+   "domain": "4-cancellation",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.end_coaching_for_subscription(uuid,text)",
+   "old": "                AND o.status IN ('active', 'trialing', 'past_due')\n",
+   "new": "                AND o.status IN ('active', 'trialing', 'past_due', 'unpaid')\n",
+   "harness": [
+    "payment_lifecycle_245"
+   ],
+   "what": "W2-3: an unpaid subscription keeps unpaid coaching alive"
+  },
+  {
+   "id": "J23",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/redirect_guard.mjs",
+   "old": "    if (/%2f|%5c/i.test(u.pathname)) return false;",
+   "new": "",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "W2-6: encoded slashes in the path accepted"
+  }
+ ]
 }
