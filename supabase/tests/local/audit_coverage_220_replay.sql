@@ -113,7 +113,7 @@ begin
 
   -- ── payments ─────────────────────────────────────────────────────────────────────────────
   n0 := pg_temp.n('payments.status');
-  insert into public.payments(user_id,kind,amount_cents,status) values (C,'coach_package',5000,'pending') returning id into pid;
+  insert into public.payments(user_id,kind,amount_cents,status) values (C,'package',5000,'pending') returning id into pid;
   n1 := pg_temp.n('payments.status');
   insert into res values ('A11 checkout''s pending payment row emits nothing (negative control)', n1 = n0, 'n='||(n1-n0));
   update public.payments set status='paid' where id=pid;
