@@ -172,6 +172,10 @@
         "221": {
           "reason": "Architecture review R3-7/R3-19: 46 indexes on foreign keys read by a hot app query or an RLS predicate (messages, inbox, set logs, calls, slots, programme, community, payments, checkout ledger). Indexes only.",
           "gate": "Phase 5 hardening batch. Owner/admin: run the header's read-only pg_indexes query on QA first (out-of-band indexes may exist under other names) and build each index CONCURRENTLY out of band before applying. QA and production application NOT approved."
+        },
+        "222": {
+          "reason": "Architecture review R3-11: eleven lifecycle value CHECKs (relationship status/activated_by/cancelled_by, call status, payment status/kind, subscription status/kind, assignment status, class booking status, exercise submission_status), all NOT VALID; sets derived from the code's writers (cited in the header). canceled/cancelled recorded, not normalised.",
+          "gate": "Phase 5 hardening batch. BEFORE APPLY the owner/admin runs the header's READ-ONLY distinct-value query on QA; any value outside a set blocks the apply (NOT VALID still re-checks every later UPDATE of a legacy row). VALIDATE CONSTRAINT only after that. QA and production application NOT approved."
         }
       }
     }
