@@ -212,6 +212,8 @@ begin
   perform pg_temp.inv('ED-3 an author cannot create its exercise with AI confidence 100 (AI-coach certified) (FAILS before 222)', r = '42501', r);
   r := pg_temp.probe(D, format(ins, ',content_status,human_reviewed', 'a2210000-0000-0000-0000-0000000ed004', D, 'sp221 forged', ',''approved'',true'));
   perform pg_temp.inv('ED-4 a client cannot create a reviewed exercise either (FAILS before 222)', r = '42501', r);
+  r := pg_temp.probe(A, format(ins, ',content_version', 'a2210000-0000-0000-0000-0000000ed008', A, 'sp221 forged', ',7'));
+  perform pg_temp.inv('ED-4b an author cannot create its exercise at a later content version (FAILS before 222)', r = '42501', r);
   r := pg_temp.act(A, format(ins, '', 'a2210000-0000-0000-0000-0000000ed005', A, 'sp221 plain', ''));
   perform pg_temp.inv('ED-5 control: an author creates a plain exercise (defaults)', r = 'ok:1', r);
   r := pg_temp.probe(A, 'update public.custom_exercises set human_reviewed = true where id = ''a2210000-0000-0000-0000-0000000ed005''');

@@ -200,6 +200,8 @@ begin
   execute 'create policy "sp220 broad update (test only)" on storage.objects for update to authenticated using (bucket_id = ''exercise-media'') with check (bucket_id = ''exercise-media'')';
   r := pg_temp.probe(B, pg_temp.s_up(EM, 'published/'||id2||'/vX/evil.jpg', B));
   perform pg_temp.inv('S1-F under a bucket-wide permissive write policy another coach still cannot sign for published/', r <> 'ok:1', r);
+  r := pg_temp.probe(A, pg_temp.s_mv(EM, 'exercises/'||id2||'/spare.jpg', EM, 'published/'||id2||'/vX/spare.jpg', A));
+  perform pg_temp.inv('S1-F2 under a bucket-wide permissive update policy the author still cannot move an object into published/', r <> 'ok:1', r);
   r := pg_temp.probe(B, pg_temp.s_up(EM, 'exercises/'||id3||'/broad.jpg', B));
   perform pg_temp.inv('S1-F control: that broad policy really is in force elsewhere in the bucket', r = 'ok:1', r);
   execute 'drop policy "sp220 broad write (test only)" on storage.objects';
@@ -230,6 +232,9 @@ begin
   perform pg_temp.inv('S2-9 control: X3''s own correct copy registers', r = 'ok:1', r);
   r := pg_temp.svc(format(reg, id3, 'exercises/'||id3||'/missing.jpg', 'v9', 'published/'||id3||'/v9/missing.jpg', A));
   perform pg_temp.inv('S2-10 a copy that was never made (no object) is refused', r = '55000', r);
+  insert into storage.objects(bucket_id,name,owner_id,version) values (EM, 'exercises/'||id3||'/image-2.jpg', A::text, 'v2-x3');
+  r := pg_temp.svc(format(reg, id3, 'exercises/'||id3||'/image-2.jpg', 'v2-x3', 'published/'||id3||'/v2-x3/image-2.jpg', A));
+  perform pg_temp.inv('S2-10b the source is current but the copy was never made: refused', r = '55000', r);
   r := pg_temp.svc(format(reg, id3, src3, '../x', 'published/'||id3||'/../x/image-1.jpg', A));
   perform pg_temp.inv('S2-11 a version that is not a plain token is refused', r = '22023', r);
   r := pg_temp.probe(A, 'select count(*) from public.exercise_media_copies');
