@@ -1,16 +1,16 @@
--- Migration 222. award_points / penalize_points pay the server's points for the action, under the
+-- Migration 237. award_points / penalize_points pay the server's points for the action, under the
 -- action's own key, and only for the caller's own evidence in the state the action needs.
 -- (Phase 5 scoring workstream. Closes the decision-free part of REVIEW_3 D1 (P0: client-chosen points),
 --  D5 (attend_session paid for cancelled calls), S-04 (event_attend / attend_session accepted any
 --  status), S-06 (challenge_complete checked participation only), and P4 G01/G13/V01/V02/X03.)
 --
--- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under environments.qa.pending["222"].
+-- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under environments.qa.pending["237"].
 -- Depends on: 035 (award_points, score tables), 054 + 216 (penalize_points), 205 (event check-in is
 --   the host's), 206 + 211 (coaching calls: parties fixed, client books slots, coach completes),
---   207 + 215 (workout session lifecycle is the server's), 217 (client action items), 221 (the
+--   207 + 215 (workout session lifecycle is the server's), 217 (client action items), 236 (the
 --   minimum-app-build gate, called first; OFF by default).
 --
--- THE DEFECT (supabase/tests/local/scoring_integrity_220_225_replay.sql, rows A01-A11, W01-W05, N01-N03,
+-- THE DEFECT (supabase/tests/local/scoring_integrity_235_240_replay.sql, rows A01-A11, W01-W05, N01-N03,
 --   HB1-HB2, C01, E01-E02, G01-G03, I01, B01-B04, P01-P03; every refusal row FAILs on 000-219):
 --   award_points(p_category, p_action, p_points, p_ref_type, p_ref_id, p_dedup_key) is granted to
 --   every signed-in member and trusts all six arguments: the points (1,000,000 in one call), the
@@ -143,7 +143,7 @@ BEGIN
   IF v_uid IS NULL OR p_points IS NULL OR p_points <= 0 THEN
     RETURN 0;
   END IF;
-  PERFORM public.assert_supported_app_build();             -- 221: a no-op unless the owner enforces it
+  PERFORM public.assert_supported_app_build();             -- 236: a no-op unless the owner enforces it
 
   SELECT * INTO v_rule FROM public.score_rules r WHERE r.action = p_action AND NOT r.is_penalty;
   IF NOT FOUND THEN
@@ -339,7 +339,7 @@ declare
   v_rank   text;
 begin
   if v_uid is null or p_points is null or p_points <= 0 then return 0; end if;
-  perform public.assert_supported_app_build();             -- 221: a no-op unless the owner enforces it
+  perform public.assert_supported_app_build();             -- 236: a no-op unless the owner enforces it
 
   select * into v_rule from public.score_rules r where r.action = p_action and r.is_penalty;
   if not found then
@@ -347,7 +347,7 @@ begin
   end if;
   perform pg_advisory_xact_lock(hashtextextended('award_points:' || v_uid::text, 0));
 
-  -- 222: the rule's size, the rule's category, and no caller key (a penalty cannot occupy an award's key).
+  -- 237: the rule's size, the rule's category, and no caller key (a penalty cannot occupy an award's key).
   insert into public.score_events (user_id, category, action, points, dedup_key)
     values (v_uid, v_rule.category, v_rule.action, -v_rule.points, null);
 
@@ -380,7 +380,7 @@ end;
 $function$;
 
 COMMENT ON TABLE public.score_rules IS
-  '222: the app''s own scoring values (score_engine.dart), read by award_points/penalize_points so the '
+  '237: the app''s own scoring values (score_engine.dart), read by award_points/penalize_points so the '
   'client no longer chooses points, category or key. Values are R-RM3-01 (owner); changing a row changes '
   'what every build is paid.';
 

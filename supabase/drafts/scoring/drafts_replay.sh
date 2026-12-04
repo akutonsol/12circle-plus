@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Scoring DRAFTS harness (PROV-SCORING-A v4, B, F05 A/B/C, workout-logs S-07 B). LOCAL EVIDENCE ONLY.
-# Each draft is applied to a throwaway copy of $QAX_DB, which must be a loopback replay built through 225
-# (supabase/tests/local/scoring_integrity_220_225_replay.sh --build 225). Nothing here is a migration.
-#   QAX_DB=<db through 225> drafts_replay.sh       exit 0 all PASS, 1 a FAIL, 2 credential set, 3 no server, 5 psql
+# Each draft is applied to a throwaway copy of $QAX_DB, which must be a loopback replay built through 240
+# (supabase/tests/local/scoring_integrity_235_240_replay.sh --build 240). Nothing here is a migration.
+#   QAX_DB=<db through 240> drafts_replay.sh       exit 0 all PASS, 1 a FAIL, 2 credential set, 3 no server, 5 psql
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 for v in QA_DB_URL QA_DIRECT_DB_URL QA_URL QA_SERVICE QA_ANON QA_SERVICE_ROLE_KEY SUPABASE_SERVICE_ROLE_KEY DATABASE_URL SUPABASE_DB_URL; do
   [[ -n "${!v:-}" ]] && { echo "refusing: $v is set" >&2; exit 2; }
 done
 PSQL=(psql -h 127.0.0.1 -p "${QAX_PGPORT:-55433}" -U postgres -X -tA -q)
-DB="${QAX_DB:?set QAX_DB to a replay built through 225}"; C="${DB}_draft_$$"
+DB="${QAX_DB:?set QAX_DB to a replay built through 240}"; C="${DB}_draft_$$"
 "${PSQL[@]}" -c 'select 1' postgres >/dev/null 2>&1 || { echo "NO-SERVER" >&2; exit 3; }
-[[ "$("${PSQL[@]}" -c "select to_regclass('public.score_rules') is not null and exists (select 1 from information_schema.columns where table_name='workout_logs' and column_name='session_id')" "$DB")" == t ]] || { echo "BASE|$DB is not built through 225" >&2; exit 3; }
+[[ "$("${PSQL[@]}" -c "select to_regclass('public.score_rules') is not null and exists (select 1 from information_schema.columns where table_name='workout_logs' and column_name='session_id')" "$DB")" == t ]] || { echo "BASE|$DB is not built through 240" >&2; exit 3; }
 trap '"${PSQL[@]}" -c "drop database if exists $C" postgres >/dev/null 2>&1' EXIT
 all=""
 run(){ # label, sql file, psql vars..., -- drafts...
@@ -24,7 +24,7 @@ run(){ # label, sql file, psql vars..., -- drafts...
 }
 run "A v4"        a4_replay.sql            -- PROV_SCORING_A_v4_award_action.sql
 run "A v4 + B"    b_replay.sql             -- PROV_SCORING_A_v4_award_action.sql PROV_SCORING_B_revoke_client_awards.sql
-run "S-07 A (225)" s07b_replay.sql -v variant=A --
+run "S-07 A (240)" s07b_replay.sql -v variant=A --
 run "S-07 B"      s07b_replay.sql -v variant=B -- PROV_WORKOUT_LOGS_SESSIONLESS_B_refuse.sql
 run "F05 none"    f05_replay.sql  -v variant=none --
 run "F05 A"       f05_replay.sql  -v variant=A -- PROV_F05_A_coach_or_admin.sql

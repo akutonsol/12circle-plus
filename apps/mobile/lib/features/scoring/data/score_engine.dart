@@ -51,7 +51,7 @@ class ScoreEngine {
       // Rule O: scoring never blocks the user action, but a sanctioned
       // swallow that records is an engineering decision and one that does
       // not is an outage nobody will ever see. Behaviour is unchanged.
-      // OD-24 · the server retired this build (221): say so over the app.
+      // OD-24 · the server retired this build (236): say so over the app.
       noteAppUpdateRequired(e);
       reportError('ScoreEngine._award', e,
           null, <String, Object?>{'category': category, 'action': action});

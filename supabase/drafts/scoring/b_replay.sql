@@ -1,4 +1,4 @@
--- PROV-SCORING-B (draft) rows. Run on 000-225 + A v4 + B. ROLLED BACK.
+-- PROV-SCORING-B (draft) rows. Run on 000-240 + A v4 + B. ROLLED BACK.
 \ir _helpers.sql
 do $$
 declare

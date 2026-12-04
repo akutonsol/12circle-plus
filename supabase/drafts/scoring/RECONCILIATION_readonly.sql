@@ -1,8 +1,8 @@
 -- SCORING RECONCILIATION -- a READ-ONLY report (Phase 5 scoring workstream, OD-22 item g / h).
 -- It recomputes what server-side evidence supports and compares it with what is stored. It writes NOTHING:
 -- the whole report runs inside a READ ONLY transaction that is rolled back, and it creates no object.
--- It needs no migration from this branch: the app's scoring rules (score_engine.dart, = 222's score_rules)
--- are inlined below, so it runs on a database at 192 (QA today) as well as on 225.
+-- It needs no migration from this branch: the app's scoring rules (score_engine.dart, = 237's score_rules)
+-- are inlined below, so it runs on a database at 192 (QA today) as well as on 240.
 --
 -- Running it on QA or production is a READ of live data: it needs its own authorization (owner), a
 -- rotated read-only credential, and no other live-qa job running. Output identifies members by user_id
@@ -11,7 +11,7 @@
 --   psql -X -tA -v top=25 -f RECONCILIATION_readonly.sql <db>
 -- Output lines:  SECTION|metric|value   and   MEMBER|user_id|stored_lifetime|event_sum|supported|unsupported_events|reasons
 --
--- What "supported" means (the decision-free evidence of 222, applied to history):
+-- What "supported" means (the decision-free evidence of 237, applied to history):
 --   * the action exists in the app's rules and the event carries the rule's points;
 --   * a referenced action's row still exists, is the member's, and is in the required state today
 --     (completed session; own meal; own habit; own check-in for that week; registration checked in and not

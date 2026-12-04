@@ -1,12 +1,12 @@
--- Migration 225. "A workout done" is one workout_logs row per workout session, and the server writes it
+-- Migration 240. "A workout done" is one workout_logs row per workout session, and the server writes it
 -- when the session completes. (Phase 5 review R3-8, the decision-free derivation; REVIEW_3 W18 class.)
 --
--- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under environments.qa.pending["225"].
+-- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under environments.qa.pending["240"].
 -- Depends on: 000/003 (workout_logs, "users manage own workout logs" FOR ALL), 207 + 215 (the session
 --   lifecycle is the server's: started_at / completed_at / duration_seconds are stamped by the server,
---   one in-progress session per member), 222 (scoring does not read workout_logs; nothing here pays).
+--   one in-progress session per member), 237 (scoring does not read workout_logs; nothing here pays).
 --
--- THE DEFECT (supabase/tests/local/scoring_integrity_220_225_replay.sql, rows WL1-WL7)
+-- THE DEFECT (supabase/tests/local/scoring_integrity_235_240_replay.sql, rows WL1-WL7)
 --   Finishing a workout is four independent client writes (active_workout_screen.dart _completeWorkout:
 --   logWorkout INSERT, completeSession UPDATE, award_points, daily_scores upsert). workout_logs -- what
 --   the streak, the weekly count, the totals, insights, the coach's client detail and the admin metric

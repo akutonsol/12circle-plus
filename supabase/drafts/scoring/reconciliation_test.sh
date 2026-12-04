@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Test of RECONCILIATION_readonly.sql on LOOPBACK copies only. LOCAL EVIDENCE.
-#   QAX_DB=<db through 219> [QAX_DB2=<db through 225>] reconciliation_test.sh
+#   QAX_DB=<db through 219> [QAX_DB2=<db through 240>] reconciliation_test.sh
 # On a copy of the 219 replay it commits a farmed member (client-chosen points, a fake workout, a cancelled call
 # "attended", a timestamp meal) and an honest member, runs the report, and checks it (a) flags exactly the farmed
-# member and the right reasons, (b) writes nothing (score tables byte-identical before/after), (c) runs on 225.
+# member and the right reasons, (b) writes nothing (score tables byte-identical before/after), (c) runs on 240.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 for v in QA_DB_URL QA_DIRECT_DB_URL QA_URL QA_SERVICE QA_ANON QA_SERVICE_ROLE_KEY SUPABASE_SERVICE_ROLE_KEY DATABASE_URL SUPABASE_DB_URL; do
@@ -39,18 +39,18 @@ out=$("${PSQL[@]}" -v top=10 -f "$HERE/RECONCILIATION_readonly.sql" "$C" 2>&1); 
 after=$(sum)
 res=""
 chk(){ if eval "$2"; then res+="PASS|$1"$'\n'; else res+="FAIL|$1 :: $(tr '\n' ' ' <<<"$out" | cut -c1-300)"$'\n'; fi; }
-chk "RC01 the report runs on a 219 database (no 222 objects needed)" '[[ $rc == 0 ]] && ! grep -q ERROR <<<"$out"'
+chk "RC01 the report runs on a 219 database (no 237 objects needed)" '[[ $rc == 0 ]] && ! grep -q ERROR <<<"$out"'
 chk "RC02 it writes nothing (score tables identical before/after)" '[[ "$before" == "$after" ]]'
 chk "RC03 it flags the farmed member and only it" 'grep -q "^MEMBER|$F|" <<<"$out" && ! grep -q "^MEMBER|$H|" <<<"$out"'
 chk "RC04 client-chosen points are reported (points_not_rule)" 'grep -q "^REASON|points_not_rule|1|" <<<"$out"'
 chk "RC05 an attended cancelled call is reported (call_not_completed)" 'grep -q "^REASON|call_not_completed|1|" <<<"$out"'
 chk "RC06 a legacy timestamp meal is reported for review (meal_timestamp_ref)" 'grep -q "^REASON|meal_timestamp_ref|1|" <<<"$out"'
 chk "RC07 the honest member's self-reported award is counted as unverifiable, not unsupported" 'grep -q "^SECTION|events_self_reported_unverifiable|1" <<<"$out"'
-chk "RC08 out-of-bounds daily_scores are sized (223 NOT VALID)" 'grep -q "^SECTION|daily_scores_outside_app_bounds|1" <<<"$out"'
+chk "RC08 out-of-bounds daily_scores are sized (238 NOT VALID)" 'grep -q "^SECTION|daily_scores_outside_app_bounds|1" <<<"$out"'
 chk "RC09 badges earned only by unsupported points are reported" 'n=$(grep "^SECTION|badges_not_supported|" <<<"$out" | cut -d"|" -f3); [[ ${n:-0} -ge 1 ]]'
 if [[ -n "${QAX_DB2:-}" ]]; then
   o2=$("${PSQL[@]}" -f "$HERE/RECONCILIATION_readonly.sql" "$QAX_DB2" 2>&1); r2=$?
-  if [[ $r2 == 0 ]] && ! grep -q ERROR <<<"$o2"; then res+="PASS|RC10 the report runs on a 225 database"$'\n'; else res+="FAIL|RC10 on 225: $o2"$'\n'; fi
+  if [[ $r2 == 0 ]] && ! grep -q ERROR <<<"$o2"; then res+="PASS|RC10 the report runs on a 240 database"$'\n'; else res+="FAIL|RC10 on 240: $o2"$'\n'; fi
 fi
 printf '%s' "$res"; printf '%s\n' "$out" | sed 's/^/  report: /' | head -30
 ! grep -q '^FAIL|' <<<"$res"

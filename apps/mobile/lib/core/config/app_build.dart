@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-/// OD-24 · the minimum-app-build gate (migration 221), app side.
+/// OD-24 · the minimum-app-build gate (migration 236), app side.
 ///
 /// The build number this binary reports to the server in the `x-app-build`
 /// header on every request. It is pubspec.yaml's `+N` (a test keeps them equal);
@@ -19,7 +19,7 @@ const String appBuildHeader = 'x-app-build';
 /// Sent with every Supabase request (Supabase.initialize(headers: ...)).
 const Map<String, String> appBuildHeaders = {appBuildHeader: '$kAppBuild'};
 
-/// SQLSTATE the server raises for an unsupported build (221).
+/// SQLSTATE the server raises for an unsupported build (236).
 const String appUpdateRequiredCode = 'PT426';
 
 /// True once the server has said this build is no longer supported. The app
@@ -39,7 +39,7 @@ bool noteAppUpdateRequired(Object? error) {
 }
 
 /// Asks the server whether this build is still supported (after sign-in: the
-/// function is not granted to anon, 122). A database without migration 221,
+/// function is not granted to anon, 122). A database without migration 236,
 /// a failed read, or a signed-out client changes nothing.
 Future<void> refreshAppVersionPolicy([SupabaseClient? client]) async {
   try {

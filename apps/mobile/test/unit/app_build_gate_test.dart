@@ -1,4 +1,4 @@
-// OD-24 · the minimum-app-build gate, app side (server: migration 221).
+// OD-24 · the minimum-app-build gate, app side (server: migration 236).
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -39,7 +39,7 @@ void main() {
       {'enforced': false, 'min_supported_build': null, 'your_build': kAppBuild, 'supported': true}
     ]);
     expect(appUpdateRequired.value, isFalse);
-    applyAppVersionPolicy([]); // a database without 221 / no row
+    applyAppVersionPolicy([]); // a database without 236 / no row
     applyAppVersionPolicy(null);
     expect(appUpdateRequired.value, isFalse);
     applyAppVersionPolicy([

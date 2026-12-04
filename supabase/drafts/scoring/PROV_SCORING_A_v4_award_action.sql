@@ -5,7 +5,7 @@
 -- Supersedes cplus-run/designs/sql/PROV_SCORING_A_v4.sql (core follow-ups, V06/V07 only) for testing;
 -- the originals are untouched.
 --
--- BUILT ON migrations 220-225 (this branch). 222 already moved the decision-free part of A into the
+-- BUILT ON migrations 235-240 (this branch). 237 already moved the decision-free part of A into the
 -- live award_points: server points and category, the action's own key, the caller's own evidence in the
 -- required state -- including REVIEW_3 D5 (attend_session needs a call the COACH completed: a cancelled
 -- or not-yet-held call never pays) and V07 (book_session needs a call on a slot). A v4 adds the
@@ -13,13 +13,13 @@
 --
 --   award_action(p_action, p_ref)    the app names WHAT happened and WHICH row; nothing else. The server
 --                                    builds the key from its own clock (score_policy.day_clock) and the
---                                    reference, then pays through award_points (222's evidence checks).
+--                                    reference, then pays through award_points (237's evidence checks).
 --                                    The client no longer sends points, category, ref_type or a key, and
---                                    can no longer pick its "device day" inside 222's UTC+-1 window.
+--                                    can no longer pick its "device day" inside 237's UTC+-1 window.
 --   penalize_action(p_action)        the idle penalty through the same rule table.
 --
 -- OWNER PARAMETERS (each is a labelled PLACEHOLDER set to the CURRENT app behaviour, NOT a decision):
---   score_rules.points               R-RM3-01 / OD-22 (points per action)       placeholder: the app's values (222)
+--   score_rules.points               R-RM3-01 / OD-22 (points per action)       placeholder: the app's values (237)
 --   score_rules.daily_cap            R-RM3-01 b (per-action daily cap)           placeholder: NULL = none (today)
 --   score_policy.member_daily_ceiling  R-RM3-01 b (per-member daily ceiling)    placeholder: NULL = none (today)
 --   score_policy.day_clock           R-RM3-01 c (clock / time zone)              placeholder: 'utc' (closest server
@@ -42,7 +42,7 @@
 --   rpc('award_action', {p_action, p_ref}) with p_ref = workout.id / nutrition_logs.id / client_habits.id /
 --   the week's Monday (YYYY-MM-DD) / event id / challenge id / action item id / coaching_calls.id; and
 --   idleTimePenalty calls rpc('penalize_action', {p_action: 'idle_penalty'}). Then the min-build gate
---   (221, OD-24) retires old builds, then PROV-SCORING-B revokes award_points / penalize_points.
+--   (236, OD-24) retires old builds, then PROV-SCORING-B revokes award_points / penalize_points.
 -- Reversible: DROP FUNCTION public.award_action(text,text), public.penalize_action(text),
 --   public.score_party_trusted(text,text,uuid); DROP TABLE public.score_policy; ALTER TABLE public.score_rules
 --   DROP COLUMN daily_cap, DROP COLUMN live_in_app; ALTER TABLE public.user_profiles DROP COLUMN time_zone.
@@ -198,7 +198,7 @@ BEGIN
              '{day}',  to_char(v_day, 'YYYY-MM-DD')),
              '{week}', to_char(date_trunc('week', v_day), 'YYYY-FMMM-FMDD')),
              '{ref}',  coalesce(v_refkey, ''));
-  -- 222 re-checks the evidence, the key and the window, and pays the rule's points once per key.
+  -- 237 re-checks the evidence, the key and the window, and pays the rule's points once per key.
   RETURN public.award_points(v_rule.category, v_rule.action, v_rule.points, v_rule.ref_type,
                              CASE WHEN v_rule.evidence IS NULL THEN NULL ELSE p_ref END, v_key);
 END

@@ -1,9 +1,9 @@
--- Migration 221. A minimum-app-build gate the server can enforce -- OFF, with no threshold set.
+-- Migration 236. A minimum-app-build gate the server can enforce -- OFF, with no threshold set.
 -- (Phase 5 scoring workstream; OWNER_DECISION_REGISTER OD-24: "Minimum-app-version gate (none exists)
 --  -- prerequisite for scoring B and any server contract change".)
 --
--- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under environments.qa.pending["221"].
--- Depends on: nothing but auth.uid() (the shim / Supabase auth schema). Used by 222.
+-- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under environments.qa.pending["236"].
+-- Depends on: nothing but auth.uid() (the shim / Supabase auth schema). Used by 237.
 --
 -- THE GAP: every shipped build calls award_points / penalize_points directly. Moving scoring to a
 --   server-computed contract (PROV-SCORING-A v4) and then revoking the old one (PROV-SCORING-B) needs
@@ -30,7 +30,7 @@
 -- Owner switch (service path, an authorized environment only):
 --   UPDATE public.app_release_policy SET min_supported_build = <N>, enforced = true, updated_at = now();
 -- Rollback: DROP FUNCTION public.assert_supported_app_build(), public.app_version_policy(),
---   public.client_app_build(); DROP TABLE public.app_release_policy (after 222's callers are reverted).
+--   public.client_app_build(); DROP TABLE public.app_release_policy (after 237's callers are reverted).
 
 BEGIN;
 
@@ -125,7 +125,7 @@ GRANT EXECUTE ON FUNCTION public.client_app_build()   TO authenticated;
 GRANT EXECUTE ON FUNCTION public.app_version_policy() TO authenticated;
 
 COMMENT ON TABLE public.app_release_policy IS
-  '221: the minimum app build the server accepts for gated RPCs. OFF by default (enforced=false, '
+  '236: the minimum app build the server accepts for gated RPCs. OFF by default (enforced=false, '
   'min_supported_build NULL). The owner turns it on; the x-app-build header is client-supplied, so this '
   'retires old builds, it does not authenticate them.';
 

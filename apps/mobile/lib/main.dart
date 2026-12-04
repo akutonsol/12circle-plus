@@ -36,7 +36,7 @@ void main() async {
   await Supabase.initialize(
     url: AppConstants.supabaseUrl,
     publishableKey: AppConstants.supabaseAnonKey,
-    // OD-24 · every request says which build sent it (migration 221's gate).
+    // OD-24 · every request says which build sent it (migration 236's gate).
     headers: appBuildHeaders,
   );
   // Whether this build is still supported is asked once somebody is signed in

@@ -1,23 +1,23 @@
--- Migrations 220-225 regression: decision-free scoring integrity (Phase 5 scoring workstream).
+-- Migrations 235-240 regression: decision-free scoring integrity (Phase 5 scoring workstream).
 -- LOCAL REPLAY only (loopback scratch DB). One transaction, always ROLLED BACK.
 --
---   220  score tables are written only by the server (no client INSERT/UPDATE/DELETE/TRUNCATE grant)
---   221  minimum-app-build mechanism, OFF by default (OD-24)
---   222  award_points / penalize_points: points and category come from the server's rule table, the
+--   235  score tables are written only by the server (no client INSERT/UPDATE/DELETE/TRUNCATE grant)
+--   236  minimum-app-build mechanism, OFF by default (OD-24)
+--   237  award_points / penalize_points: points and category come from the server's rule table, the
 --        dedup key must be the action's own key, and an award that names a row must name the
 --        caller's own row in the state the action needs (REVIEW_3 D5, S-04, S-06; P4 G/X rows)
---   223  daily_scores: a day's components stay inside the app's own maxima, the total is their sum,
+--   238  daily_scores: a day's components stay inside the app's own maxima, the total is their sum,
 --        and a member writes only (about) today's row
---   224  challenge participation: a join starts at zero progress, progress is a finite non-negative
+--   239  challenge participation: a join starts at zero progress, progress is a finite non-negative
 --        number, and a participation is not moved to another challenge
---   225  workout_logs: one log per workout session, bound by the server, written by the server when
+--   240  workout_logs: one log per workout session, bound by the server, written by the server when
 --        the session completes, never rewritten (review R3-8)
 --   R3-1 delete-then-redo: deleting evidence and redoing it re-opens no award (rows DR1-DR4)
 --
 -- Every client call is issued as `authenticated` with JWT claims (RLS on), in the shipped app's
 -- own shape where it has one (score_engine.dart, cited per row), including the LEGACY shapes of
 -- builds before E4 (meal_log with a timestamp reference, book_session with the slot id).
--- On 000-219 the refusal rows FAIL: that is the reproduction. On 000-225 every row PASSes.
+-- On 000-219 the refusal rows FAIL: that is the reproduction. On 000-240 every row PASSes.
 -- Output: `PASS|id|detail` or `FAIL|id|detail` per assertion.
 
 \set ON_ERROR_STOP off
@@ -110,7 +110,7 @@ insert into public.challenges(id,coach_id,title,type,target_value,status) values
   ('a2200000-0000-0000-0000-00000000cc02','a2200000-0000-0000-0000-0000000000c1','Steps','steps',10000,'active');
 
 -- ============================================================================================
--- 222 · award_points: the server's points, the action's own key, the caller's own evidence
+-- 237 · award_points: the server's points, the action's own key, the caller's own evidence
 -- ============================================================================================
 do $$
 declare
@@ -301,7 +301,7 @@ begin
   insert into res values ('G02 challenge_complete needs the participation to reach the challenge''s target, not just exist (S-06, X03)', r like '42501%', r);
   r := pg_temp.aw(M2, 'challenges', 'challenge_complete', 100, 'challenge', CH2::text, 'challenge_done:'||CH2);
   insert into res values ('G03 challenge_complete pays at the target (positive control)', r = 'ok:100', r);
-  -- G04 a participation row with NaN progress written before 224 (224's CHECK is NOT VALID, so such rows
+  -- G04 a participation row with NaN progress written before 239 (239's CHECK is NOT VALID, so such rows
   -- may exist): NaN sorts above every number, and must still not count as "at target"
   -- (the migration's own constraint text is put back verbatim, so a mutated constraint stays mutated)
   select pg_get_constraintdef(oid) into x from pg_constraint
@@ -382,7 +382,7 @@ begin
 end $$;
 
 -- ============================================================================================
--- 221 · minimum app build (OFF by default)
+-- 236 · minimum app build (OFF by default)
 -- ============================================================================================
 do $$
 declare
@@ -424,7 +424,7 @@ begin
 end $$;
 
 -- ============================================================================================
--- 223 · daily_scores
+-- 238 · daily_scores
 -- ============================================================================================
 do $$
 declare
@@ -433,7 +433,7 @@ declare
   r text; r2 text; r3 text; x text;
   today text := pg_temp.d(0);
 begin
-  -- history row (as before 223) is left alone
+  -- history row (as before 238) is left alone
   insert into public.daily_scores(user_id,score_date,workout_points,total_score) values (M, (now() at time zone 'UTC')::date - 400, 30, 30);
   -- D01 REVIEW_3 D9: own total 999999, shown to the coach
   r := pg_temp.run_as(M, format($q$insert into public.daily_scores(user_id,score_date,total_score) values (%L,%L,999999) returning total_score::text$q$, M, today));
@@ -469,7 +469,7 @@ begin
 end $$;
 
 -- ============================================================================================
--- 224 · challenge participation
+-- 239 · challenge participation
 -- ============================================================================================
 do $$
 declare
@@ -496,7 +496,7 @@ begin
 end $$;
 
 -- ============================================================================================
--- 225 · workout_logs follow the server-owned session (review R3-8)
+-- 240 · workout_logs follow the server-owned session (review R3-8)
 -- ============================================================================================
 do $$
 declare
@@ -556,7 +556,7 @@ begin
 end $$;
 
 -- ============================================================================================
--- 220 · score tables are the server's (last: the TRUNCATE probe would empty them)
+-- 235 · score tables are the server's (last: the TRUNCATE probe would empty them)
 -- ============================================================================================
 do $$
 declare

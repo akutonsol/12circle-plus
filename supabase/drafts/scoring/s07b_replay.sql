@@ -1,4 +1,4 @@
--- PROV-WORKOUT-LOGS-SESSIONLESS-B (draft) rows. Run on 000-225 (+ the variant, or not: -v variant=A|B). ROLLED BACK.
+-- PROV-WORKOUT-LOGS-SESSIONLESS-B (draft) rows. Run on 000-240 (+ the variant, or not: -v variant=A|B). ROLLED BACK.
 \ir _helpers.sql
 select set_config('s07.variant', :'variant', true);
 do $$

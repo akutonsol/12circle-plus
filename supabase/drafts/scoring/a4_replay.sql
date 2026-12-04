@@ -1,4 +1,4 @@
--- PROV-SCORING-A v4 (draft) rows. Run on 000-225 + PROV_SCORING_A_v4_award_action.sql. ROLLED BACK.
+-- PROV-SCORING-A v4 (draft) rows. Run on 000-240 + PROV_SCORING_A_v4_award_action.sql. ROLLED BACK.
 -- Output PASS|id|detail / FAIL|id|detail. Parameter rows set score_policy / score_rules inside the
 -- transaction (as the owner would on the service path) and put the placeholder back.
 \ir _helpers.sql
@@ -39,7 +39,7 @@ begin
   select dedup_key into x from public.score_events where user_id=M and action='protein_goal';
   insert into res values ('AV03 a self-reported award pays the rule''s points once per server day under the app''s key', r='ok:15' and r2='ok:0' and r3 like '22023%' and x = 'protein:'||to_char((now() at time zone 'UTC')::date,'YYYY-MM-DD'), r||' / '||r2||' / '||r3||' key='||x);
   r := pg_temp.act(M,'workout_complete','wk-x'); r2 := pg_temp.act(M,'workout_complete','wk-none');
-  insert into res values ('AV04 workout_complete: own completed session +25; none 42501 (222 evidence)', r='ok:25' and r2 like '42501%', r||' / '||r2);
+  insert into res values ('AV04 workout_complete: own completed session +25; none 42501 (237 evidence)', r='ok:25' and r2 like '42501%', r||' / '||r2);
   r := pg_temp.act(M,'book_session',c_book::text); r2 := pg_temp.act(M,'book_session',c_canc::text);
   select dedup_key into x from public.score_events where user_id=M and action='book_session';
   insert into res values ('AV05 book_session by call id pays under the slot key the app always used; a cancelled call refused', r='ok:15' and r2 like '42501%' and x='book:'||slot1, r||' / '||r2||' key='||x);
@@ -94,7 +94,7 @@ begin
   update public.app_release_policy set enforced=true, min_supported_build=9;
   r := pg_temp.run_as(M, $q$select public.award_action('habits_all')::text$q$, '{"x-app-build":"8"}');
   update public.app_release_policy set enforced=false, min_supported_build=null;
-  insert into res values ('AV17 the 221 gate applies to award_action (old build refused PT426 when the owner enforces)', r like 'PT426%', r);
+  insert into res values ('AV17 the 236 gate applies to award_action (old build refused PT426 when the owner enforces)', r like 'PT426%', r);
 end $$;
 select (case when ok then 'PASS' else 'FAIL' end)||'|'||id||'|'||coalesce(detail,'') from res order by id;
 rollback;

@@ -1,11 +1,11 @@
--- Migration 224. A challenge participation starts at zero, its progress is a real number, and it is not
+-- Migration 239. A challenge participation starts at zero, its progress is a real number, and it is not
 -- moved to another challenge or back-dated. (Phase 5 scoring workstream; P4 X03, S-06 support.)
 --
--- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under environments.qa.pending["224"].
--- Depends on: 001 (challenge_participants, "users manage own participation" FOR ALL), 222 (whose
+-- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under environments.qa.pending["239"].
+-- Depends on: 001 (challenge_participants, "users manage own participation" FOR ALL), 237 (whose
 --   challenge_complete evidence -- progress at the challenge's target -- this keeps meaningful).
 --
--- THE DEFECT (supabase/tests/local/scoring_integrity_220_225_replay.sql, rows J01-J05)
+-- THE DEFECT (supabase/tests/local/scoring_integrity_235_240_replay.sql, rows J01-J05)
 --   A member writes its own participation freely: it joins a challenge already at (or past) the
 --   target, sets progress to NaN (numeric NaN sorts above every number, so "progress >= target" is
 --   TRUE), negative or Infinity, moves the row to another challenge, and back-dates joined_at.
