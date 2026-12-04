@@ -11,7 +11,7 @@
 --   203 relationship status transitions (parties never write 'suspended'; the client's end is
 --   server-stamped). Independent of 204-219.
 --
--- THE DEFECTS (supabase/tests/local/client_data_access_220_replay.sql; on 000-219 110 rows FAIL)
+-- THE DEFECTS (supabase/tests/local/client_data_access_220_replay.sql; on 000-219 111 rows FAIL)
 --   D1  Eleven read arms are keyed on the row's coach column (or on program authorship) ALONE:
 --       action_items, client_habits, client_nutrition_plans, client_schedules,
 --       coach_video_responses, coaching_calls, communications, goals, workout_feedback,
