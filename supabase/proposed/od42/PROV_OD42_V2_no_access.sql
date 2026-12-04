@@ -1,8 +1,8 @@
 -- PROV_OD42_V2_no_access.sql -- DRAFT for owner decision OD-42. NOT a migration, NOT approved.
 -- Variant V2 (the register's proposed default): once a relationship is no longer ACTIVE -- the client
 -- ended it, or the platform suspended the coach -- the coach reads nothing of the client's keyed rows.
--- Depends on 220 (has_coached() is the hinge every keyed read arm calls). Financial rows unchanged.
--- Rollback: re-run 220's CREATE OR REPLACE FUNCTION public.has_coached block.
+-- Depends on 231 (has_coached() is the hinge every keyed read arm calls). Financial rows unchanged.
+-- Rollback: re-run 231's CREATE OR REPLACE FUNCTION public.has_coached block.
 BEGIN;
 CREATE OR REPLACE FUNCTION public.has_coached(p_client uuid)
 RETURNS boolean

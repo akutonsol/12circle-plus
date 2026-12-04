@@ -1,4 +1,4 @@
--- Client-authored data access audit (Phase 5 WS3, migration 220).
+-- Client-authored data access audit (Phase 5 WS3, migration 231).
 -- LOCAL REPLAY only (loopback scratch DB). One transaction, always ROLLED BACK.
 --
 -- WHAT IT MEASURES. For every table, view, storage bucket and definer function through which a
@@ -30,9 +30,9 @@
 --   psql -v od42=history  (the candidate's behaviour, = draft V1)      S/E keep reading keyed rows
 --   psql -v od42=v3       (draft PROV_OD42_V3_suspended_keeps_history.sql) S reads keyed rows, E none
 -- W (a never-active relationship that ended) is INFO in every mode: a cancelled row with no
--- activated_by is indistinguishable from a pre-193 ended relationship (see the 220 header).
+-- activated_by is indistinguishable from a pre-193 ended relationship (see the 231 header).
 --
--- On 000-219 the D1/D2/D3/D4 rows FAIL: that is the reproduction. On 000-220 every row PASSes.
+-- On 000-219 the D1/D2/D3/D4 rows FAIL: that is the reproduction. On 000-231 every row PASSes.
 -- Output: `PASS|id|detail`, `FAIL|id|detail`, `INFO|M|table|op|state|result`.
 
 \set ON_ERROR_STOP off
@@ -404,7 +404,7 @@ select 'G03 the active coach cannot re-key a client goal to another coach', not 
   from (select pg_temp.probe(k, format($q$update public.goals set coach_id = %L where client_id = %L$q$,
                                        (select k from pairs where st='N'), c)) r from pairs where st='A') t;
 
--- PR (221): the active coach cannot rewrite what the client declares about itself
+-- PR (232): the active coach cannot rewrite what the client declares about itself
 insert into res
 select 'PR0'||x.n||' the active coach cannot rewrite the client''s '||x.what, not pg_temp.wrote(r), r
   from pairs p cross join lateral (values

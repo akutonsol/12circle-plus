@@ -1,8 +1,8 @@
 -- PROV_OD42_V3_suspended_keeps_history.sql -- DRAFT for owner decision OD-42. NOT a migration, NOT approved.
 -- Variant V3: a SUSPENDED coach (a platform action that may be lifted; reinstatement restores the same rows)
 -- keeps reading the rows keyed to it, read-only; a relationship the client (or coach) ENDED gives nothing.
--- Depends on 220 (has_coached() is the hinge). Financial rows unchanged.
--- Rollback: re-run 220's CREATE OR REPLACE FUNCTION public.has_coached block.
+-- Depends on 231 (has_coached() is the hinge). Financial rows unchanged.
+-- Rollback: re-run 231's CREATE OR REPLACE FUNCTION public.has_coached block.
 BEGIN;
 CREATE OR REPLACE FUNCTION public.has_coached(p_client uuid)
 RETURNS boolean

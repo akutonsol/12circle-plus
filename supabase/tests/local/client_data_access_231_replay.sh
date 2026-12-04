@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Runs client_data_access_220_replay.sql (the client-authored data access audit) against a
+# Runs client_data_access_231_replay.sql (the client-authored data access audit) against a
 # LOOPBACK scratch replay. LOCAL EVIDENCE ONLY. Refuses any non-loopback target and any
 # QA/production credential.
 #
-#   client_data_access_220_replay.sh                 run against an existing replay ($QAX_DB, default lr)
-#   client_data_access_220_replay.sh --build NNN     first (re)build $QAX_DB from shim.sql + migrations 000-NNN
+#   client_data_access_231_replay.sh                 run against an existing replay ($QAX_DB, default lr)
+#   client_data_access_231_replay.sh --build NNN     first (re)build $QAX_DB from shim.sql + migrations 000-NNN
 #                                                    (NNN=219: the decision-free rows FAIL, the reproduction;
-#                                                    NNN=220: every row PASSes)
+#                                                    NNN=231: every row PASSes)
 #   OD42=none|history|v3  assert the OD-42 variant too (none: apply supabase/proposed/od42/
 #                      PROV_OD42_V2_no_access.sql first; v3: PROV_OD42_V3_suspended_keeps_history.sql;
 #                      history: the candidate = V1). The draft is applied to $QAX_DB and stays there.
@@ -25,7 +25,7 @@ DB="${QAX_DB:-lr}"
 "${PSQL[@]}" -c 'select 1' postgres >/dev/null 2>&1 || { echo "NO-SERVER|127.0.0.1 unreachable" >&2; exit 3; }
 
 if [[ "${1:-}" == "--build" ]]; then
-  through="${2:?--build needs a migration version, e.g. 220}"
+  through="${2:?--build needs a migration version, e.g. 231}"
   "${PSQL[@]}" -c "drop database if exists $DB" -c "create database $DB" postgres >/dev/null
   "${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$HERE/shim.sql" "$DB" >/dev/null 2>&1 || { echo "BUILD|shim.sql failed" >&2; exit 7; }
   "${PSQL[@]}" -v ON_ERROR_STOP=1 "$DB" >/dev/null <<'SQL' || { echo "BUILD|default privileges failed" >&2; exit 7; }
@@ -56,7 +56,7 @@ if [[ -n "$draft" ]]; then
   echo "VARIANT|OD-42 draft $draft applied to $DB"
 fi
 
-out=$("${PSQL[@]}" -v od42="$variant" -f "$HERE/client_data_access_220_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
+out=$("${PSQL[@]}" -v od42="$variant" -f "$HERE/client_data_access_231_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
 if grep -q 'ERROR' <<<"$out"; then grep 'ERROR' <<<"$out" | head -5 >&2; echo "PSQL-ERROR|a statement outside run_as() failed" >&2; exit 5; fi
 [[ -n "${MATRIX:-}" ]] && printf '%s\n' "$out" | grep -E '^INFO\|' || true
 res=$(printf '%s\n' "$out" | grep -E '^(PASS|FAIL)\|' || true)

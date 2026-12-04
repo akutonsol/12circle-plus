@@ -1,9 +1,9 @@
--- Migration 220. A coach reaches a client's data only through a coaching relationship: a coach that
+-- Migration 231. A coach reaches a client's data only through a coaching relationship: a coach that
 -- never coached the client reads none of it, and only the ACTIVE coach writes any of it.
 -- (Phase 5 WS3 client-authored data access audit; review 1 F5 decision-free half; OD-42 hinge.)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["220"]. Policy, function and trigger changes only; no data change.
+-- environments.qa.pending["231"]. Policy, function and trigger changes only; no data change.
 --
 -- DEPENDS ON (by number): 096 communication engine (communications, create_weekly_review,
 --   send/update_communication), 094/117 weekly_feedback + its integrity trigger, 095 predictions,
@@ -11,7 +11,7 @@
 --   203 relationship status transitions (parties never write 'suspended'; the client's end is
 --   server-stamped). Independent of 204-219.
 --
--- THE DEFECTS (supabase/tests/local/client_data_access_220_replay.sql; on 000-219 111 rows FAIL)
+-- THE DEFECTS (supabase/tests/local/client_data_access_231_replay.sql; on 000-219 111 rows FAIL)
 --   D1  Eleven read arms are keyed on the row's coach column (or on program authorship) ALONE:
 --       action_items, client_habits, client_nutrition_plans, client_schedules,
 --       coach_video_responses, coaching_calls, communications, goals, workout_feedback,
@@ -67,7 +67,7 @@
 -- A former coach's update/send of a review draft now raises 42501 (the app already shows the
 -- failure: coach_program_service.dart sendCommunication / updateCommunication return false).
 --
--- ROLLBACK (exact): re-create each policy below without its 220 conjunct (has_coached() on the
+-- ROLLBACK (exact): re-create each policy below without its 231 conjunct (has_coached() on the
 -- read arms; is_active_coach_of() on the goals / weekly_feedback write arms) -- that is its 000-219
 -- body -- restore create_weekly_review / send_communication /
 -- update_communication from 189, DROP TRIGGER trg_goals_parties_fixed ON public.goals;
@@ -93,7 +93,7 @@ AS $function$
                         AND r.status IN ('active', 'suspended', 'cancelled')));
 $function$;
 COMMENT ON FUNCTION public.has_coached(uuid) IS
-  '220: the caller is the client, or holds a relationship with it that reached the coaching stage '
+  '231: the caller is the client, or holds a relationship with it that reached the coaching stage '
   '(active, suspended, cancelled). Gates every coach_id-keyed READ arm. OD-42 hinge: the drafts in '
   'supabase/proposed/od42/ redefine only this body.';
 REVOKE ALL ON FUNCTION public.has_coached(uuid) FROM PUBLIC, anon;
@@ -258,7 +258,7 @@ BEGIN
   v_brief := public.assemble_weekly_review(p_subject, p_program, p_week);
   IF v_brief->>'status' <> 'ok' THEN RETURN v_brief; END IF;
 
-  -- 220: the draft goes only to someone entitled to the subject (the subject, or an ACTIVE coach).
+  -- 231: the draft goes only to someone entitled to the subject (the subject, or an ACTIVE coach).
   SELECT coach_id INTO v_author FROM public.workout_programs WHERE id = p_program;
   v_coach := CASE
     WHEN v_author IS NOT NULL AND (v_author = p_subject OR EXISTS (
@@ -293,7 +293,7 @@ BEGIN
      SET status = 'sent', approved_by = auth.uid(), approved_at = now(), sent_at = now()
    WHERE id = p_id
      AND ((coach_id = auth.uid()
-           AND (subject_id = auth.uid() OR public.is_active_coach_of(subject_id)))   -- 220
+           AND (subject_id = auth.uid() OR public.is_active_coach_of(subject_id)))   -- 231
           OR EXISTS (SELECT 1 FROM user_profiles
                       WHERE id = auth.uid() AND role IN ('admin', 'content_manager')));
   GET DIAGNOSTICS v_n = ROW_COUNT;
@@ -316,7 +316,7 @@ BEGIN
      SET client_text = p_client_text, coach_text = p_coach_text
    WHERE id = p_id
      AND ((coach_id = auth.uid()
-           AND (subject_id = auth.uid() OR public.is_active_coach_of(subject_id)))   -- 220
+           AND (subject_id = auth.uid() OR public.is_active_coach_of(subject_id)))   -- 231
           OR EXISTS (SELECT 1 FROM user_profiles
                       WHERE id = auth.uid() AND role IN ('admin', 'content_manager')));
   GET DIAGNOSTICS v_n = ROW_COUNT;

@@ -1,17 +1,17 @@
--- Migration 221. A coach cannot rewrite what a client declares about itself: its identity and contact
+-- Migration 232. A coach cannot rewrite what a client declares about itself: its identity and contact
 -- details, its health intake (PAR-Q, medical conditions, injuries, allergies, body metrics, goals), its
 -- consent, and its preferences. (Phase 5 WS3 client-data access audit, coach WRITE paths.)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["221"]. One BEFORE UPDATE trigger on public.user_profiles; no policy,
+-- environments.qa.pending["232"]. One BEFORE UPDATE trigger on public.user_profiles; no policy,
 -- grant or data change.
 --
 -- DEPENDS ON (by number): 015 ("coaches can update client profiles": an active coach may UPDATE its
 --   client's whole profile row), 115 (enforce_profile_privilege pins role, tier, Stripe, email,
 --   ratings, ai_client_summary, assigned_coach_id; apply_parq_risk derives risk from the answers),
---   116 is_admin(). Independent of 193-220.
+--   116 is_admin(). Independent of 193-231.
 --
--- THE DEFECT (supabase/tests/local/client_data_access_220_replay.sql rows PR01-PR05; on 000-220 the
+-- THE DEFECT (supabase/tests/local/client_data_access_231_replay.sql rows PR01-PR05; on 000-231 the
 --   refusal rows FAIL). 015's policy has no column restriction, and 115 pinned only the privilege
 --   columns. So the client's ACTIVE coach rewrites the client's PAR-Q answers (and with them the
 --   server-derived risk level that gates training, 115 Q-4), medical conditions, injuries, food
