@@ -79,8 +79,24 @@ insert into public.coach_client_relationships(coach_id, client_id, status, initi
 select k, k, 'active', 'client' from fx where tag = 'OK_FREE' and false;  -- see SELF below
 insert into auth.users(id, email) values (md5('recon-self')::uuid, 'recon-self@local') on conflict do nothing;
 update public.user_profiles set role = 'coach' where id = md5('recon-self')::uuid;
-insert into public.coach_client_relationships(coach_id, client_id, status, initiated_by)
-values (md5('recon-self')::uuid, md5('recon-self')::uuid, 'active', 'client');
+-- Phase 5 integration: 221 adds coach_client_relationships_two_parties NOT VALID (existing rows are
+-- untouched; new writes are refused). The self-row is a pre-existing legacy row, so it is written
+-- with the check removed and the check is restored with its own definition, still NOT VALID.
+do $$
+declare v_def text;
+begin
+  select pg_get_constraintdef(oid) into v_def from pg_constraint
+   where conrelid = 'public.coach_client_relationships'::regclass
+     and conname = 'coach_client_relationships_two_parties';
+  if v_def is not null then
+    alter table public.coach_client_relationships drop constraint coach_client_relationships_two_parties;
+  end if;
+  insert into public.coach_client_relationships(coach_id, client_id, status, initiated_by)
+  values (md5('recon-self')::uuid, md5('recon-self')::uuid, 'active', 'client');
+  if v_def is not null then
+    execute 'alter table public.coach_client_relationships add constraint coach_client_relationships_two_parties ' || v_def;
+  end if;
+end $$;
 insert into public.subscriptions(user_id, coach_id, kind, status) values (md5('recon-self')::uuid, md5('recon-self')::uuid, 'coach', 'active');
 create table public._recon_fx as select * from fx;
 commit;
