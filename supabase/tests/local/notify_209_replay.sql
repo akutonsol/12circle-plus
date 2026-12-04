@@ -99,8 +99,18 @@ begin
        'trg_notify_coach_on_checkin','trg_notify_on_challenge_join','trg_notify_on_class_booking',
        'trg_notify_on_coach_review','trg_notify_exercise_approved','trg_notify_action_assigned',
        'trg_notify_action_completed','notify_coach_workout_complete','detect_pr_on_set_log',
-       'class_bookings_sync_class','accept_coach_invite');
+       'class_bookings_sync_class','accept_coach_invite',
+       -- + migration 244's two writers (R3-14): service_role-only, never member-executable --
+       --   asserted separately by INV-1b below, so excluding them here hides nothing.
+       'enqueue_weekly_checkin_reminders','notify_once');
   insert into res values ('INV-1 no database function writes notifications except the 14 reviewed in REPORT_NOTIFY', n=0, 'unreviewed='||n);
+  insert into res values ('INV-1b 244''s notification writers are not executable by members (authenticated/anon)',
+    (to_regprocedure('public.enqueue_weekly_checkin_reminders(date)') is null
+       or (not has_function_privilege('authenticated','public.enqueue_weekly_checkin_reminders(date)','execute')
+           and not has_function_privilege('anon','public.enqueue_weekly_checkin_reminders(date)','execute')))
+    and (to_regprocedure('public.notify_once(text,uuid,text,text,text,jsonb)') is null
+       or (not has_function_privilege('authenticated','public.notify_once(text,uuid,text,text,text,jsonb)','execute')
+           and not has_function_privilege('anon','public.notify_once(text,uuid,text,text,text,jsonb)','execute'))), null);
   insert into res values ('INV-2 members cannot call insert_notification() (116)',
     not has_function_privilege('authenticated','public.insert_notification(uuid,text,text,text,jsonb)','execute')
     and not has_function_privilege('anon','public.insert_notification(uuid,text,text,text,jsonb)','execute'), null);

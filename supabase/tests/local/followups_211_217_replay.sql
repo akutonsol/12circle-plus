@@ -273,7 +273,10 @@ begin
   -- R04 the coach_client_relationships audit is unchanged: subject = the client, status delta
   select id into rel from public.coach_client_relationships where coach_id=K and client_id=C;
   select count(*) into before_n from public.audit_events where action='coach_client_relationships.status';
-  r := pg_temp.run_svc(format($q$update public.coach_client_relationships set status='ended' where id=%L$q$, rel));
+  -- 'cancelled', not the former probe value 'ended': no code path writes 'ended', and migration 243
+  -- (R3-11) constrains the column to the values the code writes. The row still ends C's
+  -- relationship with K exactly as before (AI01 below depends on that).
+  r := pg_temp.run_svc(format($q$update public.coach_client_relationships set status='cancelled' where id=%L$q$, rel));
   select status into x from public.coach_client_relationships where id=rel;
   ps := public.audit_mint_pseudonym(C);
   select count(*) into n from public.audit_events

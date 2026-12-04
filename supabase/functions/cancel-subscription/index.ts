@@ -191,10 +191,16 @@ Deno.serve(async (req: Request) => {
     // A coach subscription also ends the relationship + notifies the coach.
     // (A coaching subscription only reaches here when Stripe already had it gone.)
     if (coachScoped && sub.coach_id) {
+      // R3-5: the service path labels its own end (203 keeps a supplied label; the webhook writes
+      // 'billing'). This request is the client's own (sub.user_id === user.id above), so the end is
+      // the client's -- it used to be stamped 'system'. An already-ended row is left alone, so a
+      // coach's or the billing label is never overwritten. No reason is supplied by this request;
+      // cancel_reason stays NULL (whether to ask for one is OD-28 / owner territory).
       const { error: relError } = await db.from('coach_client_relationships')
-        .update({ status: 'cancelled' })
+        .update({ status: 'cancelled', cancelled_by: 'client' })
         .eq('client_id', sub.user_id)
-        .eq('coach_id', sub.coach_id);
+        .eq('coach_id', sub.coach_id)
+        .neq('status', 'cancelled');
       if (relError) {
         console.error('cancel-subscription: ending the coaching relationship failed:', sub.id, relError.message ?? relError);
         return json({ error: 'local_cancel_failed',

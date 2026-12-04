@@ -5,6 +5,7 @@
 // then persists to ai_insights / ai_reviews / ai_goal_predictions.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { checkPlan } from '../plan_gate.mjs';
+import { persistResult } from './persist.mjs';
 
 const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY') ?? '';
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
@@ -257,62 +258,10 @@ Deno.serve(async (req: Request) => {
     let out: Record<string, unknown>;
     try { out = JSON.parse(text); } catch { return json({ error: 'Could not read AI result', raw: text }, 502); }
 
-    // ── Persist ──
-    if (type === 'daily_insight') {
-      const today = context.today;
-      await db.from('ai_insights').delete().eq('user_id', uid).eq('type', 'daily_insight').eq('for_date', today);
-      await db.from('ai_insights').insert({
-        user_id: uid, type: 'daily_insight', for_date: today,
-        title: out.title ?? 'Today’s Coaching', body: out.body ?? '',
-        data: { focus: out.focus, intensity_delta: out.intensity_delta, nutrition_note: out.nutrition_note,
-                recovery_note: out.recovery_note, confidence: conf.score, confidence_reasons: conf.reasons },
-      });
-    } else if (type === 'weekly_review') {
-      const end = new Date(); const start = new Date(Date.now() - 6 * 864e5);
-      await db.from('ai_reviews').insert({
-        user_id: uid, period_start: start.toISOString().slice(0, 10), period_end: end.toISOString().slice(0, 10),
-        summary: out.summary ?? '', metrics: { ...(out.metrics as object ?? {}), next_week_focus: out.next_week_focus },
-      });
-      await db.from('ai_profiles').upsert({ user_id: uid, last_review_at: new Date().toISOString() });
-    } else if (type === 'goal_prediction') {
-      await db.from('ai_goal_predictions').insert({
-        user_id: uid,
-        current_weight: out.current_weight, target_weight: out.target_weight,
-        current_pace: out.current_pace, projected_date: out.projected_date,
-        confidence: out.confidence, summary: out.summary ?? '',
-      });
-    } else if (type === 'accountability') {
-      const today = context.today;
-      await db.from('ai_insights').delete().eq('user_id', uid).eq('type', 'accountability').eq('for_date', today);
-      await db.from('ai_insights').insert({
-        user_id: uid, type: 'accountability', for_date: today,
-        title: out.title ?? 'Stay on track', body: out.body ?? '', data: { confidence: conf.score },
-      });
-      // Also surface as a notification.
-      try {
-        await db.from('notifications').insert({
-          recipient_id: uid, type: 'ai_accountability',
-          title: out.title ?? 'Your coach', body: out.body ?? '', data: {}, read: false,
-        });
-      } catch (_e) { /* notifications table optional */ }
-    } else if (type === 'risk_assessment') {
-      await db.from('ai_insights').insert({
-        user_id: uid, type: 'risk', title: 'Risk assessment', body: out.summary ?? '',
-        data: { plateau_risk: out.plateau_risk, churn_risk: out.churn_risk, injury_risk: out.injury_risk, confidence: conf.score },
-      });
-    } else if (type === 'progress_insight') {
-      await db.from('ai_insights').insert({
-        user_id: uid, type: 'progress', title: out.title ?? 'Progress', body: out.body ?? '',
-        data: { confidence: conf.score },
-      });
-    } else if (type === 'meal_suggestion') {
-      const today = context.today;
-      await db.from('ai_insights').delete().eq('user_id', uid).eq('type', 'meal_suggestion').eq('for_date', today);
-      await db.from('ai_insights').insert({
-        user_id: uid, type: 'meal_suggestion', for_date: today,
-        title: 'Meal ideas', body: '', data: { meals: out.meals ?? [], remaining: nutritionTargets },
-      });
-    }
+    // ── Persist ── (R3-14 / migration 244: upserts on (user_id, type, for_date), every write
+    // checked -- a failed save answers 500 via the catch below -- and the accountability nudge at
+    // most once per user per day. See persist.mjs.)
+    await persistResult(db, { type, uid, today: context.today, out, conf, nutritionTargets });
 
     return json({ result: out, type, confidence: conf.score, confidence_reasons: conf.reasons,
                   persona: { name: pName, style: pStyle, tone: pTone } });
