@@ -58,6 +58,7 @@ final programSessionStatusProvider =
   // QAX-SES-01: recompute for whoever is signed in now, not whoever was.
   ref.watch(currentUserProvider);
   ref.watch(tableTickerProvider('workout_sessions'));
+  // Followed for this member's own rows only (kOwnRowTickers, R3-13).
   ref.watch(tableTickerProvider('workout_set_logs'));
   final db = Supabase.instance.client;
   final uid = db.auth.currentUser?.id;
@@ -82,15 +83,27 @@ final programSessionStatusProvider =
       final title = row['workout_title']?.toString();
       if (title != null && title.isNotEmpty) byKey.putIfAbsent(title, () => row);
     }
-    for (final e in byKey.entries) {
-      if (e.value['status'] == 'in_progress' && e.value['logged_sets'] == null) {
-        final logs = await db
-            .from('workout_set_logs')
-            .select('id')
-            .eq('session_id', e.value['id'])
-            // Confirmed sets only (104): a set merely typed into is not done.
-            .eq('completed', true);
-        e.value['logged_sets'] = (logs as List).length;
+    // R3-13: every in-progress session's confirmed sets in ONE query (it was
+    // one query per session, on every refresh).
+    final inProgress = {
+      for (final row in byKey.values)
+        if (row['status'] == 'in_progress' && row['id'] != null)
+          row['id'].toString(): row,
+    };
+    if (inProgress.isNotEmpty) {
+      final logs = await db
+          .from('workout_set_logs')
+          .select('session_id')
+          .inFilter('session_id', inProgress.keys.toList())
+          // Confirmed sets only (104): a set merely typed into is not done.
+          .eq('completed', true);
+      final counts = <String, int>{};
+      for (final l in (logs as List)) {
+        final sid = (l as Map)['session_id']?.toString();
+        if (sid != null) counts[sid] = (counts[sid] ?? 0) + 1;
+      }
+      for (final e in inProgress.entries) {
+        e.value['logged_sets'] = counts[e.key] ?? 0;
       }
     }
     return byKey;

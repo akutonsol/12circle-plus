@@ -76,6 +76,10 @@ void refreshForNotification(
 /// browser notification (web). Subscribes to the signed-in user's
 /// notifications in realtime; the first batch only primes the "seen" set so we
 /// don't replay history on load.
+/// How many of a member's notifications the live readers hold: the page the
+/// Notifications screen shows (`fetchNotifications`' default).
+const kNotificationPage = 50;
+
 class NotificationWatcher extends ConsumerStatefulWidget {
   final Widget child;
   const NotificationWatcher({super.key, required this.child});
@@ -131,6 +135,11 @@ class _NotificationWatcherState extends ConsumerState<NotificationWatcher> {
           .from('notifications')
           .stream(primaryKey: ['id'])
           .eq('recipient_id', uid)
+          // R3-13: the newest page, not every row ever received on every
+          // (re)connect — and past the 1000-row cap, an arbitrary 1000. A new
+          // row is the newest, so it is always in it.
+          .order('created_at', ascending: false)
+          .limit(kNotificationPage)
           .listen((rows) {
         // These rows are [uid]'s; act on them only for [uid].
         if (!mounted || _uid != uid || _signedIn != uid) return;

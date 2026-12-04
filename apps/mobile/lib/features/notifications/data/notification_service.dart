@@ -45,6 +45,9 @@ class NotificationService {
           .stream(primaryKey: ['id'])
           .eq('recipient_id', owner)
           .order('created_at', ascending: false)
+          // R3-13: the page the screen shows (fetchNotifications), not every
+          // row ever received on each (re)connect.
+          .limit(50)
           .map((rows) => rows.map(AppNotification.fromJson).toList())
           .listen(
         (list) {
