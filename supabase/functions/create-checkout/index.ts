@@ -7,6 +7,7 @@
 // Runs in test mode until live keys are set. Secret key never leaves the server.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import Stripe from 'https://esm.sh/stripe@16.12.0?target=deno';
+import { eventCapacityRefusal } from './event_capacity.mjs';
 
 const STRIPE_SECRET_KEY = Deno.env.get('STRIPE_SECRET_KEY') ?? '';
 const MEMBERSHIP_PRICE_IDS: Record<string, string> = {
@@ -276,6 +277,9 @@ Deno.serve(async (req: Request) => {
       if (ev.is_free) return json({ error: 'Event is free — no payment needed' }, 400);
       const cents = Math.round(Number(ev.price ?? 0) * 100);
       if (cents <= 0) return json({ error: 'Event has no price' }, 400);
+      // R3-10 (migration 222): no ticket checkout for an event whose seats are all held.
+      const full = await eventCapacityRefusal(db, eventId);
+      if (full) return json(full.body, full.status);
       const { data: pay, error: payError } = await db.from('payments').insert({
         user_id: user.id,
         kind: 'event_ticket',
