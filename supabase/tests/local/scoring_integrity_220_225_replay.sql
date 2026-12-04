@@ -271,6 +271,11 @@ begin
   r2 := pg_temp.aw(M, 'habits', 'habit_complete', 5, 'habit', hab::text, 'habit:'||hab||':'||pg_temp.d(-1));
   insert into res values ('HB2 habit_complete pays for the day it was logged done, not for another day (positive control + refusal)', r = 'ok:5' and r2 like '42501%', r||' / '||r2);
 
+  -- HB3 a member logs ANOTHER member's habit as done (habit_logs checks only user_id) and claims it
+  insert into public.habit_logs(habit_id,user_id,logged_date,completed) values (habm2, M, (now() at time zone 'UTC')::date, true);
+  r := pg_temp.aw(M, 'habits', 'habit_complete', 5, 'habit', habm2::text, 'habit:'||habm2||':'||pg_temp.d(0));
+  insert into res values ('HB3 habit_complete for another member''s habit is refused even with a habit_logs row of one''s own', r like '42501%', r);
+
   -- C check-ins (weekly_checkin_service.dart:263: the device week's Monday, YYYY-MM-DD)
   l0 := pg_temp.life(M);
   r  := pg_temp.aw(M, 'checkins', 'checkin_weekly', 25, 'checkin', to_char(date_trunc('week',(now() at time zone 'UTC')::date) - interval '35 days','YYYY-MM-DD'), 'checkin:'||to_char(date_trunc('week',(now() at time zone 'UTC')::date) - interval '35 days','YYYY-MM-DD'));
@@ -296,6 +301,19 @@ begin
   insert into res values ('G02 challenge_complete needs the participation to reach the challenge''s target, not just exist (S-06, X03)', r like '42501%', r);
   r := pg_temp.aw(M2, 'challenges', 'challenge_complete', 100, 'challenge', CH2::text, 'challenge_done:'||CH2);
   insert into res values ('G03 challenge_complete pays at the target (positive control)', r = 'ok:100', r);
+  -- G04 a participation row with NaN progress written before 224 (224's CHECK is NOT VALID, so such rows
+  -- may exist): NaN sorts above every number, and must still not count as "at target"
+  -- (the migration's own constraint text is put back verbatim, so a mutated constraint stays mutated)
+  select pg_get_constraintdef(oid) into x from pg_constraint
+   where conrelid = 'public.challenge_participants'::regclass and conname = 'challenge_participants_progress_finite_nonnegative';
+  alter table public.challenge_participants drop constraint if exists challenge_participants_progress_finite_nonnegative;
+  insert into public.challenge_participants(challenge_id,user_id,current_progress) values (CH2, M, 'NaN');
+  if x is not null then
+    execute 'alter table public.challenge_participants add constraint challenge_participants_progress_finite_nonnegative '
+            || replace(x, ' NOT VALID', '') || ' NOT VALID';
+  end if;
+  r := pg_temp.aw(M, 'challenges', 'challenge_complete', 100, 'challenge', CH2::text, 'challenge_done:'||CH2);
+  insert into res values ('G04 a legacy NaN progress row never counts as reaching the target', r like '42501%', r);
 
   -- I action items (action_item_service.dart:125, after the status='completed' update)
   l0 := pg_temp.life(M);
@@ -440,6 +458,8 @@ begin
   -- D06 rewriting an old day
   r := pg_temp.run_as(M, format($q$update public.daily_scores set workout_points = 0, total_score = 0 where user_id=%L and score_date < %L::date - 30 returning 1$q$, M, today));
   insert into res values ('D06 a member cannot rewrite an old day''s row', r like '42501%', r);
+  r := pg_temp.run_as(M, format($q$update public.daily_scores set score_date = %L::date - 1 where user_id=%L and score_date < %L::date - 30 returning 1$q$, today, M, today));
+  insert into res values ('D08 a member cannot move an old day''s row into the window (to yesterday)', r like '42501%', r);
   -- D07 the coach still reads it, and the history row is untouched
   r := pg_temp.run_as(K, format($q$select total_score::text from public.daily_scores where user_id=%L and score_date=%L$q$, M, today));
   select count(*)::text into x from public.daily_scores where user_id=M and score_date < today::date - 30 and total_score=30;
@@ -503,7 +523,7 @@ begin
   select string_agg(coalesce(to_jsonb(l)->>'session_id','NULL')||'@'||(l.completed_at > now() - interval '1 minute')||'/'||l.duration_minutes, ',') into x
     from public.workout_logs l where l.user_id=W;
   insert into res values ('WL1 the app''s finish files ONE log bound to its session, at the server''s time', n = 1 and x like S1::text||'@true/%', r||' / '||r2||' logs='||n||' '||coalesce(x,'none'));
-  insert into res values ('WL2 a second logWorkout for the same session (double tap / retry) files nothing more', n = 1, 'logs='||n);
+  insert into res values ('WL2 a second logWorkout for the same session (double tap / retry) files nothing more, without an error the app would read as unfiled', n = 1 and r2 like 'ok:%', 'logs='||n||' second='||r2);
   insert into res values ('WL6 the logged duration is capped at the session''s server-measured minutes (600 sent, 20 elapsed)', x like '%/20' or x like '%/19', coalesce(x,'none'));
   -- WL3 the log write failed (nothing filed) but the session completed: the server files it
   insert into public.workout_sessions(id,user_id,workout_id,workout_title,status,started_at)
@@ -524,6 +544,10 @@ begin
     values (S3, W, 'wk-c', 'Core', 'in_progress', now()-interval '5 minutes');
   r := pg_temp.run_as(W, format($q$insert into public.workout_logs(user_id,workout_title,duration_minutes,session_id) values (%L,'Core',5,(select id from public.workout_sessions where user_id=%L limit 1)) returning coalesce(session_id::text,'NULL')$q$, W, M));
   insert into res values ('WL7 the server names the session a log records (a client-sent session_id is replaced)', r = 'ok:'||S3::text, r);
+  -- WL10 with no open session, a client-sent session_id is still not the client's to name
+  x := pg_temp.run_as(W, format(fin, S3));
+  r := pg_temp.run_as(W2, format($q$insert into public.workout_logs(user_id,workout_title,duration_minutes,session_id) values (%L,'Steal',5,%L) returning coalesce(session_id::text,'NULL')$q$, W2, S1));
+  insert into res values ('WL10 with no open session a client cannot bind its log to any session (here another member''s)', r = 'ok:NULL' or r like '42501%', r);
   -- WL8 / WL9 positive controls: the member reads its logs; a member with no session still files (S-07: owner)
   r := pg_temp.run_as(W, 'select count(*)::text from public.workout_logs');
   r2 := pg_temp.run_as(W2, format(ins, W2, 'Walk', 30));
