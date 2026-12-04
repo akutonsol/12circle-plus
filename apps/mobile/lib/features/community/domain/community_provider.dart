@@ -9,6 +9,7 @@ import '../data/models/post_model.dart';
 import '../../coach/data/score_service.dart';
 import '../../scoring/data/score_engine.dart';
 import 'reaction_choice.dart';
+import 'community_safety.dart';
 
 final communityServiceProvider = Provider<CommunityService>((ref) => CommunityService());
 final liveCommunityServiceProvider = Provider<LiveCommunityService>((ref) => LiveCommunityService());
@@ -114,7 +115,7 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
     final me = Supabase.instance.client.auth.currentUser?.id;
     if (me == null) return; // the service writes nothing signed out
     _requireOwner('reaction');
-    await _svc.toggleReaction(postId, reactionWire(type));
+    await _unlessGone(postId, () => _svc.toggleReaction(postId, reactionWire(type)));
     if (!_live) return;
     final posts = state.valueOrNull ?? [];
     state = AsyncValue.data(posts.map((p) {
@@ -134,14 +135,94 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
         imageUrls: p.imageUrls, reactions: newReactions,
         comments: p.comments, createdAt: p.createdAt,
         groupId: p.groupId, groupName: p.groupName, isLiked: newIsLiked,
+        moderationState: p.moderationState,
       );
     }).toList());
   }
 
   Future<void> addComment(String postId, String content) async {
     _requireOwner('comment');
-    await _svc.addComment(postId, content);
+    await _unlessGone(postId, () => _svc.addComment(postId, content));
     await _load();
+  }
+
+  // ── OD-33 · report, block, delete own ─────────────────────────────────────
+
+  /// Runs [write] on [postId]; when the server says the post is no longer
+  /// there for this member (hidden, deleted, its author blocked), the post is
+  /// taken off the feed and [ContentUnavailable] is thrown instead of the raw
+  /// error, so the card says so rather than "couldn't".
+  Future<void> _unlessGone(String postId, Future<void> Function() write) async {
+    try {
+      await write();
+    } catch (e) {
+      if (!isNoLongerAvailable(e)) rethrow;
+      dropPost(postId);
+      throw const ContentUnavailable();
+    }
+  }
+
+  /// Takes [postId] off the feed shown (it is gone for this member).
+  void dropPost(String postId) {
+    final posts = state.valueOrNull;
+    if (!_live || posts == null) return;
+    state = AsyncValue.data([for (final p in posts) if (p.id != postId) p]);
+  }
+
+  /// Reports a post, comment or member as this feed's member.
+  Future<ReportOutcome> report(ReportTarget target, String targetId,
+      {String? reasonCode, String? details}) async {
+    _requireOwner('report');
+    return _svc.report(target, targetId,
+        reasonCode: reasonCode, details: details);
+  }
+
+  /// Blocks [memberId]: their posts and comments leave this feed at once (the
+  /// server hides them from every later read too).
+  Future<void> blockAuthor(String memberId) async {
+    _requireOwner('block');
+    await _svc.blockMember(memberId);
+    if (!_live) return;
+    hideAuthor(memberId);
+  }
+
+  /// Takes [memberId]'s posts and comments off the feed shown.
+  void hideAuthor(String memberId) {
+    final posts = state.valueOrNull;
+    if (!_live || posts == null) return;
+    state = AsyncValue.data([
+      for (final p in posts)
+        if (p.userId != memberId)
+          p.withComments([for (final c in p.comments) if (c.userId != memberId) c]),
+    ]);
+  }
+
+  /// Unblocks [memberId] and reads the feed again, so their posts come back.
+  Future<void> unblock(String memberId) async {
+    _requireOwner('unblock');
+    await _svc.unblockMember(memberId);
+    await _load();
+  }
+
+  /// The author deletes their own post.
+  Future<void> deletePost(String postId) async {
+    _requireOwner('delete');
+    await _svc.deleteOwn(ReportTarget.post, postId);
+    dropPost(postId);
+  }
+
+  /// The author deletes their own comment on [postId].
+  Future<void> deleteComment(String postId, String commentId) async {
+    _requireOwner('delete');
+    await _svc.deleteOwn(ReportTarget.comment, commentId);
+    final posts = state.valueOrNull;
+    if (!_live || posts == null) return;
+    state = AsyncValue.data([
+      for (final p in posts)
+        p.id == postId
+            ? p.withComments([for (final c in p.comments) if (c.id != commentId) c])
+            : p,
+    ]);
   }
 
   Future<void> addPost(String content, {String postType = 'general'}) async {
@@ -187,6 +268,19 @@ final postNotifierProvider = StateNotifierProvider<PostNotifier, AsyncValue<List
     ref.watch(communityServiceProvider),
     ScoreService(forUid: uid),
   );
+});
+
+/// The report categories a member may pick (active rows only; empty while
+/// CAP-1-REASON is undecided, and the report sheet then offers free text).
+final reportReasonsProvider = FutureProvider<List<ReportReason>>((ref) async {
+  ref.watch(currentUserProvider.select((u) => u?.id));
+  return ref.watch(liveCommunityServiceProvider).reportReasons();
+});
+
+/// The members the signed-in member has blocked.
+final blockedMembersProvider = FutureProvider<List<BlockedMember>>((ref) async {
+  ref.watch(currentUserProvider.select((u) => u?.id));
+  return ref.watch(liveCommunityServiceProvider).blockedMembers();
 });
 
 // ── Live members from Supabase ────────────────────────────────────────────────

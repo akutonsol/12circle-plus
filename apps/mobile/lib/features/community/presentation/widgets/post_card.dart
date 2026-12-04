@@ -10,6 +10,8 @@ import '../../data/models/post_model.dart';
 import '../../../workout/presentation/widgets/section_load_failure.dart'
     show couldntMessage;
 import '../../domain/community_provider.dart';
+import '../../domain/community_safety.dart';
+import 'community_safety_sheets.dart';
 import 'reaction_bar.dart';
 
 class PostCard extends ConsumerStatefulWidget {
@@ -85,8 +87,10 @@ class _PostCardState extends ConsumerState<PostCard> {
       reportError('PostCard.comment', e, st);
       if (!mounted || !_stillOwner(owner, 'comment')) return;
       setState(() => _commenting = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(couldntMessage('post that comment', e))));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(e is ContentUnavailable
+              ? 'This post is no longer available.'
+              : couldntMessage('post that comment', e))));
       return;
     }
     if (_signedIn != owner) return; // another member's phone by now
@@ -106,8 +110,10 @@ class _PostCardState extends ConsumerState<PostCard> {
     } catch (e, st) {
       reportError('PostCard.reaction', e, st);
       if (!mounted || !_stillOwner(owner, 'reaction')) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(couldntMessage('save your reaction', e))));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(e is ContentUnavailable
+              ? 'This post is no longer available.'
+              : couldntMessage('save your reaction', e))));
     }
   }
 
@@ -157,7 +163,7 @@ class _PostCardState extends ConsumerState<PostCard> {
                     CircleAvatar(
                       radius: 22,
                       backgroundColor: AppColors.purple.withValues(alpha:0.2),
-                      child: Text(widget.post.userName[0],
+                      child: Text(_initial(widget.post.userName),
                           style: const TextStyle(color: AppColors.purple, fontSize: 16, fontWeight: FontWeight.bold)),
                     ),
                     const SizedBox(width: 10),
@@ -196,9 +202,16 @@ class _PostCardState extends ConsumerState<PostCard> {
                         ],
                       ),
                     ),
+                    // OD-33 · was a no-op. Report / Block author, or Delete
+                    // for the author's own post.
                     IconButton(
+                      key: Key('post-actions-${widget.post.id}'),
+                      tooltip: 'Post options',
                       icon: const Icon(Icons.more_horiz, color: AppColors.textTertiary),
-                      onPressed: () {},
+                      onPressed: () {
+                        if (!_stillOwner(_owner, 'post actions')) return;
+                        showPostActions(context, ref, widget.post);
+                      },
                     ),
                   ],
                 ),
@@ -212,6 +225,28 @@ class _PostCardState extends ConsumerState<PostCard> {
                     ),
                     child: Text(_postTypeLabel,
                         style: TextStyle(color: _postTypeColor, fontSize: 12, fontWeight: FontWeight.w600)),
+                  ),
+                ],
+                if (widget.post.hiddenByModerators) ...[
+                  const SizedBox(height: 8),
+                  Semantics(
+                    container: true,
+                    child: Container(
+                      key: const Key('post-hidden-banner'),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: AppColors.warning.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Row(children: [
+                        Icon(Icons.visibility_off_outlined, color: AppColors.warning, size: 16),
+                        SizedBox(width: 6),
+                        Expanded(
+                          child: Text('Hidden by a moderator. Only you can see this post.',
+                              style: TextStyle(color: AppColors.warning, fontSize: 12)),
+                        ),
+                      ]),
+                    ),
                   ),
                 ],
                 const SizedBox(height: 12),
@@ -242,7 +277,7 @@ class _PostCardState extends ConsumerState<PostCard> {
                         CircleAvatar(
                           radius: 16,
                           backgroundColor: AppColors.purple.withValues(alpha:0.2),
-                          child: Text(comment.userName[0],
+                          child: Text(_initial(comment.userName),
                               style: const TextStyle(color: AppColors.purple, fontSize: 12)),
                         ),
                         const SizedBox(width: 8),
@@ -256,8 +291,28 @@ class _PostCardState extends ConsumerState<PostCard> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(comment.userName,
-                                    style: const TextStyle(color: AppColors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                                Row(children: [
+                                  Expanded(
+                                    child: Text(comment.userName,
+                                        style: const TextStyle(color: AppColors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                                  ),
+                                  // OD-33 · Report / Block, or Delete for one's own.
+                                  SizedBox(
+                                    width: 44,
+                                    height: 32,
+                                    child: IconButton(
+                                      key: Key('comment-actions-${comment.id}'),
+                                      tooltip: 'Comment options',
+                                      padding: EdgeInsets.zero,
+                                      iconSize: 16,
+                                      icon: const Icon(Icons.more_horiz, color: AppColors.textTertiary),
+                                      onPressed: () {
+                                        if (!_stillOwner(_owner, 'comment actions')) return;
+                                        showCommentActions(context, ref, widget.post, comment);
+                                      },
+                                    ),
+                                  ),
+                                ]),
                                 const SizedBox(height: 2),
                                 Text(comment.content,
                                     style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
@@ -309,6 +364,11 @@ class _PostCardState extends ConsumerState<PostCard> {
         .fadeIn(duration: 400.ms)
         .slideY(begin: 0.2, end: 0, duration: 400.ms, curve: Curves.easeOut);
   }
+
+  /// The avatar letter. A name can be empty (a profile this member cannot
+  /// read): '?' instead of a RangeError that took the whole card down.
+  static String _initial(String name) =>
+      name.trim().isEmpty ? '?' : name.trim()[0];
 
   String _formatTime(DateTime time) {
     final diff = DateTime.now().difference(time);

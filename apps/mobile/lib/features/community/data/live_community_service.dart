@@ -3,6 +3,7 @@ import '../../../core/observability/app_failure.dart';
 import 'models/post_model.dart';
 import '../domain/post_type_choice.dart';
 import '../domain/reaction_choice.dart';
+import '../domain/community_safety.dart';
 import '../../notifications/data/notification_service.dart';
 
 /// How a group leave ended — see [LiveCommunityService.leaveGroupOutcome].
@@ -99,6 +100,7 @@ class LiveCommunityService {
           );
         }).toList(),
         createdAt: DateTime.parse(p['created_at'] as String),
+        moderationState: p['moderation_state'] as String? ?? 'visible',
       );
     }).toList();
   }
@@ -216,6 +218,99 @@ class LiveCommunityService {
       // Best effort: the comment is saved. Recorded.
       reportError('community.addComment.notify', e, st);
     }
+  }
+
+  // ── OD-33 · report, block, delete own (migrations 233/234) ─────────────────
+
+  /// Reports a post, a comment or a member, as the signed-in member. Idempotent
+  /// while a report is open: a second report of the same thing answers
+  /// [ReportOutcome.duplicate]. The server checks everything (the target exists
+  /// and is not the caller's own, the reason is an active one, the text fits).
+  Future<ReportOutcome> report(ReportTarget target, String targetId,
+      {String? reasonCode, String? details}) async {
+    if (_db.auth.currentUser?.id == null) throw Exception('Not authenticated');
+    final text = details?.trim();
+    final answer = await _db.rpc('report_community_content', params: {
+      'p_target_type': reportTargetWire(target),
+      'p_target_id': targetId,
+      'p_reason_code': reasonCode,
+      'p_reason': (text == null || text.isEmpty) ? null : text,
+    });
+    return reportOutcomeFrom(answer);
+  }
+
+  /// The report categories the member may pick: ACTIVE rows only (the table's
+  /// own read policy). Empty while CAP-1-REASON is undecided. A failed read
+  /// propagates: the sheet says so rather than offering nothing.
+  Future<List<ReportReason>> reportReasons() async {
+    final rows = await _db
+        .from('content_report_reasons')
+        .select('code, label')
+        .order('sort_order', ascending: true);
+    return [
+      for (final r in rows)
+        ReportReason(r['code'] as String, r['label'] as String),
+    ];
+  }
+
+  /// Blocks [memberId] for the signed-in member. Blocking twice is one block.
+  Future<void> blockMember(String memberId) async {
+    final uid = _db.auth.currentUser?.id;
+    if (uid == null) throw Exception('Not authenticated');
+    await _db.from('community_blocks').upsert(
+      {'blocker_id': uid, 'blocked_id': memberId},
+      onConflict: 'blocker_id,blocked_id',
+      ignoreDuplicates: true,
+    );
+  }
+
+  /// Removes the signed-in member's block of [memberId].
+  Future<void> unblockMember(String memberId) async {
+    final uid = _db.auth.currentUser?.id;
+    if (uid == null) throw Exception('Not authenticated');
+    await _db
+        .from('community_blocks')
+        .delete()
+        .eq('blocker_id', uid)
+        .eq('blocked_id', memberId);
+  }
+
+  /// The members the signed-in member has blocked, newest first, with display
+  /// names from public_profiles (a member who left shows as "Member").
+  Future<List<BlockedMember>> blockedMembers() async {
+    final uid = _db.auth.currentUser?.id;
+    if (uid == null) return const [];
+    final rows = List<Map<String, dynamic>>.from(await _db
+        .from('community_blocks')
+        .select('blocked_id, created_at')
+        .eq('blocker_id', uid)
+        .order('created_at', ascending: false));
+    if (rows.isEmpty) return const [];
+    final ids = [for (final r in rows) r['blocked_id'] as String];
+    final profiles = List<Map<String, dynamic>>.from(await _db
+        .from('public_profiles')
+        .select('id, first_name, last_name')
+        .inFilter('id', ids));
+    String nameOf(String id) {
+      final p = profiles.where((p) => p['id'] == id);
+      if (p.isEmpty) return 'Member';
+      final n = '${p.first['first_name'] ?? ''} ${p.first['last_name'] ?? ''}'.trim();
+      return n.isEmpty ? 'Member' : n;
+    }
+    return [for (final id in ids) BlockedMember(id, nameOf(id))];
+  }
+
+  /// The author deletes their own post or comment (delete_own_community_content).
+  /// Soft or hard is the server's (NEW-MOD-RETENTION); either way it is gone
+  /// for every member.
+  Future<void> deleteOwn(ReportTarget target, String id) async {
+    if (target == ReportTarget.user) {
+      throw ArgumentError('only a post or a comment can be deleted');
+    }
+    await _db.rpc('delete_own_community_content', params: {
+      'p_target_type': reportTargetWire(target),
+      'p_target_id': id,
+    });
   }
 
   /// The real groups, A–Z. **A failed read propagates**: it answered `[]`,
