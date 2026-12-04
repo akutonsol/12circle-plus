@@ -1,95 +1,351 @@
 {
-  "_comment": "Domains 13 (scheduled functions, lifecycle jobs, indexes, status CHECKs, audit), 14 (app-build / version enforcement) and the storage migrations not covered by the R2 port (199, 224, 225, 226). Integrated 000-245 bodies.",
-  "mutants": [
-    {"id": "T01", "domain": "13-scheduled-jobs", "type": "sql", "kind": "fn", "fn": "public.enqueue_weekly_checkin_reminders(date)",
-     "old": "     WHERE r.status = 'active' AND r.client_id IS NOT NULL", "new": "     WHERE r.client_id IS NOT NULL",
-     "harness": ["scheduled_jobs_244"], "what": "reminders go to ended / pending relationships"},
-    {"id": "T02", "domain": "13-scheduled-jobs", "type": "sql", "kind": "fn", "fn": "public.enqueue_weekly_checkin_reminders(date)",
-     "old": "  IF p_week_start IS NULL OR extract(isodow FROM p_week_start) <> 1 THEN", "new": "  IF p_week_start IS NULL THEN",
-     "harness": ["scheduled_jobs_244"], "what": "any day starts a week (dedup key drift -> duplicate reminders)"},
-    {"id": "T03", "domain": "13-scheduled-jobs", "type": "sql", "kind": "fn", "fn": "public.enqueue_weekly_checkin_reminders(date)",
-     "old": "       AND NOT EXISTS (SELECT 1 FROM public.weekly_checkins w", "new": "       AND NOT EXISTS (SELECT 1 FROM public.weekly_checkins w WHERE false AND",
-     "harness": ["scheduled_jobs_244"], "what": "a client who already checked in is reminded"},
-    {"id": "T04", "domain": "13-scheduled-jobs", "type": "sql", "kind": "fn", "fn": "public.notify_once(text,uuid,text,text,text,jsonb)",
-     "old": "  IF v_claimed = 0 THEN", "new": "  IF false THEN",
-     "harness": ["scheduled_jobs_244"], "what": "notify_once sends again for a claimed key"},
-    {"id": "T05", "domain": "13-scheduled-jobs", "type": "sql", "kind": "fn", "fn": "public.ai_cron_targets(text,integer)",
-     "old": "   LIMIT greatest(coalesce(p_max, 0), 0);", "new": ";",
-     "harness": ["scheduled_jobs_244"], "what": "the AI cron fan-out is unbounded again"},
-    {"id": "T06", "domain": "13-scheduled-jobs", "type": "sql", "kind": "fn", "fn": "public.ai_cron_targets(text,integer)",
-     "old": "                 WHERE i.user_id = a.user_id AND i.type = 'daily_insight' AND i.for_date = current_date))",
-     "new": "                 WHERE false))",
-     "harness": ["scheduled_jobs_244"], "what": "a user already served today is targeted again"},
-    {"id": "T07", "domain": "13-scheduled-jobs", "type": "sql", "kind": "sql",
-     "sql": "grant execute on function public.notify_once(text,uuid,text,text,text,jsonb) to authenticated",
-     "harness": ["scheduled_jobs_244", "notify_209"], "what": "members may send arbitrary notifications through notify_once"},
-    {"id": "T08", "domain": "13-scheduled-jobs", "type": "sql", "kind": "sql",
-     "sql": "drop index public.ai_insights_one_per_day",
-     "harness": ["scheduled_jobs_244"], "what": "a second insight per user/day is accepted"},
-    {"id": "T09", "domain": "13-indexes", "type": "sql", "kind": "sql",
-     "sql": "drop index public.messages_conversation_sent_242",
-     "harness": ["hot_path_indexes_242"], "what": "hot message path back to a sequential scan"},
-    {"id": "T10", "domain": "13-indexes", "type": "sql", "kind": "sql",
-     "sql": "drop index public.workout_set_logs_user_exercise_242",
-     "harness": ["hot_path_indexes_242"], "what": "set-log history back to a sequential scan"},
-    {"id": "T11", "domain": "13-status-checks", "type": "sql", "kind": "sql",
-     "sql": "alter table public.coach_client_relationships drop constraint coach_client_relationships_status_check_243",
-     "harness": ["lifecycle_checks_243"], "what": "an unknown relationship status is accepted"},
-    {"id": "T12", "domain": "13-status-checks", "type": "sql", "kind": "sql",
-     "sql": "alter table public.payments drop constraint payments_kind_check_243",
-     "harness": ["lifecycle_checks_243"], "what": "an unknown payment kind is accepted"},
-    {"id": "T13", "domain": "13-status-checks", "type": "sql", "kind": "sql",
-     "sql": "alter table public.workout_program_assignments drop constraint workout_program_assignments_status_check_243; alter table public.workout_program_assignments add constraint workout_program_assignments_status_check_243 check (status is null or status in ('active','replaced')) not valid",
-     "harness": ["lifecycle_checks_243"], "what": "IR-1 back: 'superseded' refused (self-guided switch rolls back)"},
-    {"id": "T14", "domain": "13-audit", "type": "sql", "kind": "sql",
-     "sql": "drop trigger trg_audit_241_payment_status on public.payments",
-     "harness": ["audit_coverage_241"], "what": "payment status changes unaudited"},
-    {"id": "T15", "domain": "13-audit", "type": "sql", "kind": "sql",
-     "sql": "drop trigger trg_audit_241_admin_role_assignments on public.admin_role_assignments",
-     "harness": ["audit_coverage_241"], "what": "admin role grants unaudited"},
-    {"id": "T16", "domain": "13-audit", "type": "sql", "kind": "sql",
-     "sql": "drop trigger trg_audit_241_exercise_publication on public.custom_exercises",
-     "harness": ["audit_coverage_241"], "what": "exercise publication (approval act) unaudited (IR-2 relies on it)"},
-
-    {"id": "V01", "domain": "14-app-build", "type": "sql", "kind": "fn", "fn": "public.assert_supported_app_build()",
-     "old": "  IF v_build IS NULL OR v_build < v_policy.min_supported_build THEN", "new": "  IF v_build < v_policy.min_supported_build THEN",
-     "harness": ["scoring_integrity_235_240"], "what": "an app that sends no build passes an enforced gate"},
-    {"id": "V02", "domain": "14-app-build", "type": "sql", "kind": "fn", "fn": "public.assert_supported_app_build()",
-     "old": "  IF NOT FOUND OR NOT v_policy.enforced OR v_policy.min_supported_build IS NULL THEN", "new": "  IF true THEN",
-     "harness": ["scoring_integrity_235_240"], "what": "the gate never enforces"},
-    {"id": "V03", "domain": "14-app-build", "type": "sql", "kind": "fn", "fn": "public.client_app_build()",
-     "old": "  IF v_build IS NULL OR v_build !~ '^[0-9]{1,9}$' THEN RETURN NULL; END IF;", "new": "  IF v_build IS NULL OR v_build !~ '^[0-9]' THEN RETURN NULL; END IF;",
-     "harness": ["scoring_integrity_235_240"], "what": "a malformed build header ('7abc') is read as a build"},
-    {"id": "V04", "domain": "14-app-build", "type": "sql", "kind": "sql",
-     "sql": "grant select, update on public.app_release_policy to authenticated; create policy p6mut_release_policy_open on public.app_release_policy for all to authenticated using (true) with check (true)",
-     "harness": ["scoring_integrity_235_240"], "what": "members read and switch off the release policy"},
-    {"id": "V05", "domain": "14-app-build", "type": "sql", "kind": "sql",
-     "sql": "grant select on public.score_rules to authenticated; create policy p6mut_rules_open on public.score_rules for select to authenticated using (true)",
-     "harness": ["scoring_integrity_235_240"], "what": "SEC-027 back: members read the server's scoring rules"},
-
-    {"id": "G01", "domain": "10-storage-media", "type": "sql", "kind": "fn", "fn": "public.can_write_exercise_media(text)",
-     "old": "               ELSE e.coach_id = (SELECT auth.uid()) OR public.is_admin()", "new": "               ELSE true",
-     "harness": ["storage_199"], "what": "199: any member writes another coach's private exercise media"},
-    {"id": "G02", "domain": "10-storage-media", "type": "sql", "kind": "fn", "fn": "public.can_write_exercise_media(text)",
-     "old": "               WHEN e.coach_id IS NULL THEN public.is_content_editor()", "new": "               WHEN e.coach_id IS NULL THEN true",
-     "harness": ["storage_199"], "what": "199: any member writes platform exercise media"},
-    {"id": "G03", "domain": "10-storage-media", "type": "sql", "kind": "fn", "fn": "public.register_exercise_media_copy(uuid,text,text,text,uuid)",
-     "old": "  IF public.exercise_media_object_version(p_source_name) IS DISTINCT FROM p_source_version THEN", "new": "  IF false THEN",
-     "harness": ["storage_signed_upload_224"], "what": "224: a source swapped during the copy is registered (RV4-1 race)"},
-    {"id": "G04", "domain": "10-storage-media", "type": "sql", "kind": "fn", "fn": "public.register_exercise_media_copy(uuid,text,text,text,uuid)",
-     "old": "  IF p_dest_name IS DISTINCT FROM ('published/' || p_exercise_id::text || '/' || p_source_version || '/' || v_file) THEN", "new": "  IF false THEN",
-     "harness": ["storage_signed_upload_224"], "what": "224: a copy registered at an arbitrary path"},
-    {"id": "G05", "domain": "10-storage-media", "type": "sql", "kind": "sql",
-     "sql": "drop policy \"exercise-media published copies are server-only (upload)\" on storage.objects",
-     "harness": ["storage_signed_upload_224"], "what": "224: members upload into the published/ namespace"},
-    {"id": "G06", "domain": "10-storage-media", "type": "sql", "kind": "sql",
-     "sql": "drop policy \"avatars read own folder\" on storage.objects; create policy \"avatars read own folder\" on storage.objects for select to authenticated using (bucket_id = 'avatars')",
-     "harness": ["storage_access_225_226"], "what": "225: any member lists every avatar folder"},
-    {"id": "G07", "domain": "10-storage-media", "type": "sql", "kind": "sql",
-     "sql": "drop trigger exercise_editorial_fields_are_editors on public.custom_exercises",
-     "harness": ["storage_access_225_226"], "what": "226: an author marks its own exercise reviewed / published"},
-    {"id": "G08", "domain": "10-storage-media", "type": "sql", "kind": "sql",
-     "sql": "grant execute on function public.register_exercise_media_copy(uuid,text,text,text,uuid) to authenticated",
-     "harness": ["storage_signed_upload_224"], "what": "224: members register published copies themselves"}
-  ]
+ "_comment": "Domains 13 (scheduled functions, lifecycle jobs, indexes, status CHECKs, audit), 14 (app-build / version enforcement) and the storage migrations not covered by the R2 port (199, 224, 225, 226). Integrated 000-245 bodies.",
+ "mutants": [
+  {
+   "id": "T01",
+   "domain": "13-scheduled-jobs",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.enqueue_weekly_checkin_reminders(date)",
+   "old": "     WHERE r.status = 'active' AND r.client_id IS NOT NULL",
+   "new": "     WHERE r.client_id IS NOT NULL",
+   "harness": [
+    "scheduled_jobs_244"
+   ],
+   "what": "reminders go to ended / pending relationships"
+  },
+  {
+   "id": "T02",
+   "domain": "13-scheduled-jobs",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.enqueue_weekly_checkin_reminders(date)",
+   "old": "  IF p_week_start IS NULL OR extract(isodow FROM p_week_start) <> 1 THEN",
+   "new": "  IF p_week_start IS NULL THEN",
+   "harness": [
+    "scheduled_jobs_244"
+   ],
+   "what": "any day starts a week (dedup key drift -> duplicate reminders)"
+  },
+  {
+   "id": "T03",
+   "domain": "13-scheduled-jobs",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.enqueue_weekly_checkin_reminders(date)",
+   "old": "                        WHERE w.user_id = r.client_id",
+   "new": "                        WHERE false AND w.user_id = r.client_id",
+   "harness": [
+    "scheduled_jobs_244"
+   ],
+   "what": "a client who already checked in is reminded (respecified: the first form was invalid SQL)"
+  },
+  {
+   "id": "T04",
+   "domain": "13-scheduled-jobs",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.notify_once(text,uuid,text,text,text,jsonb)",
+   "old": "  IF v_claimed = 0 THEN",
+   "new": "  IF false THEN",
+   "harness": [
+    "scheduled_jobs_244"
+   ],
+   "what": "notify_once sends again for a claimed key"
+  },
+  {
+   "id": "T05",
+   "domain": "13-scheduled-jobs",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.ai_cron_targets(text,integer)",
+   "old": "   LIMIT greatest(coalesce(p_max, 0), 0);",
+   "new": ";",
+   "harness": [
+    "scheduled_jobs_244"
+   ],
+   "what": "the AI cron fan-out is unbounded again"
+  },
+  {
+   "id": "T06",
+   "domain": "13-scheduled-jobs",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.ai_cron_targets(text,integer)",
+   "old": "                 WHERE i.user_id = a.user_id AND i.type = 'daily_insight' AND i.for_date = current_date))",
+   "new": "                 WHERE false))",
+   "harness": [
+    "scheduled_jobs_244"
+   ],
+   "what": "a user already served today is targeted again"
+  },
+  {
+   "id": "T07",
+   "domain": "13-scheduled-jobs",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "grant execute on function public.notify_once(text,uuid,text,text,text,jsonb) to authenticated",
+   "harness": [
+    "scheduled_jobs_244",
+    "notify_209"
+   ],
+   "what": "members may send arbitrary notifications through notify_once"
+  },
+  {
+   "id": "T08",
+   "domain": "13-scheduled-jobs",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop index public.ai_insights_one_per_day",
+   "harness": [
+    "scheduled_jobs_244"
+   ],
+   "what": "a second insight per user/day is accepted"
+  },
+  {
+   "id": "T09",
+   "domain": "13-indexes",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop index public.messages_conversation_sent_242",
+   "harness": [
+    "hot_path_indexes_242"
+   ],
+   "what": "hot message path back to a sequential scan"
+  },
+  {
+   "id": "T10",
+   "domain": "13-indexes",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop index public.workout_set_logs_user_exercise_242",
+   "harness": [
+    "hot_path_indexes_242"
+   ],
+   "what": "set-log history back to a sequential scan"
+  },
+  {
+   "id": "T11",
+   "domain": "13-status-checks",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "alter table public.coach_client_relationships drop constraint coach_client_relationships_status_check_243",
+   "harness": [
+    "lifecycle_checks_243"
+   ],
+   "what": "an unknown relationship status is accepted"
+  },
+  {
+   "id": "T12",
+   "domain": "13-status-checks",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "alter table public.payments drop constraint payments_kind_check_243",
+   "harness": [
+    "lifecycle_checks_243"
+   ],
+   "what": "an unknown payment kind is accepted"
+  },
+  {
+   "id": "T13",
+   "domain": "13-status-checks",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "alter table public.workout_program_assignments drop constraint workout_program_assignments_status_check_243; alter table public.workout_program_assignments add constraint workout_program_assignments_status_check_243 check (status is null or status in ('active','replaced')) not valid",
+   "harness": [
+    "lifecycle_checks_243"
+   ],
+   "what": "IR-1 back: 'superseded' refused (self-guided switch rolls back)"
+  },
+  {
+   "id": "T14",
+   "domain": "13-audit",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop trigger trg_audit_241_payment_status on public.payments",
+   "harness": [
+    "audit_coverage_241"
+   ],
+   "what": "payment status changes unaudited"
+  },
+  {
+   "id": "T15",
+   "domain": "13-audit",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop trigger trg_audit_241_admin_role_assignments on public.admin_role_assignments",
+   "harness": [
+    "audit_coverage_241"
+   ],
+   "what": "admin role grants unaudited"
+  },
+  {
+   "id": "T16",
+   "domain": "13-audit",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop trigger trg_audit_241_exercise_publication on public.custom_exercises",
+   "harness": [
+    "audit_coverage_241"
+   ],
+   "what": "exercise publication (approval act) unaudited (IR-2 relies on it)"
+  },
+  {
+   "id": "V01",
+   "domain": "14-app-build",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.assert_supported_app_build()",
+   "old": "  IF v_build IS NULL OR v_build < v_policy.min_supported_build THEN",
+   "new": "  IF v_build < v_policy.min_supported_build THEN",
+   "harness": [
+    "scoring_integrity_235_240"
+   ],
+   "what": "an app that sends no build passes an enforced gate"
+  },
+  {
+   "id": "V02",
+   "domain": "14-app-build",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.assert_supported_app_build()",
+   "old": "  IF NOT FOUND OR NOT v_policy.enforced OR v_policy.min_supported_build IS NULL THEN",
+   "new": "  IF true THEN",
+   "harness": [
+    "scoring_integrity_235_240"
+   ],
+   "what": "the gate never enforces"
+  },
+  {
+   "id": "V03",
+   "domain": "14-app-build",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.client_app_build()",
+   "old": "  IF v_build IS NULL OR v_build !~ '^[0-9]{1,9}$' THEN RETURN NULL; END IF;",
+   "new": "  IF v_build IS NULL OR v_build !~ '^[0-9]' THEN RETURN NULL; END IF;",
+   "harness": [
+    "scoring_integrity_235_240"
+   ],
+   "what": "a malformed build header ('7abc') is read as a build"
+  },
+  {
+   "id": "V04",
+   "domain": "14-app-build",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "grant select, update on public.app_release_policy to authenticated; create policy p6mut_release_policy_open on public.app_release_policy for all to authenticated using (true) with check (true)",
+   "harness": [
+    "scoring_integrity_235_240"
+   ],
+   "what": "members read and switch off the release policy"
+  },
+  {
+   "id": "V05",
+   "domain": "14-app-build",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "grant select on public.score_rules to authenticated; create policy p6mut_rules_open on public.score_rules for select to authenticated using (true)",
+   "harness": [
+    "scoring_integrity_235_240"
+   ],
+   "what": "SEC-027 back: members read the server's scoring rules"
+  },
+  {
+   "id": "G01",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.can_write_exercise_media(text)",
+   "old": "               ELSE e.coach_id = (SELECT auth.uid()) OR public.is_admin()",
+   "new": "               ELSE true",
+   "harness": [
+    "storage_199"
+   ],
+   "what": "199: any member writes another coach's private exercise media"
+  },
+  {
+   "id": "G02",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.can_write_exercise_media(text)",
+   "old": "               WHEN e.coach_id IS NULL THEN public.is_content_editor()",
+   "new": "               WHEN e.coach_id IS NULL THEN true",
+   "harness": [
+    "storage_199"
+   ],
+   "what": "199: any member writes platform exercise media"
+  },
+  {
+   "id": "G03",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.register_exercise_media_copy(uuid,text,text,text,uuid)",
+   "old": "  IF public.exercise_media_object_version(p_source_name) IS DISTINCT FROM p_source_version THEN",
+   "new": "  IF false THEN",
+   "harness": [
+    "storage_signed_upload_224"
+   ],
+   "what": "224: a source swapped during the copy is registered (RV4-1 race)"
+  },
+  {
+   "id": "G04",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "kind": "fn",
+   "fn": "public.register_exercise_media_copy(uuid,text,text,text,uuid)",
+   "old": "  IF p_dest_name IS DISTINCT FROM ('published/' || p_exercise_id::text || '/' || p_source_version || '/' || v_file) THEN",
+   "new": "  IF false THEN",
+   "harness": [
+    "storage_signed_upload_224"
+   ],
+   "what": "224: a copy registered at an arbitrary path"
+  },
+  {
+   "id": "G05",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop policy \"exercise-media published copies are server-only (upload)\" on storage.objects",
+   "harness": [
+    "storage_signed_upload_224"
+   ],
+   "what": "224: members upload into the published/ namespace"
+  },
+  {
+   "id": "G06",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop policy \"avatars read own folder\" on storage.objects; create policy \"avatars read own folder\" on storage.objects for select to authenticated using (bucket_id = 'avatars')",
+   "harness": [
+    "storage_access_225_226"
+   ],
+   "what": "225: any member lists every avatar folder"
+  },
+  {
+   "id": "G07",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop trigger exercise_editorial_fields_are_editors on public.custom_exercises",
+   "harness": [
+    "storage_access_225_226"
+   ],
+   "what": "226: an author marks its own exercise reviewed / published"
+  },
+  {
+   "id": "G08",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "grant execute on function public.register_exercise_media_copy(uuid,text,text,text,uuid) to authenticated",
+   "harness": [
+    "storage_signed_upload_224"
+   ],
+   "what": "224: members register published copies themselves"
+  }
+ ]
 }

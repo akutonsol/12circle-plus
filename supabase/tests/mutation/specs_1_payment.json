@@ -654,6 +654,18 @@
     "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
    ],
    "what": "W2-6: encoded slashes in the path accepted"
+  },
+  {
+   "id": "J24",
+   "domain": "2-checkout-redirect",
+   "type": "js",
+   "file": "supabase/functions/redirect_guard.mjs",
+   "old": "    const prefixed = candidate === o || candidate.startsWith(`${o}/`)\n      || candidate.startsWith(`${o}?`) || candidate.startsWith(`${o}#`);\n    if (!prefixed) continue;\n    let u;\n    try { u = new URL(candidate); } catch { return false; }\n    // W1-10: a path that starts with '//' could become a protocol-relative Location on a host that\n    // rewrites it (e.g. a trailing-slash redirect); refused.\n    if (u.pathname.startsWith('//')) return false;\n    // re-review W2-6: an encoded '/' or '\\' in the PATH could be decoded by a host into a '//' and\n    // collapsed into a protocol-relative redirect; refused (the query is data and is not checked).\n    if (/%2f|%5c/i.test(u.pathname)) return false;\n    return u.origin === o && !u.username && !u.password;",
+   "new": "    const prefixed = candidate.startsWith(o);\n    if (!prefixed) continue;\n    return true;",
+   "tests": [
+    "supabase/tests/functions/payment_redirect_r2_7.test.mjs"
+   ],
+   "what": "J02 + J03 together: no delimiter after the origin AND no parse-and-compare (both redundant layers removed)"
   }
  ]
 }

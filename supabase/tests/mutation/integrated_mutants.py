@@ -171,7 +171,7 @@ def main():
         js_tests = sorted({t for m in specs if m['type'] == 'js' for t in m['tests']})
         if '--no-baseline' not in sys.argv:
             r = subprocess.run(['node', '--test', *js_tests], cwd=scratch, capture_output=True, text=True, env=CLEAN_ENV)
-            print(f"BASELINE|js|{'PASS' if r.returncode == 0 else 'FAIL'}|{re.findall(r'^# (?:pass|fail) \\d+', r.stdout, re.M)}", flush=True)
+            print(f"BASELINE|js|{'PASS' if r.returncode == 0 else 'FAIL'}|{re.findall(r'^# (?:pass|fail) [0-9]+', r.stdout, re.M)}", flush=True)
             if r.returncode != 0:
                 sys.exit('JS baseline not green; stopping')
     results = []

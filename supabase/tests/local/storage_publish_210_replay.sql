@@ -582,6 +582,14 @@ end $h$;
 insert into res values ('H3 shim fidelity: storage.foldername returns the folders without the file name', 'INV',
   storage.foldername('exercises/x/file.jpg') = array['exercises','x'], array_to_string(storage.foldername('exercises/x/file.jpg'), '/'));
 
+-- RX1 (Phase 6 WP2, integrated mutant S10 survived): storage references are detected whatever their
+-- case -- an upper-case /STORAGE/V1/ or EXERCISE-MEDIA/ reference must still be seen (and so held to
+-- the media rules), whether or not hosted Storage would serve it (hosted behaviour is not checked here).
+insert into res select 'RX1 storage references are detected case-insensitively', 'INV',
+  cardinality(public.exercise_storage_refs('see /STORAGE/V1/object/public/exercise-media/exercises/x/a.png')) > 0
+  and cardinality(public.exercise_storage_refs('see EXERCISE-MEDIA/exercises/x/a.png')) > 0,
+  public.exercise_storage_refs('see /STORAGE/V1/object/public/exercise-media/exercises/x/a.png')::text;
+
 select case when kind = 'OBS' then 'OBS|' || id || '|' || detail
             when ok then 'PASS|' || id || '|' || coalesce(detail,'')
             else 'FAIL|' || id || '|' || coalesce(detail,'') end

@@ -493,6 +493,17 @@ select 'OD42-'||(select v from cfg where k='od42')||' '||m.tbl||' read by '||m.s
  where m.op = 'read' and m.st in ('S','E') and s.kind = 'keyed'
    and (select v from cfg where k='od42') in ('none','history','v3');
 
+-- PX1 (Phase 6 WP2, integrated mutant A02 survived): a PENDING coach must read none of its own rows about
+-- a client even when that client has ANOTHER, active coach -- has_coached() is about THIS coach.
+insert into public.coach_client_relationships(coach_id, client_id, status, initiated_by)
+values ((select k from pairs where st='A'), (select c from pairs where st='P'), 'active', 'client')
+on conflict do nothing;
+insert into res
+select 'PX1 a pending coach reads none of its own '||v.t||' rows about a client who has ANOTHER active coach', x.n = 0, 'rows='||x.n
+  from (values ('goals'), ('client_schedules'), ('client_habits')) v(t)
+  cross join lateral (select pg_temp.cnt((select k from pairs where st='P'),
+          format('select count(*)::int from public.%I where client_id = %L', v.t, (select c from pairs where st='P'))) n) x;
+
 -- Output -----------------------------------------------------------------------------------
 select 'INFO|M|'||m.tbl||'|'||m.op||'|'||m.st||'|'||m.r from mx m order by m.tbl, m.op, m.st;
 select case when ok then 'PASS' else 'FAIL' end || '|' || id || '|' || coalesce(detail, '')

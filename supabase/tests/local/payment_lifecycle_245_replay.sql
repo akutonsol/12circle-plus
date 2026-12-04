@@ -5,7 +5,7 @@
 --            redelivery / stale / out-of-order events are idempotent, incomplete ones are not queued,
 --            known rows are not queued, reconciliation marks the review 'matched', unexpected prices
 --            on known platform rows are queued, server-only writer, admin-only reader
---   C01-C08  R2-9 schedule_coaching_end: the period-end flag and the "coaching_ending" notice commit
+--   C01-C10  R2-9 schedule_coaching_end: the period-end flag and the "coaching_ending" notice commit
 --            together, once; a failed notice leaves nothing changed and the retry sends it
 --   E01-E11  R2-9 end_coaching_for_subscription: the relationship end and the "coaching_ended"
 --            notice commit together, once; billing ends only ACTIVE coaching, the client path any
@@ -81,7 +81,7 @@ declare
   AD uuid := 'a2450000-0000-0000-0000-0000000000ad';
   t0 timestamptz := '2026-12-01T00:00:00Z';
   r text; r2 text; n int; n2 int;
-  s_coach uuid; s_plat uuid; s_pkg uuid; s_c3 uuid; s_w uuid; s_old uuid; s_new uuid; s_rj uuid; s_unpaid uuid; s_end uuid;
+  s_coach uuid; s_plat uuid; s_pkg uuid; s_c3 uuid; s_w uuid; s_old uuid; s_new uuid; s_rj uuid; s_unpaid uuid; s_end uuid; s_pc uuid;
 begin
   -- ── R2-8 · unknown and unexpected subscriptions ─────────────────────────────────────────
   r := pg_temp.val($$public.record_subscription_review('unknown_subscription','evt_1','customer.subscription.updated',
@@ -263,6 +263,22 @@ begin
   select count(*) into n from public.notifications where type = 'coaching_ending' and data->>'subscription_id' = s_w::text;
   perform pg_temp.ok('C08', r = '{"changed": true, "notified": true}' and n = 2,
     'un-cancel then cancel again in the same period is a new cancellation and is told again: '||r||' notices='||n);
+  -- C10 (WP2 mutant X10 survived): the WEBHOOK's path -- Stripe reports the un-cancel, then the new
+  -- cancel (both plain writes of cancel_at_period_end), then the function runs with the flag already
+  -- true. Only the reset trigger lets this second cancellation be told.
+  update public.subscriptions set cancel_at_period_end = false where id = s_w;
+  update public.subscriptions set cancel_at_period_end = true where id = s_w;
+  r := pg_temp.val(format('public.schedule_coaching_end(%L, %L)', s_w, '2027-02-01T00:00:00Z'));
+  select count(*) into n from public.notifications where type = 'coaching_ending' and data->>'subscription_id' = s_w::text;
+  perform pg_temp.ok('C10', r = '{"changed": false, "notified": true}' and n = 3,
+    'webhook path: an un-cancel then a new cancel reported as plain writes is told again: '||r||' notices='||n);
+  -- C09 (WP2 mutant X02 survived): a PLATFORM membership row that happens to carry a coach id tells no coach.
+  insert into public.subscriptions(user_id, kind, coach_id, status, stripe_subscription_id)
+  values (C3, 'ai_guided', K, 'active', 'sub_plat_coachid') returning id into s_pc;
+  r := pg_temp.val(format('public.schedule_coaching_end(%L, null)', s_pc));
+  select count(*) into n from public.notifications where type = 'coaching_ending' and data->>'subscription_id' = s_pc::text;
+  perform pg_temp.ok('C09', r = '{"changed": true, "notified": false}' and n = 0,
+    'a platform membership carrying a coach id notifies no coach: '||r||' notices='||n);
 
   -- ── W1-6: a subscription ending does not end coaching another LIVE subscription still pays for ──
   insert into public.subscriptions(user_id, kind, coach_id, status, stripe_subscription_id)

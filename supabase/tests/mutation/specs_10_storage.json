@@ -353,11 +353,11 @@
     "storage_publish_210",
     "storage_signed_upload_224"
    ],
-   "what": "row text: unescaped values dropped (R2 S26)",
+   "what": "row text: unescaped string values dropped (R2 S26; respecified -- the ported pattern produced invalid SQL)",
    "kind": "fn",
    "fn": "public.exercise_row_media_text(jsonb)",
-   "old": "SELECT coalesce(p_row::text, '') || ' '\n      || coalesce(",
-   "new": "SELECT coalesce(p_row::text, '') || ' ' || ''::text || coalesce(nullif('',''),'') || left(coalesce("
+   "old": "                    WHERE jsonb_typeof(v) = 'string'), '');",
+   "new": "                    WHERE false), '');"
   },
   {
    "id": "S27",
