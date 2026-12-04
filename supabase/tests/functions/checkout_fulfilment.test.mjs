@@ -36,9 +36,11 @@ const CREATED = Math.floor(Date.parse('2026-12-03T09:00:00Z') / 1000);
 // `subs` (optional) simulates public.subscriptions keyed on stripe_subscription_id, so a sequence
 // can show what a row ENDS as: an upsert without ignoreDuplicates overwrites, with it inserts only
 // when absent; an update applies its eq/neq filters (PAY-N2).
-function fakeDb({ ledger = new Map(), activation = 'activated', fail = new Set(), subs = null } = {}) {
+function fakeDb({ ledger = new Map(), activation = 'activated', fail = new Set(), subs = null, codes = {} } = {}) {
   const log = [];
-  const answer = (step, data) => Promise.resolve(fail.has(step) ? { data: null, error: { message: `${step} boom` } } : { data, error: null });
+  // `codes` (optional) gives a failing step a Postgres SQLSTATE, as PostgREST reports it ({ code }).
+  const err = (step, what) => ({ message: `${what} boom`, ...(codes[step] ? { code: codes[step] } : {}) });
+  const answer = (step, data) => Promise.resolve(fail.has(step) ? { data: null, error: err(step, step) } : { data, error: null });
   function builder(table) {
     const call = { table, op: null, payload: null, opts: null, filters: [] };
     const b = {
@@ -70,7 +72,7 @@ function fakeDb({ ledger = new Map(), activation = 'activated', fail = new Set()
     from: (t) => builder(t),
     rpc(fn, args) {
       log.push({ rpc: fn, args });
-      if (fail.has(`rpc:${fn}`)) return Promise.resolve({ data: null, error: { message: `${fn} boom` } });
+      if (fail.has(`rpc:${fn}`)) return Promise.resolve({ data: null, error: err(`rpc:${fn}`, fn) });
       if (fn === 'activate_paid_relationship') return Promise.resolve({ data: activation, error: null });
       if (fn === 'record_checkout_outcome') {
         const cur = ledger.get(args.p_session);
@@ -565,4 +567,64 @@ test('R5-F7: a late paid ticket grant never resets an existing registration (che
   assert.deepEqual(upd.payload, { paid: true, payment_id: PAYMENT });
   assert.ok(!('status' in upd.payload) && !('checked_in_at' in upd.payload));
   assert.deepEqual(upd.filters, [['eq', 'event_id', EVENT_ID], ['eq', 'user_id', CLIENT]]);
+});
+
+// ── R1-4 / R2-5 (Phase 5): a grant that can NEVER succeed is recorded, not retried for three days ──
+// A grant refused by a foreign key (23503: the purchaser's or coach's profile, or the event, is gone)
+// or a subscription Stripe no longer has (resource_missing) fails identically on every redelivery:
+// answering 500 meant Stripe retried until it gave up, the ledger was never written, and money taken
+// left no needs_review row. Transient failures still throw (500) -- covered above.
+const fk = (step) => ({ fail: new Set([step]), codes: { [step]: '23503' } });
+
+test('R1-4: a coaching subscription whose purchaser is gone (FK 23503) is recorded for review and answers normally', async () => {
+  const { db, log, ledger } = fakeDb(fk('subscriptions.upsert'));
+  const r = await run(db, fakeStripe('active'), event('checkout.session.completed', { metadata: COACH_SUB }));
+  assert.equal(r.outcome, 'fulfilled');
+  const [rec] = recorded(log);
+  assert.equal(rec.p_state, 'fulfilled');
+  assert.match(rec.p_exception, /record subscription failed/);
+  assert.match(rec.p_exception, /23503/);
+  assert.match(rec.p_exception, /not retried/);
+  assert.ok(!steps(log).includes('rpc:activate_paid_relationship'), 'nothing granted after the permanent failure');
+  // the redelivery is a read: already fulfilled
+  const again = fakeDb({ ledger });
+  assert.equal((await run(again.db, fakeStripe('active'), event('checkout.session.completed', { metadata: COACH_SUB }))).outcome, 'already fulfilled');
+  assert.deepEqual(grants(again.log), []);
+  assert.equal(ledger.get('cs_test_1').state, 'fulfilled');
+});
+
+test("R2-5: a package whose coach's account is gone (activation FK 23503) is recorded; credits are not granted", async () => {
+  const { db, log } = fakeDb(fk('rpc:activate_paid_relationship'));
+  const r = await run(db, fakeStripe(), event('checkout.session.completed', { metadata: PKG }));
+  assert.equal(r.outcome, 'fulfilled');
+  assert.deepEqual(grants(log), ['payments.update', 'rpc:activate_paid_relationship'], 'the payment is still marked paid (money was taken)');
+  assert.match(recorded(log)[0].p_exception, /activate relationship failed[\s\S]*23503/);
+});
+
+test('R2-5: an event deleted while its ticket payment cleared (registration FK 23503) is recorded, payment kept paid', async () => {
+  const { db, log } = fakeDb(fk('event_registrations.upsert'));
+  const r = await run(db, fakeStripe(), event('checkout.session.async_payment_succeeded', { metadata: TICKET }));
+  assert.equal(r.outcome, 'fulfilled');
+  assert.deepEqual(grants(log), ['payments.update', 'event_registrations.upsert']);
+  assert.match(recorded(log)[0].p_exception, /grant event registration failed[\s\S]*23503/);
+});
+
+test('R2-5: a subscription Stripe no longer has (resource_missing) is recorded, nothing granted', async () => {
+  const { db, log } = fakeDb();
+  const stripe = { calls: [], subscriptions: { retrieve: async () => { const e = new Error('No such subscription: sub_1'); e.code = 'resource_missing'; e.statusCode = 404; throw e; } } };
+  const r = await run(db, stripe, event('checkout.session.completed', { metadata: COACH_SUB }));
+  assert.equal(r.outcome, 'fulfilled');
+  assert.deepEqual(grants(log), []);
+  assert.match(recorded(log)[0].p_exception, /resource_missing/);
+});
+
+test('R1-4: any OTHER failure code still answers 500 so Stripe redelivers (a timeout, a serialization failure, a Stripe outage)', async () => {
+  for (const code of ['57014', '40001', '08006']) {
+    const { db, log } = fakeDb({ fail: new Set(['subscriptions.upsert']), codes: { 'subscriptions.upsert': code } });
+    await assert.rejects(run(db, fakeStripe('active'), event('checkout.session.completed', { metadata: COACH_SUB })), /record subscription failed/, code);
+    assert.deepEqual(recorded(log), [], code);
+  }
+  const { db } = fakeDb();
+  const down = { subscriptions: { retrieve: async () => { const e = new Error('api down'); e.code = 'api_error'; throw e; } } };
+  await assert.rejects(run(db, down, event('checkout.session.completed', { metadata: COACH_SUB })), /api down/);
 });
