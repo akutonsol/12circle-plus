@@ -37,7 +37,9 @@ class MoodPicker extends StatelessWidget {
       // invented; `inMutuallyExclusiveGroup` + `selected` are the facts.
       // `excludeSemantics` keeps the emoji out of the announcement, and the tap
       // is re-declared because excluding drops the child's actions with it.
-      return Semantics(
+      // P5-APP-03: five fixed columns overflowed a 320 dp phone (and large
+      // text): each takes a fifth of the row at most.
+      return Expanded(child: Semantics(
         inMutuallyExclusiveGroup: true,
         selected: active,
         button: true,
@@ -67,10 +69,12 @@ class MoodPicker extends StatelessWidget {
               style: TextStyle(fontSize: active ? 28 : 22)))),
           const SizedBox(height: 6),
           Text(labels[i],
+            maxLines: 1, overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
             style: TextStyle(
               color: active ? _primary : _muted.withValues(alpha: 0.4),
               fontSize: 10, fontWeight: FontWeight.w600)),
-        ])));
+        ]))));
     }));
 }
 
@@ -99,7 +103,11 @@ class NumberPicker extends StatelessWidget {
       // Five numbered tiles that announced no role and no selection. The name
       // is built from the heading already on screen plus the number already
       // drawn, so nothing is invented.
-      return Semantics(
+      // P5-APP-03: five 58 dp tiles need 290 dp; a 320 dp phone has 280.
+      // Each shrinks to its share of the row, never past 58.
+      return Flexible(child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 58),
+        child: Semantics(
         inMutuallyExclusiveGroup: true,
         selected: active,
         button: true,
@@ -111,7 +119,7 @@ class NumberPicker extends StatelessWidget {
         behavior: HitTestBehavior.opaque,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 150),
-          width: 58, height: 58,
+          height: 58,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(14),
             gradient: active
@@ -129,6 +137,6 @@ class NumberPicker extends StatelessWidget {
           child: Center(child: Text('$n',
             style: TextStyle(
               color: active ? _white : _muted.withValues(alpha: 0.45),
-              fontSize: 18, fontWeight: FontWeight.w800))))));
+              fontSize: 18, fontWeight: FontWeight.w800))))))));
     }));
 }

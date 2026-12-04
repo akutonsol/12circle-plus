@@ -195,6 +195,10 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
     setState(() => _saving = false);
     if (!mounted) return;
     if (ok) {
+      // P5-APP-02: the week is done now. The form stayed live under the dialog,
+      // and system Back (which barrierDismissible does not stop) closed the
+      // dialog onto an enabled Submit that wrote the week again.
+      setState(() => _alreadyDone = CheckinKnown.done);
       // The week is written and its points awarded: none of these re-read
       // themselves, so the hub and Home would go on showing the week before.
       ref.invalidate(checkinHistoryProvider);
@@ -219,7 +223,7 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
       barrierDismissible: false,
       // It shows this member's mood, and whether their coach was told about
       // their levels: it goes when they do (P0-FL-59c).
-      builder: (_) => _OwnersDialog(owner: owner, child: Dialog(
+      builder: (dialogContext) => _OwnersDialog(owner: owner, child: Dialog(
         backgroundColor: _card,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
         child: Padding(
@@ -267,7 +271,13 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
               child: _GradientBtn(
                 label: 'Back to Home',
                 icon: Icons.home_outlined,
-                onTap: () { Navigator.pop(context); context.go('/home'); })),
+                // P5-APP-01: the dialog's own navigator (the root one). The
+                // screen's context popped the shell's page instead, and the
+                // dialog stayed up with nothing under it.
+                onTap: () {
+                  Navigator.of(dialogContext).pop();
+                  if (mounted) context.go('/home');
+                })),
           ])))));
   }
 
@@ -447,10 +457,12 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
             child: const Icon(Icons.arrow_back_ios_new,
               color: _white, size: 16))))),
         const SizedBox(width: 12),
-        const Text('Weekly Check-In',
+        // P5-APP-03: fits a 320 dp phone and large text.
+        const Expanded(child: Text('Weekly Check-In',
+          maxLines: 1, overflow: TextOverflow.ellipsis,
           style: TextStyle(color: _white, fontSize: 18,
-            fontWeight: FontWeight.w800, letterSpacing: -0.3)),
-        const Spacer(),
+            fontWeight: FontWeight.w800, letterSpacing: -0.3))),
+        const SizedBox(width: 8),
         GestureDetector(
           onTap: () => context.go('/checkins'),
           child: Container(
@@ -561,9 +573,10 @@ class _SleepSlider extends StatelessWidget {
       border: Border.all(color: _border)),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        Text('${value.toStringAsFixed(1)} hrs',
+        Flexible(child: Text('${value.toStringAsFixed(1)} hrs',
+          maxLines: 1, overflow: TextOverflow.ellipsis,
           style: const TextStyle(color: _white, fontSize: 26,
-            fontWeight: FontWeight.w800, letterSpacing: -0.5)),
+            fontWeight: FontWeight.w800, letterSpacing: -0.5))),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
           decoration: BoxDecoration(

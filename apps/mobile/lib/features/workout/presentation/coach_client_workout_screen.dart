@@ -59,11 +59,13 @@ class _CoachClientWorkoutScreenState extends ConsumerState<CoachClientWorkoutScr
             Row(children: [
               NamedIconButton(
                 label: 'Back',
-                onTap: () => context.pop(),
+                // P5-APP-05: opened with go (or cold), there is nothing to pop.
+                onTap: () => context.canPop() ? context.pop() : context.go('/coach-dashboard'),
                 child: const Icon(Icons.arrow_back_ios_new_rounded, color: _primary, size: 20)),
               const SizedBox(width: 14),
-              const Text('Client Workout Stats',
-                style: TextStyle(color: _white, fontSize: 20, fontWeight: FontWeight.w700)),
+              const Expanded(child: Text('Client Workout Stats',
+                maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: _white, fontSize: 20, fontWeight: FontWeight.w700))),
             ]),
             const SizedBox(height: 4),
             Text('Training overview across all active clients',
