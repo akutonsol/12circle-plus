@@ -954,7 +954,7 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
     if (id != null) {
       // Upload picked image + video files.
       String? imageUrl;
-      // RV4-1 / OD-43 (migration 220): media of an exercise every user is
+      // RV4-1 / OD-43 (migration 224): media of an exercise every user is
       // served (global, or a platform exercise edited media-only) is bound to
       // an immutable server copy when the server offers one; otherwise the
       // upload's own URL is kept, as before.

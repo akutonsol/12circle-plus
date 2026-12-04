@@ -1,10 +1,10 @@
-// RV4-1 / OD-43 (Phase 5 storage run, 2026-12-03) — the server half of migration 220: copy an
+// RV4-1 / OD-43 (Phase 5 storage run, 2026-12-03) — the server half of migration 224: copy an
 // exercise's own uploaded object to the server-only published/ namespace and register the copy.
 //
 // WHY A COPY. Supabase Storage writes a SIGNED upload over its superuser connection; RLS is only
 // consulted when the URL is signed. A URL the author signed while its exercise was private keeps
 // working after the exercise is published, and overwrites the object the published row serves.
-// Migration 220 makes exercise-media/published/ refuse every INSERT/UPDATE for every client role,
+// Migration 224 makes exercise-media/published/ refuse every INSERT/UPDATE for every client role,
 // so no signed upload URL can ever exist for a name there. A published row that serves only such
 // copies cannot have its bytes swapped by anyone but the service role.
 //
@@ -16,7 +16,7 @@
 //     copy and register_exercise_media_copy (service role) refuses unless the source still has it,
 //     so the copy holds exactly that version's bytes (Storage never reuses a version);
 //   * a copy that could not be registered is removed again (an unregistered copy can never be
-//     referenced by a row: migration 220's rule 1).
+//     referenced by a row: migration 224's rule 1).
 // The function never writes custom_exercises: the caller repoints its own row, as itself, so the
 // publishing rule (G1 back to review / G2 eligible coaches) sees the change.
 //

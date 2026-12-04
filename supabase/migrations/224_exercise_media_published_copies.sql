@@ -1,8 +1,8 @@
--- Migration 220. Published exercise media can be bound to an immutable, server-made copy.
+-- Migration 224. Published exercise media can be bound to an immutable, server-made copy.
 -- (Phase 5 storage/publishing run, 2026-12-03; review 4 RV4-1, owner item OD-43.)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["220"]. Depends on 199 (199_storage_writes_need_ownership: exercise-media
+-- environments.qa.pending["224"]. Depends on 199 (199_storage_writes_need_ownership: exercise-media
 -- write policies, can_write_exercise_media) and 210 (210_published_exercise_media_binding: rule 1
 -- canonical references, exercise_storage_refs, exercise_storage_refs_ok, the restrictive locks).
 --

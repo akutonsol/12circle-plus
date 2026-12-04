@@ -1,14 +1,14 @@
--- Migration 222. An exercise's editorial-review fields are written only by content editors and
+-- Migration 226. An exercise's editorial-review fields are written only by content editors and
 -- the server: an author can no longer mark its own exercise as reviewed, published content or
 -- high-confidence.
 -- (Phase 5 storage/publishing run, 2026-12-03; goal 3 "review state and ownership".)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["222"]. Depends on 083 (083_exercise_content_pipeline: the columns,
+-- environments.qa.pending["226"]. Depends on 083 (083_exercise_content_pipeline: the columns,
 -- is_content_editor, review_exercise_content) and 005 (custom_exercises and its
 -- "coaches manage own exercises" FOR ALL policy).
 --
--- THE DEFECT (supabase/tests/local/storage_access_221_222_replay.sh, FAIL rows on 000-221)
+-- THE DEFECT (supabase/tests/local/storage_access_225_226_replay.sh, FAIL rows on 000-225)
 --   083 made content_status / human_reviewed / last_reviewed_at / last_reviewed_by an editorial
 --   lifecycle that "only a human editor publishes" (review_exercise_content requires
 --   is_content_editor()). But 005's "coaches manage own exercises" lets the author write EVERY

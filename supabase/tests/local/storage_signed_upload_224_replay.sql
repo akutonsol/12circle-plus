@@ -1,4 +1,4 @@
--- Migration 220 + owner item OD-43 (review 4 RV4-1): signed uploads are written as the Storage
+-- Migration 224 + owner item OD-43 (review 4 RV4-1): signed uploads are written as the Storage
 -- superuser. LOCAL REPLAY only (loopback scratch DB; one transaction, always ROLLED BACK).
 --
 -- THE MODEL (storage-api, github.com/supabase/storage; UNVERIFIED ON HOSTED STORAGE):
@@ -33,7 +33,7 @@ grant usage on schema storage to authenticated, anon, service_role;
 grant select, insert, update, delete on storage.objects to authenticated, anon, service_role;
 
 create temp table cfg as select
-  to_regclass('public.exercise_media_copies') is not null                                     as m220,
+  to_regclass('public.exercise_media_copies') is not null                                     as m224,
   exists (select 1 from pg_trigger where tgname = 'zz_exercise_storage_refs_zbound')           as va,
   exists (select 1 from pg_trigger where tgname = 'zz_keep_published_media')                   as vb;
 grant select on cfg to authenticated, anon, service_role;
@@ -125,11 +125,11 @@ on conflict (name) do update set secret = excluded.secret;
 
 -- A = author coach, B = other coach, M = admin, K = content manager, D = client.
 insert into auth.users(id,email) values
-  ('a2200000-0000-0000-0000-0000000000a1','sp220-coach-a@local'),
-  ('a2200000-0000-0000-0000-0000000000b1','sp220-coach-b@local'),
-  ('a2200000-0000-0000-0000-0000000000e9','sp220-admin@local'),
-  ('a2200000-0000-0000-0000-0000000000c9','sp220-cm@local'),
-  ('a2200000-0000-0000-0000-0000000000d1','sp220-client-d@local')
+  ('a2200000-0000-0000-0000-0000000000a1','sp224-coach-a@local'),
+  ('a2200000-0000-0000-0000-0000000000b1','sp224-coach-b@local'),
+  ('a2200000-0000-0000-0000-0000000000e9','sp224-admin@local'),
+  ('a2200000-0000-0000-0000-0000000000c9','sp224-cm@local'),
+  ('a2200000-0000-0000-0000-0000000000d1','sp224-client-d@local')
 on conflict (id) do nothing;
 update public.user_profiles set role='coach' where id in ('a2200000-0000-0000-0000-0000000000a1','a2200000-0000-0000-0000-0000000000b1');
 update public.user_profiles set role='admin' where id='a2200000-0000-0000-0000-0000000000e9';
@@ -138,12 +138,12 @@ update public.user_profiles set role='content_manager' where id='a2200000-0000-0
 -- X1 A's, private (the unbound flow) · X2 A's, private (the bound flow) · X3 A's, private (rule-1
 -- probes) · XP platform, global + approved, image in its own folder (editor's signed upload).
 insert into public.custom_exercises(id,coach_id,name,visibility,submission_status,image_url) values
-  ('a2200000-0000-0000-0000-0000000000f1','a2200000-0000-0000-0000-0000000000a1','sp220 X1','private',null,
+  ('a2200000-0000-0000-0000-0000000000f1','a2200000-0000-0000-0000-0000000000a1','sp224 X1','private',null,
    'https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2200000-0000-0000-0000-0000000000f1/image-1.jpg'),
-  ('a2200000-0000-0000-0000-0000000000f2','a2200000-0000-0000-0000-0000000000a1','sp220 X2','private',null,
+  ('a2200000-0000-0000-0000-0000000000f2','a2200000-0000-0000-0000-0000000000a1','sp224 X2','private',null,
    'https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2200000-0000-0000-0000-0000000000f2/image-1.jpg'),
-  ('a2200000-0000-0000-0000-0000000000f3','a2200000-0000-0000-0000-0000000000a1','sp220 X3','private',null,null),
-  ('a2200000-0000-0000-0000-0000000000ff',null,'sp220 XP','global','approved',
+  ('a2200000-0000-0000-0000-0000000000f3','a2200000-0000-0000-0000-0000000000a1','sp224 X3','private',null,null),
+  ('a2200000-0000-0000-0000-0000000000ff',null,'sp224 XP','global','approved',
    'https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2200000-0000-0000-0000-0000000000ff/image.jpg');
 -- fixtures: variant b's maintenance switch lets the fixture place objects that are already served
 select set_config('app.media_maintenance', 'on', true);
@@ -182,7 +182,7 @@ declare
   v_before text; who record;
 begin
   select * into c from cfg;
-  perform pg_temp.obs('CFG build', case when c.m220 then '220' else 'pre-220' end,
+  perform pg_temp.obs('CFG build', case when c.m224 then '224' else 'pre-224' end,
     format('variant a=%s b=%s', c.va, c.vb));
 
   -- ══ S1: the published/ namespace can never be signed for ══════════════════════════════════
@@ -194,18 +194,18 @@ begin
   r := pg_temp.probe(A, pg_temp.s_mv(EM, 'exercises/'||id2||'/spare.jpg', EM, 'published/'||id2||'/vX/spare.jpg', A));
   perform pg_temp.inv('S1-mv the author cannot move its own object into published/', r <> 'ok:1', r);
   -- a broader permissive policy (what the Decision-15 fallback/C deltas grant: any signed-in user
-  -- writes the bucket) must not open published/ -- 220's restrictive policies narrow it.
+  -- writes the bucket) must not open published/ -- 224's restrictive policies narrow it.
   -- FAILS on 000-219: there the permissive policy alone decides.
-  execute 'create policy "sp220 broad write (test only)" on storage.objects for insert to authenticated with check (bucket_id = ''exercise-media'')';
-  execute 'create policy "sp220 broad update (test only)" on storage.objects for update to authenticated using (bucket_id = ''exercise-media'') with check (bucket_id = ''exercise-media'')';
+  execute 'create policy "sp224 broad write (test only)" on storage.objects for insert to authenticated with check (bucket_id = ''exercise-media'')';
+  execute 'create policy "sp224 broad update (test only)" on storage.objects for update to authenticated using (bucket_id = ''exercise-media'') with check (bucket_id = ''exercise-media'')';
   r := pg_temp.probe(B, pg_temp.s_up(EM, 'published/'||id2||'/vX/evil.jpg', B));
   perform pg_temp.inv('S1-F under a bucket-wide permissive write policy another coach still cannot sign for published/', r <> 'ok:1', r);
   r := pg_temp.probe(A, pg_temp.s_mv(EM, 'exercises/'||id2||'/spare.jpg', EM, 'published/'||id2||'/vX/spare.jpg', A));
   perform pg_temp.inv('S1-F2 under a bucket-wide permissive update policy the author still cannot move an object into published/', r <> 'ok:1', r);
   r := pg_temp.probe(B, pg_temp.s_up(EM, 'exercises/'||id3||'/broad.jpg', B));
   perform pg_temp.inv('S1-F control: that broad policy really is in force elsewhere in the bucket', r = 'ok:1', r);
-  execute 'drop policy "sp220 broad write (test only)" on storage.objects';
-  execute 'drop policy "sp220 broad update (test only)" on storage.objects';
+  execute 'drop policy "sp224 broad write (test only)" on storage.objects';
+  execute 'drop policy "sp224 broad update (test only)" on storage.objects';
 
   -- ══ S2: the server copy and its registration (service role) ════════════════════════════════
   -- the copy: Storage's service-role copy route writes the destination as the superuser.
@@ -242,7 +242,7 @@ begin
 
   -- ══ S3: rule 1 accepts a REGISTERED copy of the exercise itself, nothing else ═══════════════
   r := pg_temp.act(A, format(setimg, PUB||cp2, id2));
-  perform pg_temp.inv('S3-1 the author points its exercise at its registered copy (FAILS before 220: sub-folder refused)', r = 'ok:1', r);
+  perform pg_temp.inv('S3-1 the author points its exercise at its registered copy (FAILS before 224: sub-folder refused)', r = 'ok:1', r);
   r := pg_temp.probe(A, format(setimg, PUB||'published/'||id3||'/vZ/image-1.jpg', id3));
   perform pg_temp.inv('S3-2 an unregistered published/ name is refused', r = '23514', r);
   r := pg_temp.probe(A, format(setimg, PUB||cp1, id3));
@@ -350,12 +350,12 @@ end $$;
 -- H: model fidelity for what this harness relies on
 do $h$ declare u0 timestamptz; u1 timestamptz; begin
   insert into storage.objects(bucket_id,name,owner_id,version,updated_at)
-    values ('exercise-media','h220/fid.jpg','x','v0', now() - interval '1 day') returning updated_at into u0;
+    values ('exercise-media','h224/fid.jpg','x','v0', now() - interval '1 day') returning updated_at into u0;
   perform set_config('session_replication_role', 'replica', true);
-  update storage.objects set version = 'v1' where bucket_id = 'exercise-media' and name = 'h220/fid.jpg' returning updated_at into u1;
+  update storage.objects set version = 'v1' where bucket_id = 'exercise-media' and name = 'h224/fid.jpg' returning updated_at into u1;
   perform set_config('session_replication_role', 'origin', true);
   insert into res values ('H1 model fidelity: "notrig" really suppresses storage.objects row triggers (updated_at not stamped)', 'INV', u1 = u0, format('stamped=%s', u1 <> u0));
-  update storage.objects set version = 'v2' where bucket_id = 'exercise-media' and name = 'h220/fid.jpg' returning updated_at into u1;
+  update storage.objects set version = 'v2' where bucket_id = 'exercise-media' and name = 'h224/fid.jpg' returning updated_at into u1;
   insert into res values ('H2 model fidelity: outside "notrig" the row trigger fires', 'INV', u1 > u0, format('stamped=%s', u1 > u0));
 end $h$;
 insert into res values ('H3 model fidelity: the redeem runs as a role that bypasses RLS (the Storage superuser)', 'INV',

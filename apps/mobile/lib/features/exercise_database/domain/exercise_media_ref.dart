@@ -1,11 +1,11 @@
 // Which exercise media URLs the app shows, and the server copy an exercise
-// binds to (migrations 210 and 220; review 4 RV4-1, reviewer R2-1, owner item
+// binds to (migrations 210 and 224; review 4 RV4-1, reviewer R2-1, owner item
 // OD-43).
 //
 // The server (210 rule 1) refuses to STORE a reference into storage that is not
 // the exercise's own canonical object -- but rows written before 210 are not
 // rewritten, and the app must never show such a row's media either. The rule
-// here mirrors 210 and 220 so the two agree:
+// here mirrors 210 and 224 so the two agree:
 //
 //   * a URL that does not look like Supabase Storage (no "/storage/v1/" and no
 //     "exercise-media/" anywhere, in the text as written or once decoded) is
@@ -15,7 +15,7 @@
 //     <origin>/storage/v1/(object|render/image)/(public|sign|authenticated)/
 //     exercise-media/ followed by
 //       exercises/<this exercise id>/<file>              (an upload), or
-//       published/<this exercise id>/<version>/<file>    (a server copy, 220)
+//       published/<this exercise id>/<version>/<file>    (a server copy, 224)
 //     with file = [A-Za-z0-9][A-Za-z0-9._-]*, an optional query string, and --
 //     when the project origin is known -- that exact origin. No other bucket,
 //     exercise, host, sub-folder, %-escape, dot segment, backslash or case.
@@ -85,7 +85,7 @@ class ExerciseMediaRef {
   }
 
   /// True when [url] is a server-made, immutable copy of the exercise's own
-  /// media (migration 220): `.../exercise-media/published/<id>/<version>/<file>`.
+  /// media (migration 224): `.../exercise-media/published/<id>/<version>/<file>`.
   static bool isBoundCopy(String? url, String exerciseId, {String? origin}) =>
       url != null &&
       _uuid.hasMatch(exerciseId) &&

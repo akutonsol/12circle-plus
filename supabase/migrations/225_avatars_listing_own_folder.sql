@@ -1,12 +1,12 @@
--- Migration 221. The avatars bucket can no longer be LISTED by anyone: each user reads only the
+-- Migration 225. The avatars bucket can no longer be LISTED by anyone: each user reads only the
 -- object rows of its own folder. Avatars are still shown to everyone through their public URLs.
 -- (Phase 5 storage/publishing run, 2026-12-03; review 4 RV4-6, P3; draft
 -- cplus-run/designs/sql/PROV_AVATARS_LISTING_OWN_FOLDER.sql adopted unchanged.)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["221"]. Depends on 043 (043_avatars_bucket: the bucket and its policies).
+-- environments.qa.pending["225"]. Depends on 043 (043_avatars_bucket: the bucket and its policies).
 --
--- THE DEFECT (supabase/tests/local/storage_access_221_222_replay.sh, FAIL rows on 000-220)
+-- THE DEFECT (supabase/tests/local/storage_access_225_226_replay.sh, FAIL rows on 000-224)
 --   043's "avatars read" is FOR SELECT TO public USING (bucket_id = 'avatars'): anon, and every
 --   signed-in user, can LIST the whole bucket through Storage's list API and read every object row.
 --   The folder names are user ids, so it enumerates every account id that ever set a photo (with

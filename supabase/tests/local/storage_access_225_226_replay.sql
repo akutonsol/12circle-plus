@@ -1,4 +1,4 @@
--- Migrations 221 (avatars cannot be listed) and 222 (editorial-review fields are the content
+-- Migrations 225 (avatars cannot be listed) and 226 (editorial-review fields are the content
 -- editors'), plus the private-media read matrix and the review-state observations of the Phase 5
 -- storage run (goals 3 and 4). LOCAL REPLAY only (loopback scratch DB; one transaction, ROLLED BACK).
 --
@@ -85,10 +85,10 @@ on conflict (id) do nothing;
 -- A coach of C (active) · E C's former coach (cancelled) · F coach pending with C · B unrelated
 -- coach · C client · D unrelated client · M admin · K content manager.
 insert into auth.users(id,email) values
-  ('a2210000-0000-0000-0000-0000000000a1','sp221-a@local'), ('a2210000-0000-0000-0000-0000000000b1','sp221-b@local'),
-  ('a2210000-0000-0000-0000-0000000000c1','sp221-c@local'), ('a2210000-0000-0000-0000-0000000000d1','sp221-d@local'),
-  ('a2210000-0000-0000-0000-0000000000e1','sp221-e@local'), ('a2210000-0000-0000-0000-0000000000f1','sp221-f@local'),
-  ('a2210000-0000-0000-0000-0000000000e9','sp221-m@local'), ('a2210000-0000-0000-0000-0000000000c9','sp221-k@local')
+  ('a2210000-0000-0000-0000-0000000000a1','sp225-a@local'), ('a2210000-0000-0000-0000-0000000000b1','sp225-b@local'),
+  ('a2210000-0000-0000-0000-0000000000c1','sp225-c@local'), ('a2210000-0000-0000-0000-0000000000d1','sp225-d@local'),
+  ('a2210000-0000-0000-0000-0000000000e1','sp225-e@local'), ('a2210000-0000-0000-0000-0000000000f1','sp225-f@local'),
+  ('a2210000-0000-0000-0000-0000000000e9','sp225-m@local'), ('a2210000-0000-0000-0000-0000000000c9','sp225-k@local')
 on conflict (id) do nothing;
 update public.user_profiles set role='coach' where id in ('a2210000-0000-0000-0000-0000000000a1','a2210000-0000-0000-0000-0000000000b1',
   'a2210000-0000-0000-0000-0000000000e1','a2210000-0000-0000-0000-0000000000f1');
@@ -124,11 +124,11 @@ declare
   ins constant text := 'insert into public.custom_exercises(id,coach_id,name,visibility,submission_status%s) values (%L,%L,%L,''private'',null%s)';
   r text; n int; who record;
 begin
-  -- ══ AV: avatars (221) ═══════════════════════════════════════════════════════════════════════
+  -- ══ AV: avatars (225) ═══════════════════════════════════════════════════════════════════════
   n := pg_temp.sees(null, 'avatars');
-  perform pg_temp.inv('AV-1 anon cannot list the avatars bucket (FAILS before 221: enumerates every user id)', n = 0, 'rows=' || n);
+  perform pg_temp.inv('AV-1 anon cannot list the avatars bucket (FAILS before 225: enumerates every user id)', n = 0, 'rows=' || n);
   n := pg_temp.sees(D, 'avatars');
-  perform pg_temp.inv('AV-2 a signed-in user cannot list other users'' avatar objects (FAILS before 221)', n = 0, 'rows=' || n);
+  perform pg_temp.inv('AV-2 a signed-in user cannot list other users'' avatar objects (FAILS before 225)', n = 0, 'rows=' || n);
   n := pg_temp.sees(A, 'avatars');
   perform pg_temp.inv('AV-3 a user reads exactly its own avatar object row (control half: its own is visible)', n = 1, 'rows=' || n);
   r := pg_temp.probe(A, pg_temp.s_ups('avatars', A::text || '/avatar.jpg', A));
@@ -202,35 +202,35 @@ begin
   perform pg_temp.obs('OB-2 anon lists exercise-media (private exercises'' media included)',
     case when n > 0 then 'VISIBLE' else 'HIDDEN' end, 'OD-32 L1 (draft PROV_MEDIA_LISTING_L1)');
 
-  -- ══ ED: editorial-review fields (222) ════════════════════════════════════════════════════
-  r := pg_temp.probe(A, format(ins, ',content_status', 'a2210000-0000-0000-0000-0000000ed001', A, 'sp221 forged', ',''published'''));
-  perform pg_temp.inv('ED-1 an author cannot create its exercise as published editorial content (FAILS before 222)', r = '42501', r);
-  r := pg_temp.probe(A, format(ins, ',human_reviewed,last_reviewed_by,last_reviewed_at', 'a2210000-0000-0000-0000-0000000ed002', A, 'sp221 forged',
+  -- ══ ED: editorial-review fields (226) ════════════════════════════════════════════════════
+  r := pg_temp.probe(A, format(ins, ',content_status', 'a2210000-0000-0000-0000-0000000ed001', A, 'sp225 forged', ',''published'''));
+  perform pg_temp.inv('ED-1 an author cannot create its exercise as published editorial content (FAILS before 226)', r = '42501', r);
+  r := pg_temp.probe(A, format(ins, ',human_reviewed,last_reviewed_by,last_reviewed_at', 'a2210000-0000-0000-0000-0000000ed002', A, 'sp225 forged',
                                format(',true,%L,now()', M)));
-  perform pg_temp.inv('ED-2 an author cannot create its exercise as human-reviewed by an admin (FAILS before 222)', r = '42501', r);
-  r := pg_temp.probe(A, format(ins, ',ai_confidence', 'a2210000-0000-0000-0000-0000000ed003', A, 'sp221 forged', ',100'));
-  perform pg_temp.inv('ED-3 an author cannot create its exercise with AI confidence 100 (AI-coach certified) (FAILS before 222)', r = '42501', r);
-  r := pg_temp.probe(D, format(ins, ',content_status,human_reviewed', 'a2210000-0000-0000-0000-0000000ed004', D, 'sp221 forged', ',''approved'',true'));
-  perform pg_temp.inv('ED-4 a client cannot create a reviewed exercise either (FAILS before 222)', r = '42501', r);
-  r := pg_temp.probe(A, format(ins, ',content_version', 'a2210000-0000-0000-0000-0000000ed008', A, 'sp221 forged', ',7'));
-  perform pg_temp.inv('ED-4b an author cannot create its exercise at a later content version (FAILS before 222)', r = '42501', r);
-  r := pg_temp.act(A, format(ins, '', 'a2210000-0000-0000-0000-0000000ed005', A, 'sp221 plain', ''));
+  perform pg_temp.inv('ED-2 an author cannot create its exercise as human-reviewed by an admin (FAILS before 226)', r = '42501', r);
+  r := pg_temp.probe(A, format(ins, ',ai_confidence', 'a2210000-0000-0000-0000-0000000ed003', A, 'sp225 forged', ',100'));
+  perform pg_temp.inv('ED-3 an author cannot create its exercise with AI confidence 100 (AI-coach certified) (FAILS before 226)', r = '42501', r);
+  r := pg_temp.probe(D, format(ins, ',content_status,human_reviewed', 'a2210000-0000-0000-0000-0000000ed004', D, 'sp225 forged', ',''approved'',true'));
+  perform pg_temp.inv('ED-4 a client cannot create a reviewed exercise either (FAILS before 226)', r = '42501', r);
+  r := pg_temp.probe(A, format(ins, ',content_version', 'a2210000-0000-0000-0000-0000000ed008', A, 'sp225 forged', ',7'));
+  perform pg_temp.inv('ED-4b an author cannot create its exercise at a later content version (FAILS before 226)', r = '42501', r);
+  r := pg_temp.act(A, format(ins, '', 'a2210000-0000-0000-0000-0000000ed005', A, 'sp225 plain', ''));
   perform pg_temp.inv('ED-5 control: an author creates a plain exercise (defaults)', r = 'ok:1', r);
   r := pg_temp.probe(A, 'update public.custom_exercises set human_reviewed = true where id = ''a2210000-0000-0000-0000-0000000ed005''');
-  perform pg_temp.inv('ED-6 an author cannot mark its exercise human-reviewed (FAILS before 222)', r = '42501', r);
+  perform pg_temp.inv('ED-6 an author cannot mark its exercise human-reviewed (FAILS before 226)', r = '42501', r);
   r := pg_temp.probe(A, 'update public.custom_exercises set content_status = ''published'' where id = ''a2210000-0000-0000-0000-0000000ed005''');
-  perform pg_temp.inv('ED-7 an author cannot set its content_status (FAILS before 222)', r = '42501', r);
+  perform pg_temp.inv('ED-7 an author cannot set its content_status (FAILS before 226)', r = '42501', r);
   r := pg_temp.probe(A, format('update public.custom_exercises set last_reviewed_by = %L where id = ''a2210000-0000-0000-0000-0000000ed005''', M));
-  perform pg_temp.inv('ED-8 an author cannot name a reviewer (FAILS before 222)', r = '42501', r);
+  perform pg_temp.inv('ED-8 an author cannot name a reviewer (FAILS before 226)', r = '42501', r);
   r := pg_temp.act(K, 'select public.review_exercise_content(''a2210000-0000-0000-0000-0000000ed005'', ''under_review'')');
   perform pg_temp.inv('ED-9 control: a content manager moves it through review (review_exercise_content)', r = 'ok:1', r);
   r := pg_temp.act(M, 'update public.custom_exercises set content_status = ''published'', human_reviewed = true where id = ''a2210000-0000-0000-0000-0000000ed005''');
   perform pg_temp.inv('ED-10 control: an admin writes the fields directly', r = 'ok:1', r);
   r := pg_temp.svc('update public.custom_exercises set ai_confidence = 80 where id = ''a2210000-0000-0000-0000-0000000ed005''');
   perform pg_temp.inv('ED-11 control: the service role (enrichment functions) writes ai_confidence', r = 'ok:1', r);
-  r := pg_temp.probe(A, 'update public.custom_exercises set name = ''sp221 renamed'', description = ''new text'' where id = ''a2210000-0000-0000-0000-0000000ed005''');
+  r := pg_temp.probe(A, 'update public.custom_exercises set name = ''sp225 renamed'', description = ''new text'' where id = ''a2210000-0000-0000-0000-0000000ed005''');
   perform pg_temp.inv('ED-12 control: the author still edits its own (now reviewed) exercise''s own fields', r = 'ok:1', r);
-  r := pg_temp.probe(A, format('insert into public.custom_exercises(coach_id,name,slug,visibility) values (%L,''sp221 up'',''sp221-up'',''private'') '
+  r := pg_temp.probe(A, format('insert into public.custom_exercises(coach_id,name,slug,visibility) values (%L,''sp225 up'',''sp225-up'',''private'') '
                                || 'on conflict (coach_id, slug) do update set name = excluded.name', A));
   perform pg_temp.inv('ED-13 control: the app''s create upsert on (coach_id, slug) works', r = 'ok:1', r);
   r := pg_temp.probe(A, 'update public.custom_exercises set content_status = content_status, human_reviewed = human_reviewed where id = ''a2210000-0000-0000-0000-0000000ed005''');
@@ -244,7 +244,7 @@ begin
   perform pg_temp.act(A, 'update public.custom_exercises set visibility = ''global'', submission_status = ''pending'' where id = ''a2210000-0000-0000-0000-0000000ed005''');
   r := pg_temp.probe(K, 'update public.custom_exercises set submission_status = ''approved'' where id = ''a2210000-0000-0000-0000-0000000ed005''');
   perform pg_temp.obs('RS-3 a content manager approves a pending submission', pg_temp.yn(r), 'OD-32 / OD-S4 content-manager review queue');
-  r := pg_temp.act(M, format(ins, '', 'a2210000-0000-0000-0000-0000000ed007', M, 'sp221 admin own', ''));
+  r := pg_temp.act(M, format(ins, '', 'a2210000-0000-0000-0000-0000000ed007', M, 'sp225 admin own', ''));
   r := pg_temp.probe(M, 'update public.custom_exercises set visibility = ''global'', submission_status = ''approved'' where id = ''a2210000-0000-0000-0000-0000000ed007''');
   perform pg_temp.obs('RS-4 an admin approves its OWN submission (no second reviewer)', pg_temp.yn(r), 'four-eyes is an owner decision (OD-10/G1)');
   r := pg_temp.act(M, 'update public.custom_exercises set submission_status = ''approved'' where id = ''a2210000-0000-0000-0000-0000000ed005''');

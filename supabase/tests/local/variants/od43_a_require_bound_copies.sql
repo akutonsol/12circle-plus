@@ -1,11 +1,11 @@
 -- VARIANT od43_a -- "copy-on-publish": a published exercise serves only server-made copies.
--- NOT A MIGRATION. NOT NUMBERED. Applied only by storage_signed_upload_220_replay.sh --variant a
+-- NOT A MIGRATION. NOT NUMBERED. Applied only by storage_signed_upload_224_replay.sh --variant a
 -- (or ab) to a LOOPBACK scratch replay. OWNER ITEM OD-43 (RV4-1): this is alternative (a); the
--- trigger lock is variants/od43_b_storage_objects_lock_trigger.sql. Requires migration 220.
+-- trigger lock is variants/od43_b_storage_objects_lock_trigger.sql. Requires migration 224.
 --
 -- RULE. While an exercise is PUBLISHED (210: visibility 'global' and submission_status pending or
 -- approved), every storage reference its row carries -- and every exercise_media row of it --
--- must be a REGISTERED server copy, exercise-media/published/<id>/<version>/<file> (migration 220).
+-- must be a REGISTERED server copy, exercise-media/published/<id>/<version>/<file> (migration 224).
 -- Checked for every caller with a user (authors, coaches, content editors, admins alike; a signed
 -- upload URL is a bearer token, so an editor's is no different) when the row is inserted published,
 -- enters the published state, or changes its references while published. The service role and
@@ -13,7 +13,7 @@
 -- (cplus-run/designs/sql/AUDIT_PUBLISHED_EXERCISE_MEDIA.sql), not blocked until they change.
 --
 -- WHY IT CLOSES RV4-1 WITHOUT ANY HOSTED ASSUMPTION ABOUT TRIGGERS. Storage signs an upload only
--- after an INSERT probe as the caller under RLS passes; migration 220 makes published/ refuse every
+-- after an INSERT probe as the caller under RLS passes; migration 224 makes published/ refuse every
 -- INSERT/UPDATE for every non-bypass role, so no signed upload URL can ever exist for a name a
 -- published row serves. A URL signed earlier for exercises/<id>/<file> still lands -- on an object
 -- no published row references. This holds whether or not hosted Storage fires storage.objects

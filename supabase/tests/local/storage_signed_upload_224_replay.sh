@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Runs storage_signed_upload_220_replay.sql against a LOOPBACK scratch replay. LOCAL EVIDENCE ONLY.
-# Migration 220 (published exercise media can be bound to an immutable server copy) and owner item
+# Runs storage_signed_upload_224_replay.sql against a LOOPBACK scratch replay. LOCAL EVIDENCE ONLY.
+# Migration 224 (published exercise media can be bound to an immutable server copy) and owner item
 # OD-43 (review 4 RV4-1: a signed upload is written as the Storage superuser, past RLS). Models the
 # signed-upload write three ways (triggers do not fire / fire with no claims / fire with the
 # signer's claims) and measures each OD-43 variant. OBS| rows are not counted.
 # Refuses any non-loopback target and any QA/production credential.
 #
-#   storage_signed_upload_220_replay.sh [--build NNN] [--variant none|a|b|ab]
+#   storage_signed_upload_224_replay.sh [--build NNN] [--variant none|a|b|ab]
 #     --build NNN   first (re)build $QAX_DB from shim.sql + migrations 000-NNN (NNN=219 gives the
-#                   pre-220 replay, NNN=220 the post-fix one)
+#                   pre-224 replay, NNN=224 the post-fix one)
 #     --variant V   run on a throw-away COPY of $QAX_DB (${QAX_DB}_v<V>, dropped afterwards) with
 #                   variants/od43_a_require_bound_copies.sql (a), variants/od43_b_storage_objects_
 #                   lock_trigger.sql (b) or both (ab) applied. Default none (runs on $QAX_DB itself).
@@ -28,7 +28,7 @@ DB="${QAX_DB:-lr}"
 through=""; variant="none"
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --build)   through="${2:?--build needs a migration version, e.g. 220}"; shift 2 ;;
+    --build)   through="${2:?--build needs a migration version, e.g. 224}"; shift 2 ;;
     --variant) variant="${2:?--variant needs none|a|b|ab}"; shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 7 ;;
   esac
@@ -65,7 +65,7 @@ if [[ "$variant" != "none" ]]; then
   echo "VARIANT|$RUNDB = $DB + od43 variant $variant"
 fi
 
-out=$("${PSQL[@]}" -f "$HERE/storage_signed_upload_220_replay.sql" "$RUNDB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
+out=$("${PSQL[@]}" -f "$HERE/storage_signed_upload_224_replay.sql" "$RUNDB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
 if grep -q 'ERROR' <<<"$out"; then grep 'ERROR' <<<"$out" | head -5 >&2; echo "PSQL-ERROR|a statement outside the helpers failed" >&2; exit 5; fi
 printf '%s\n' "$out" | grep -E '^OBS\|' || true
 res=$(printf '%s\n' "$out" | grep -E '^(PASS|FAIL)\|' || true)

@@ -7,13 +7,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-// Migrations 210 / 220 (review 4 RV4-1, reviewer R2-1, owner item OD-43).
+// Migrations 210 / 224 (review 4 RV4-1, reviewer R2-1, owner item OD-43).
 //
 // The server refuses to STORE a reference into storage that is not the
 // exercise's own canonical object; rows written before 210 are not rewritten,
 // so the app must not SHOW one either. The cases mirror the SQL harness
 // supabase/tests/local/storage_publish_210_replay.sql (RV4-2-*, R2-1*, R2-S10*,
-// R2-S12) so client and server agree. The bind call is the app half of 220:
+// R2-S12) so client and server agree. The bind call is the app half of 224:
 // a published exercise's media is a server copy no client can sign an upload
 // for.
 

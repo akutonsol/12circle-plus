@@ -1346,7 +1346,7 @@ class CustomExerciseService {
     } catch (e) { lastError = e; return null; }
   }
 
-  /// RV4-1 / OD-43 (migration 220). Asks the server (edge function
+  /// RV4-1 / OD-43 (migration 224). Asks the server (edge function
   /// `bind-exercise-media`, service role) to copy an upload of this exercise
   /// into the server-only `exercise-media/published/` namespace and answers the
   /// copy's public URL -- an object no client can ever obtain a signed upload
@@ -1355,7 +1355,7 @@ class CustomExerciseService {
   ///
   /// Null when [uploadedUrl] is not an upload of [exerciseId], or the server
   /// did not bind it (not deployed, refused, offline): the caller then keeps
-  /// the upload's own URL, exactly as before 220. Under OD-43 variant (a) the
+  /// the upload's own URL, exactly as before 224. Under OD-43 variant (a) the
   /// server refuses to publish an unbound URL, and the row write that follows
   /// reports it. Never throws; never trusts an answer that is not a copy of
   /// this exercise's same file.

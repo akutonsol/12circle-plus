@@ -1,6 +1,6 @@
 -- VARIANT od43_b -- "trigger lock" (review 4 fix sketch F-B): a row trigger on storage.objects
 -- refuses superuser writes onto names a published exercise serves.
--- NOT A MIGRATION. NOT NUMBERED. Applied only by storage_signed_upload_220_replay.sh --variant b
+-- NOT A MIGRATION. NOT NUMBERED. Applied only by storage_signed_upload_224_replay.sh --variant b
 -- (or ab) to a LOOPBACK scratch replay. OWNER ITEM OD-43 (RV4-1), alternative (b); alternative (a)
 -- is variants/od43_a_require_bound_copies.sql. Body identical to the Phase 4 draft
 -- cplus-run/designs/sql/PROV_STORAGE_OBJECTS_LOCK_TRIGGER.sql; requires migration 210.

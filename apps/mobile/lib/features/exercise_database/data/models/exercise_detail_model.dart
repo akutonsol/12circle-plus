@@ -61,7 +61,7 @@ class ExerciseDetail {
   }) : videoVariants = videoVariants ?? (videoUrl != null ? [VideoVariant(url: videoUrl, label: 'Tutorial', type: VideoVariant.detectType(videoUrl))] : []);
 
   factory ExerciseDetail.fromJson(Map<String, dynamic> j) {
-    // Migrations 210/220 (RV4-1, R2-1): the app never shows a storage object
+    // Migrations 210/224 (RV4-1, R2-1): the app never shows a storage object
     // that is not this exercise's own canonical upload or server copy -- a row
     // written before 210 may still point at another exercise's, another
     // bucket's or another project's object. Outside URLs are not judged here.

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Runs storage_access_221_222_replay.sql against a LOOPBACK scratch replay. LOCAL EVIDENCE ONLY.
-# Migration 221 (the avatars bucket cannot be listed), migration 222 (an exercise's editorial-review
+# Runs storage_access_225_226_replay.sql against a LOOPBACK scratch replay. LOCAL EVIDENCE ONLY.
+# Migration 225 (the avatars bucket cannot be listed), migration 226 (an exercise's editorial-review
 # fields are the content editors'), the private-media read matrix (avatars, progress photos, chat
 # media, coach videos) and the review-state observations (OD-10). OBS| rows are not counted.
 # Refuses any non-loopback target and any QA/production credential.
 #
-#   storage_access_221_222_replay.sh              run against an existing replay ($QAX_DB, default lr)
-#   storage_access_221_222_replay.sh --build NNN  first (re)build $QAX_DB from shim.sql + migrations 000-NNN
-#                                                 (NNN=220 gives the pre-fix replay, NNN=222 the post-fix one)
+#   storage_access_225_226_replay.sh              run against an existing replay ($QAX_DB, default lr)
+#   storage_access_225_226_replay.sh --build NNN  first (re)build $QAX_DB from shim.sql + migrations 000-NNN
+#                                                 (NNN=224 gives the pre-fix replay, NNN=226 the post-fix one)
 #
 #   exit 0 every assertion PASSed   1 an assertion FAILed   2 a credential is set
 #   3 no server   5 psql failed   6 too few results   7 build failed
@@ -39,7 +39,7 @@ SQL
   echo "BUILT|$DB = shim + platform default privileges + migrations 000-$through"
 fi
 
-out=$("${PSQL[@]}" -f "$HERE/storage_access_221_222_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
+out=$("${PSQL[@]}" -f "$HERE/storage_access_225_226_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
 if grep -q 'ERROR' <<<"$out"; then grep 'ERROR' <<<"$out" | head -5 >&2; echo "PSQL-ERROR|a statement outside run_as() failed" >&2; exit 5; fi
 printf '%s\n' "$out" | grep -E '^OBS\|' || true
 res=$(printf '%s\n' "$out" | grep -E '^(PASS|FAIL)\|' || true)

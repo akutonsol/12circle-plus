@@ -1,5 +1,5 @@
 // bind-exercise-media — copy an exercise's own uploaded object to exercise-media/published/ and
-// register the copy (migration 220; review 4 RV4-1; owner item OD-43). The caller then points its
+// register the copy (migration 224; review 4 RV4-1; owner item OD-43). The caller then points its
 // exercise at the returned name, as itself. Auth required. See bind_gate.mjs for the rule.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { BUCKET, bindExerciseMedia } from './bind_gate.mjs';
