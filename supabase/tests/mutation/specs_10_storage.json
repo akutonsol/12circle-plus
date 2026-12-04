@@ -412,6 +412,18 @@
    "what": "upload lock dropped (R2 S30)",
    "kind": "sql",
    "sql": "drop policy \"published exercise media is immutable (upload)\" on storage.objects"
+  },
+  {
+   "id": "S10b",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "CREATE OR REPLACE FUNCTION public.exercise_storage_refs(p_text text)\n RETURNS text[]\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  WITH raw AS (\n    SELECT m[1] AS ref\n      FROM regexp_matches(coalesce(p_text, ''),\n                          '([^[:space:]\"?#]*(?:/storage/v1/|exercise-media/)[^[:space:]\"?#]*)', 'g') AS m),\n  norm AS (\n    SELECT m[1] AS ref\n      FROM regexp_matches(public.media_text_normalised(p_text),\n                          '([^[:space:]\"?#]*(?:/storage/v1/|exercise-media/)[^[:space:]\"?#]*)', 'g') AS m)\n  SELECT coalesce(array_agg(DISTINCT s.ref ORDER BY s.ref), '{}'::text[])\n    FROM (SELECT raw.ref FROM raw\n          UNION ALL\n          SELECT 'normalised-only:' || norm.ref FROM norm\n           WHERE NOT EXISTS (SELECT 1 FROM raw WHERE raw.ref = norm.ref)) AS s;\n$function$\n\n;",
+   "harness": [
+    "storage_publish_210",
+    "storage_signed_upload_224"
+   ],
+   "what": "both reference scans (raw AND normalised) case-sensitive: S10 alone is masked by the normalised scan"
   }
  ]
 }
