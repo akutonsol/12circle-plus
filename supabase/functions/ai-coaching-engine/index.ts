@@ -258,7 +258,7 @@ Deno.serve(async (req: Request) => {
     let out: Record<string, unknown>;
     try { out = JSON.parse(text); } catch { return json({ error: 'Could not read AI result', raw: text }, 502); }
 
-    // ── Persist ── (R3-14 / migration 223: upserts on (user_id, type, for_date), every write
+    // ── Persist ── (R3-14 / migration 244: upserts on (user_id, type, for_date), every write
     // checked -- a failed save answers 500 via the catch below -- and the accountability nudge at
     // most once per user per day. See persist.mjs.)
     await persistResult(db, { type, uid, today: context.today, out, conf, nutritionTargets });

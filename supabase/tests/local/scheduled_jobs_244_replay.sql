@@ -1,4 +1,4 @@
--- Migration 223 regression (architecture review R3-14: scheduled jobs bounded, fail-closed, once).
+-- Migration 244 regression (architecture review R3-14: scheduled jobs bounded, fail-closed, once).
 -- LOCAL REPLAY only (loopback scratch DB). One transaction, always ROLLED BACK.
 --
 --   S01-S07  enqueue_weekly_checkin_reminders: one reminder per CLIENT per week (not per
@@ -8,8 +8,8 @@
 --   S09      ai_insights: one row per (user, type, day)
 --   S10-S14  ai_cron_targets / ai_cron_generate: server-evidenced activity only (no daily_scores),
 --            already-served users skipped, bounded per run, and the HTTP fan-out obeys all three
--- On 000-222 the S-rows FAIL (the objects do not exist / ai_cron_generate still fans out to
--- daily_scores users); on 000-223 every row PASSes. Output: `PASS|id|detail` / `FAIL|id|detail`.
+-- On 000-243 the S-rows FAIL (the objects do not exist / ai_cron_generate still fans out to
+-- daily_scores users); on 000-244 every row PASSes. Output: `PASS|id|detail` / `FAIL|id|detail`.
 
 \set ON_ERROR_STOP off
 begin;

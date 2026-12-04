@@ -4,7 +4,7 @@
 // Before: today's insight was delete-then-insert with no unique key (two concurrent or repeated
 // runs left two rows), risk/progress appended a row per call, every write's error was ignored, and
 // an accountability call inserted a notification EVERY time it ran.
-// Now: every ai_insights row is an UPSERT on (user_id, type, for_date) -- migration 223's
+// Now: every ai_insights row is an UPSERT on (user_id, type, for_date) -- migration 244's
 // ai_insights_one_per_day -- so a repeat replaces today's row; every persistence write is checked
 // and a failure throws (the handler answers 500 instead of reporting a result it did not save);
 // and the accountability nudge goes through notify_once with a per-user-per-day key, so it is

@@ -1,15 +1,15 @@
--- Migration 220. The security-relevant lifecycle writes the audit ledger did not see are audited,
+-- Migration 241. The security-relevant lifecycle writes the audit ledger did not see are audited,
 -- through the one existing mechanism (audit_record_event + audit_mint_pseudonym).
 -- (Phase 5 architecture review R3, finding R3-5.)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["220"]. Adds trigger functions and AFTER row triggers only: no table,
+-- environments.qa.pending["241"]. Adds trigger functions and AFTER row triggers only: no table,
 -- column, policy, grant or data change. Depends on 142 (audit_events, audit_record_event),
 -- 146 (audit_mint_pseudonym), 150/151 (delta + changed_columns, the 151 emitters this extends),
 -- 147/150 (admin_set_user_role's own audit, which this must not duplicate), 213 (the relationship
 -- status emitter as it now stands).
 --
--- THE DEFECT (supabase/tests/local/audit_coverage_220_replay.sql; on 000-219 the A-rows FAIL)
+-- THE DEFECT (supabase/tests/local/audit_coverage_241_replay.sql; on 000-219 the A-rows FAIL)
 --   151 audits three things, all AFTER UPDATE only: a coach_client_relationships /
 --   coach_team_members STATUS change and a subscriptions status/plan_tier change. So:
 --     * a relationship INSERTED already active (the webhook, the invite RPC, the service path)
@@ -62,12 +62,12 @@
 --     an open owner decision; the relationship delta stays status-only.
 --   * Whether a coach's own submission-for-review should also be audited (a category choice).
 --
--- Rollback: DROP the nine triggers named trg_audit_220_* and the six functions audit_*_220().
+-- Rollback: DROP the nine triggers named trg_audit_241_* and the six functions audit_*_241().
 
 BEGIN;
 
 -- ── 1 · coach_client_relationships: INSERT and DELETE (UPDATE stays 151/213's) ─────────────
-CREATE OR REPLACE FUNCTION public.audit_relationship_row_220() RETURNS trigger
+CREATE OR REPLACE FUNCTION public.audit_relationship_row_241() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp'
 AS $$
 BEGIN
@@ -91,20 +91,20 @@ BEGIN
   RETURN OLD;
 END;
 $$;
-ALTER FUNCTION public.audit_relationship_row_220() OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.audit_relationship_row_220() FROM PUBLIC, anon, authenticated;
+ALTER FUNCTION public.audit_relationship_row_241() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.audit_relationship_row_241() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS trg_audit_220_ccr_insert ON public.coach_client_relationships;
-CREATE TRIGGER trg_audit_220_ccr_insert
+DROP TRIGGER IF EXISTS trg_audit_241_ccr_insert ON public.coach_client_relationships;
+CREATE TRIGGER trg_audit_241_ccr_insert
   AFTER INSERT ON public.coach_client_relationships
-  FOR EACH ROW EXECUTE FUNCTION public.audit_relationship_row_220();
-DROP TRIGGER IF EXISTS trg_audit_220_ccr_delete ON public.coach_client_relationships;
-CREATE TRIGGER trg_audit_220_ccr_delete
+  FOR EACH ROW EXECUTE FUNCTION public.audit_relationship_row_241();
+DROP TRIGGER IF EXISTS trg_audit_241_ccr_delete ON public.coach_client_relationships;
+CREATE TRIGGER trg_audit_241_ccr_delete
   AFTER DELETE ON public.coach_client_relationships
-  FOR EACH ROW EXECUTE FUNCTION public.audit_relationship_row_220();
+  FOR EACH ROW EXECUTE FUNCTION public.audit_relationship_row_241();
 
 -- ── 2 · subscriptions: an entitling INSERT, and every DELETE (UPDATE stays 151's) ──────────
-CREATE OR REPLACE FUNCTION public.audit_subscription_row_220() RETURNS trigger
+CREATE OR REPLACE FUNCTION public.audit_subscription_row_241() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp'
 AS $$
 BEGIN
@@ -136,20 +136,20 @@ BEGIN
   RETURN OLD;
 END;
 $$;
-ALTER FUNCTION public.audit_subscription_row_220() OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.audit_subscription_row_220() FROM PUBLIC, anon, authenticated;
+ALTER FUNCTION public.audit_subscription_row_241() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.audit_subscription_row_241() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS trg_audit_220_subscription_insert ON public.subscriptions;
-CREATE TRIGGER trg_audit_220_subscription_insert
+DROP TRIGGER IF EXISTS trg_audit_241_subscription_insert ON public.subscriptions;
+CREATE TRIGGER trg_audit_241_subscription_insert
   AFTER INSERT ON public.subscriptions
-  FOR EACH ROW EXECUTE FUNCTION public.audit_subscription_row_220();
-DROP TRIGGER IF EXISTS trg_audit_220_subscription_delete ON public.subscriptions;
-CREATE TRIGGER trg_audit_220_subscription_delete
+  FOR EACH ROW EXECUTE FUNCTION public.audit_subscription_row_241();
+DROP TRIGGER IF EXISTS trg_audit_241_subscription_delete ON public.subscriptions;
+CREATE TRIGGER trg_audit_241_subscription_delete
   AFTER DELETE ON public.subscriptions
-  FOR EACH ROW EXECUTE FUNCTION public.audit_subscription_row_220();
+  FOR EACH ROW EXECUTE FUNCTION public.audit_subscription_row_241();
 
 -- ── 3 · payments: status changes (incl. born non-pending) and DELETE ──────────────────────
-CREATE OR REPLACE FUNCTION public.audit_payment_status_220() RETURNS trigger
+CREATE OR REPLACE FUNCTION public.audit_payment_status_241() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp'
 AS $$
 DECLARE v_before jsonb; v_after jsonb; v_user uuid;
@@ -176,16 +176,16 @@ BEGIN
   RETURN COALESCE(NEW, OLD);
 END;
 $$;
-ALTER FUNCTION public.audit_payment_status_220() OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.audit_payment_status_220() FROM PUBLIC, anon, authenticated;
+ALTER FUNCTION public.audit_payment_status_241() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.audit_payment_status_241() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS trg_audit_220_payment_status ON public.payments;
-CREATE TRIGGER trg_audit_220_payment_status
+DROP TRIGGER IF EXISTS trg_audit_241_payment_status ON public.payments;
+CREATE TRIGGER trg_audit_241_payment_status
   AFTER INSERT OR UPDATE OR DELETE ON public.payments
-  FOR EACH ROW EXECUTE FUNCTION public.audit_payment_status_220();
+  FOR EACH ROW EXECUTE FUNCTION public.audit_payment_status_241();
 
 -- ── 4 · admin_role_assignments and platform_settings: every write (admin_action) ──────────
-CREATE OR REPLACE FUNCTION public.audit_admin_config_220() RETURNS trigger
+CREATE OR REPLACE FUNCTION public.audit_admin_config_241() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp'
 AS $$
 DECLARE v_before jsonb; v_after jsonb; v_subject uuid;
@@ -219,20 +219,20 @@ BEGIN
   RETURN COALESCE(NEW, OLD);
 END;
 $$;
-ALTER FUNCTION public.audit_admin_config_220() OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.audit_admin_config_220() FROM PUBLIC, anon, authenticated;
+ALTER FUNCTION public.audit_admin_config_241() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.audit_admin_config_241() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS trg_audit_220_admin_role_assignments ON public.admin_role_assignments;
-CREATE TRIGGER trg_audit_220_admin_role_assignments
+DROP TRIGGER IF EXISTS trg_audit_241_admin_role_assignments ON public.admin_role_assignments;
+CREATE TRIGGER trg_audit_241_admin_role_assignments
   AFTER INSERT OR UPDATE OR DELETE ON public.admin_role_assignments
-  FOR EACH ROW EXECUTE FUNCTION public.audit_admin_config_220();
-DROP TRIGGER IF EXISTS trg_audit_220_platform_settings ON public.platform_settings;
-CREATE TRIGGER trg_audit_220_platform_settings
+  FOR EACH ROW EXECUTE FUNCTION public.audit_admin_config_241();
+DROP TRIGGER IF EXISTS trg_audit_241_platform_settings ON public.platform_settings;
+CREATE TRIGGER trg_audit_241_platform_settings
   AFTER INSERT OR UPDATE OR DELETE ON public.platform_settings
-  FOR EACH ROW EXECUTE FUNCTION public.audit_admin_config_220();
+  FOR EACH ROW EXECUTE FUNCTION public.audit_admin_config_241();
 
 -- ── 5 · custom_exercises: publication acts only ───────────────────────────────────────────
-CREATE OR REPLACE FUNCTION public.audit_exercise_publication_220() RETURNS trigger
+CREATE OR REPLACE FUNCTION public.audit_exercise_publication_241() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp'
 AS $$
 DECLARE
@@ -284,16 +284,16 @@ BEGIN
   RETURN COALESCE(NEW, OLD);
 END;
 $$;
-ALTER FUNCTION public.audit_exercise_publication_220() OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.audit_exercise_publication_220() FROM PUBLIC, anon, authenticated;
+ALTER FUNCTION public.audit_exercise_publication_241() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.audit_exercise_publication_241() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS trg_audit_220_exercise_publication ON public.custom_exercises;
-CREATE TRIGGER trg_audit_220_exercise_publication
+DROP TRIGGER IF EXISTS trg_audit_241_exercise_publication ON public.custom_exercises;
+CREATE TRIGGER trg_audit_241_exercise_publication
   AFTER INSERT OR UPDATE OR DELETE ON public.custom_exercises
-  FOR EACH ROW EXECUTE FUNCTION public.audit_exercise_publication_220();
+  FOR EACH ROW EXECUTE FUNCTION public.audit_exercise_publication_241();
 
 -- ── 6 · user_profiles.role outside admin_set_user_role() ─────────────────────────────────
-CREATE OR REPLACE FUNCTION public.audit_profile_role_220() RETURNS trigger
+CREATE OR REPLACE FUNCTION public.audit_profile_role_241() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp'
 AS $$
 BEGIN
@@ -319,12 +319,12 @@ BEGIN
   RETURN NEW;
 END;
 $$;
-ALTER FUNCTION public.audit_profile_role_220() OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.audit_profile_role_220() FROM PUBLIC, anon, authenticated;
+ALTER FUNCTION public.audit_profile_role_241() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.audit_profile_role_241() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS trg_audit_220_profile_role ON public.user_profiles;
-CREATE TRIGGER trg_audit_220_profile_role
+DROP TRIGGER IF EXISTS trg_audit_241_profile_role ON public.user_profiles;
+CREATE TRIGGER trg_audit_241_profile_role
   AFTER INSERT OR UPDATE OF role ON public.user_profiles
-  FOR EACH ROW EXECUTE FUNCTION public.audit_profile_role_220();
+  FOR EACH ROW EXECUTE FUNCTION public.audit_profile_role_241();
 
 COMMIT;

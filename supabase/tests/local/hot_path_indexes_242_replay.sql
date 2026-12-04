@@ -1,11 +1,11 @@
--- Migration 221 regression (architecture review R3-7 / R3-19: hot-path FK indexes).
+-- Migration 242 regression (architecture review R3-7 / R3-19: hot-path FK indexes).
 -- LOCAL REPLAY only (loopback scratch DB). One transaction, always ROLLED BACK.
 --
 -- Seeds a SMALL synthetic volume inside the transaction (300 users, 270 conversations x 100
 -- messages, 5,400 sessions x 12 set logs, 1,350 calls, 2,700 slots -- about 0.1 M rows, rolled back),
 -- ANALYZEs, and EXPLAINs the app's own hot queries as the signed-in user (RLS on). Each I-row
--- asserts the PLAN SHAPE (no Seq Scan on the hot table; the 221 index is used), never a timing.
--- On 000-220 the I-rows FAIL (Seq Scan: the reproduction); on 000-221 every row PASSes.
+-- asserts the PLAN SHAPE (no Seq Scan on the hot table; the 242 index is used), never a timing.
+-- On 000-241 the I-rows FAIL (Seq Scan: the reproduction); on 000-242 every row PASSes.
 -- Output: `PASS|id|detail` or `FAIL|id|detail` per assertion.
 
 \set ON_ERROR_STOP off
@@ -73,60 +73,60 @@ begin
   -- I01 messaging_service.dart: the chat page (conversation_id eq, order sent_at desc, limit 50)
   p := pg_temp.plan_as(U, format('select * from public.messages where conversation_id = %L order by sent_at desc limit 50', cv));
   insert into res values ('I01 the chat page reads messages by index, not a Seq Scan (R3-7)',
-    p !~ 'Seq Scan on messages' and p ~ 'messages_conversation_sent_221', p);
+    p !~ 'Seq Scan on messages' and p ~ 'messages_conversation_sent_242', p);
 
   -- I02 messaging_service.dart:327: the unread count
   p := pg_temp.plan_as(U, format('select id from public.messages where is_read = false and sender_id <> %L and conversation_id in (%L)', U, cv));
   insert into res values ('I02 the unread count reads messages by index, not a Seq Scan (R3-7)',
-    p !~ 'Seq Scan on messages' and p ~ 'messages_conversation_sent_221', p);
+    p !~ 'Seq Scan on messages' and p ~ 'messages_conversation_sent_242', p);
 
   -- I03 messaging_service.dart: the inbox (participant_1 or participant_2, order by last_message_at)
   p := pg_temp.plan_as(U, format('select id, last_message_at from public.conversations where participant_1 = %L or participant_2 = %L order by last_message_at desc', U, U));
   insert into res values ('I03 the inbox reads conversations by index, not a Seq Scan (R3-7)',
-    p !~ 'Seq Scan on conversations' and p ~ 'conversations_participant_[12]_221', p);
+    p !~ 'Seq Scan on conversations' and p ~ 'conversations_participant_[12]_242', p);
 
   -- I04 shares_conversation_with() (the conversation_participant_profiles view, R3-19), per profile
   p := pg_temp.plan_as(U, format('select 1 from public.conversations c where (c.participant_1 = %L and c.participant_2 = %L) or (c.participant_2 = %L and c.participant_1 = %L)', U, K, U, K));
   insert into res values ('I04 the participant-profile probe reads conversations by index (R3-19)',
-    p !~ 'Seq Scan on conversations' and p ~ 'conversations_participant_[12]_221', p);
+    p !~ 'Seq Scan on conversations' and p ~ 'conversations_participant_[12]_242', p);
 
   -- I05 workout_service.dart:339: the PR lookup (user_id, completed, exercise_name)
   p := pg_temp.plan_as(U, format('select weight_kg, reps from public.workout_set_logs where user_id = %L and completed = true and exercise_name = %L', U, 'Ex1'));
   insert into res values ('I05 the PR lookup reads set logs by index, not a Seq Scan (R3-7)',
-    p !~ 'Seq Scan on workout_set_logs' and p ~ 'workout_set_logs_user_exercise_221', p);
+    p !~ 'Seq Scan on workout_set_logs' and p ~ 'workout_set_logs_user_exercise_242', p);
 
   -- I06 workout_service.dart:378: the exercise-name history (user_id, completed)
   p := pg_temp.plan_as(U, format('select exercise_name from public.workout_set_logs where user_id = %L and completed order by id limit 1000', U));
   insert into res values ('I06 the exercise-name history reads set logs by index (R3-7)',
-    p !~ 'Seq Scan on workout_set_logs' and p ~ 'workout_set_logs_user_exercise_221', p);
+    p !~ 'Seq Scan on workout_set_logs' and p ~ 'workout_set_logs_user_exercise_242', p);
 
   -- I07 the coach reading a client's set logs (RLS via is_active_coach_of)
   p := pg_temp.plan_as(K, format('select weight_kg, reps from public.workout_set_logs where user_id = %L and completed', U));
   insert into res values ('I07 a coach reads a client''s set logs by index (R3-7)',
-    p !~ 'Seq Scan on workout_set_logs' and p ~ 'workout_set_logs_user_exercise_221', p);
+    p !~ 'Seq Scan on workout_set_logs' and p ~ 'workout_set_logs_user_exercise_242', p);
 
   -- I08 coach_availability_screen.dart / booking: the coach's upcoming calls
   p := pg_temp.plan_as(K, format('select * from public.coaching_calls where coach_id = %L and status = %L order by scheduled_at', K, 'scheduled'));
   insert into res values ('I08 the coach''s upcoming calls read by index (R3-7)',
-    p !~ 'Seq Scan on coaching_calls' and p ~ 'coaching_calls_coach_scheduled_221', p);
+    p !~ 'Seq Scan on coaching_calls' and p ~ 'coaching_calls_coach_scheduled_242', p);
 
   -- I09 home_screen.dart / checkin_screen.dart: the client's next call
   p := pg_temp.plan_as(U, format('select * from public.coaching_calls where client_id = %L and scheduled_at > now() order by scheduled_at limit 1', U));
   insert into res values ('I09 the client''s next call reads by index (R3-7)',
-    p !~ 'Seq Scan on coaching_calls' and p ~ 'coaching_calls_client_scheduled_221', p);
+    p !~ 'Seq Scan on coaching_calls' and p ~ 'coaching_calls_client_scheduled_242', p);
 
   -- I10 booking_screen.dart: a coach's open slots
   p := pg_temp.plan_as(U, format('select id, slot_time from public.coach_availability where coach_id = %L and is_booked = false and slot_time > now() order by slot_time', K));
   insert into res values ('I10 the booking screen reads a coach''s slots by index (R3-7)',
-    p !~ 'Seq Scan on coach_availability' and p ~ 'coach_availability_coach_slot_221', p);
+    p !~ 'Seq Scan on coach_availability' and p ~ 'coach_availability_coach_slot_242', p);
 
-  -- I11 positive control: notifications already had (recipient_id, created_at) before 221
+  -- I11 positive control: notifications already had (recipient_id, created_at) before 242
   p := pg_temp.plan_as(U, format('select * from public.notifications where recipient_id = %L order by created_at desc limit 20', U));
   insert into res values ('I11 control: an already-indexed stream is unchanged',
     p !~ 'ERROR', p);
 end $$;
 
--- I12 catalog: every index 221 declares exists, is valid, and leads with the FK column it covers.
+-- I12 catalog: every index 242 declares exists, is valid, and leads with the FK column it covers.
 with want(tbl, col) as (values
   ('messages','conversation_id'),('conversations','participant_1'),('conversations','participant_2'),
   ('workout_set_logs','user_id'),('workout_logs','user_id'),('weight_logs','user_id'),

@@ -1,12 +1,12 @@
--- Migration 222. Lifecycle status / kind columns accept only the values the code writes.
+-- Migration 243. Lifecycle status / kind columns accept only the values the code writes.
 -- (Phase 5 architecture review R3, finding R3-11.)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["222"]. Adds eleven CHECK constraints, every one NOT VALID: existing rows
+-- environments.qa.pending["243"]. Adds eleven CHECK constraints, every one NOT VALID: existing rows
 -- are NOT checked by this migration; every row INSERTED or UPDATED afterwards is. No table, column,
--- policy, grant, function or data change. Depends on the columns as they stand at 000-221.
+-- policy, grant, function or data change. Depends on the columns as they stand at 000-242.
 --
--- THE DEFECT (supabase/tests/local/lifecycle_checks_222_replay.sql; on 000-221 the C-rows FAIL)
+-- THE DEFECT (supabase/tests/local/lifecycle_checks_243_replay.sql; on 000-242 the C-rows FAIL)
 --   71 status/kind/type columns carry no CHECK. A party with UPDATE on its own row writes any
 --   string: R3's st.sql set a relationship to 'Active' and a call to 'done!', and the server rules
 --   that key on exact values ('active', 'scheduled', ...) then silently stop matching the row.
@@ -90,49 +90,49 @@
 
 BEGIN;
 
-ALTER TABLE public.coach_client_relationships DROP CONSTRAINT IF EXISTS coach_client_relationships_status_check_222;
-ALTER TABLE public.coach_client_relationships ADD CONSTRAINT coach_client_relationships_status_check_222
+ALTER TABLE public.coach_client_relationships DROP CONSTRAINT IF EXISTS coach_client_relationships_status_check_243;
+ALTER TABLE public.coach_client_relationships ADD CONSTRAINT coach_client_relationships_status_check_243
   CHECK (status IN ('pending', 'active', 'rejected', 'cancelled', 'suspended')) NOT VALID;
 
-ALTER TABLE public.coach_client_relationships DROP CONSTRAINT IF EXISTS coach_client_relationships_activated_by_check_222;
-ALTER TABLE public.coach_client_relationships ADD CONSTRAINT coach_client_relationships_activated_by_check_222
+ALTER TABLE public.coach_client_relationships DROP CONSTRAINT IF EXISTS coach_client_relationships_activated_by_check_243;
+ALTER TABLE public.coach_client_relationships ADD CONSTRAINT coach_client_relationships_activated_by_check_243
   CHECK (activated_by IS NULL OR activated_by IN ('invite', 'system', 'coach', 'client')) NOT VALID;
 
-ALTER TABLE public.coach_client_relationships DROP CONSTRAINT IF EXISTS coach_client_relationships_cancelled_by_check_222;
-ALTER TABLE public.coach_client_relationships ADD CONSTRAINT coach_client_relationships_cancelled_by_check_222
+ALTER TABLE public.coach_client_relationships DROP CONSTRAINT IF EXISTS coach_client_relationships_cancelled_by_check_243;
+ALTER TABLE public.coach_client_relationships ADD CONSTRAINT coach_client_relationships_cancelled_by_check_243
   CHECK (cancelled_by IS NULL OR cancelled_by IN ('client', 'coach', 'platform', 'system', 'billing')) NOT VALID;
 
-ALTER TABLE public.coaching_calls DROP CONSTRAINT IF EXISTS coaching_calls_status_check_222;
-ALTER TABLE public.coaching_calls ADD CONSTRAINT coaching_calls_status_check_222
+ALTER TABLE public.coaching_calls DROP CONSTRAINT IF EXISTS coaching_calls_status_check_243;
+ALTER TABLE public.coaching_calls ADD CONSTRAINT coaching_calls_status_check_243
   CHECK (status IN ('scheduled', 'completed', 'cancelled', 'no_show')) NOT VALID;
 
-ALTER TABLE public.payments DROP CONSTRAINT IF EXISTS payments_status_check_222;
-ALTER TABLE public.payments ADD CONSTRAINT payments_status_check_222
+ALTER TABLE public.payments DROP CONSTRAINT IF EXISTS payments_status_check_243;
+ALTER TABLE public.payments ADD CONSTRAINT payments_status_check_243
   CHECK (status IN ('pending', 'paid', 'failed')) NOT VALID;
 
-ALTER TABLE public.payments DROP CONSTRAINT IF EXISTS payments_kind_check_222;
-ALTER TABLE public.payments ADD CONSTRAINT payments_kind_check_222
+ALTER TABLE public.payments DROP CONSTRAINT IF EXISTS payments_kind_check_243;
+ALTER TABLE public.payments ADD CONSTRAINT payments_kind_check_243
   CHECK (kind IN ('event_ticket', 'package')) NOT VALID;
 
-ALTER TABLE public.subscriptions DROP CONSTRAINT IF EXISTS subscriptions_status_check_222;
-ALTER TABLE public.subscriptions ADD CONSTRAINT subscriptions_status_check_222
+ALTER TABLE public.subscriptions DROP CONSTRAINT IF EXISTS subscriptions_status_check_243;
+ALTER TABLE public.subscriptions ADD CONSTRAINT subscriptions_status_check_243
   CHECK (status IN ('incomplete', 'incomplete_expired', 'trialing', 'active', 'past_due',
                     'canceled', 'unpaid', 'paused')) NOT VALID;
 
-ALTER TABLE public.subscriptions DROP CONSTRAINT IF EXISTS subscriptions_kind_check_222;
-ALTER TABLE public.subscriptions ADD CONSTRAINT subscriptions_kind_check_222
+ALTER TABLE public.subscriptions DROP CONSTRAINT IF EXISTS subscriptions_kind_check_243;
+ALTER TABLE public.subscriptions ADD CONSTRAINT subscriptions_kind_check_243
   CHECK (kind IN ('coach', 'coach_plan', 'self_guided', 'ai_guided', 'package_monthly')) NOT VALID;
 
-ALTER TABLE public.workout_program_assignments DROP CONSTRAINT IF EXISTS workout_program_assignments_status_check_222;
-ALTER TABLE public.workout_program_assignments ADD CONSTRAINT workout_program_assignments_status_check_222
+ALTER TABLE public.workout_program_assignments DROP CONSTRAINT IF EXISTS workout_program_assignments_status_check_243;
+ALTER TABLE public.workout_program_assignments ADD CONSTRAINT workout_program_assignments_status_check_243
   CHECK (status IS NULL OR status IN ('active', 'replaced')) NOT VALID;
 
-ALTER TABLE public.class_bookings DROP CONSTRAINT IF EXISTS class_bookings_status_check_222;
-ALTER TABLE public.class_bookings ADD CONSTRAINT class_bookings_status_check_222
+ALTER TABLE public.class_bookings DROP CONSTRAINT IF EXISTS class_bookings_status_check_243;
+ALTER TABLE public.class_bookings ADD CONSTRAINT class_bookings_status_check_243
   CHECK (status IS NULL OR status IN ('confirmed', 'waitlisted', 'cancelled')) NOT VALID;
 
-ALTER TABLE public.custom_exercises DROP CONSTRAINT IF EXISTS custom_exercises_submission_status_check_222;
-ALTER TABLE public.custom_exercises ADD CONSTRAINT custom_exercises_submission_status_check_222
+ALTER TABLE public.custom_exercises DROP CONSTRAINT IF EXISTS custom_exercises_submission_status_check_243;
+ALTER TABLE public.custom_exercises ADD CONSTRAINT custom_exercises_submission_status_check_243
   CHECK (submission_status IS NULL OR submission_status IN ('pending', 'approved', 'rejected')) NOT VALID;
 
 COMMIT;

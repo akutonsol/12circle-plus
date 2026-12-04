@@ -178,7 +178,7 @@ test('wiring: index.ts checks the caller and returns on refusal before any clien
   const guard = /const\s+caller\s*=\s*await\s+authorizeServiceCaller\s*\(\s*req\s*,\s*SUPABASE_SERVICE_KEY\s*\)\s*;\s*if\s*\(\s*!\s*caller\.ok\s*\)\s*return\s+refusalResponse\s*\(\s*caller\s*\)\s*;/;
   assert.match(src, guard, 'index.ts must `if (!caller.ok) return refusalResponse(caller);` immediately after the check');
 
-  // R3-14 / migration 223 moved the sweep's reads and writes out of index.ts: it now hands the
+  // R3-14 / migration 244 moved the sweep's reads and writes out of index.ts: it now hands the
   // service client to runReminderSweep(), whose only database access is db.rpc(
   // 'enqueue_weekly_checkin_reminders'). The pin follows that move -- the caller check must
   // still precede EVERY database entry point that exists in index.ts (db.from(, db.rpc( and the

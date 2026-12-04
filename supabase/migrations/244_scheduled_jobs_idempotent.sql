@@ -1,8 +1,8 @@
--- Migration 223. The scheduled jobs are bounded, fail closed, and do each thing once.
+-- Migration 244. The scheduled jobs are bounded, fail closed, and do each thing once.
 -- (Phase 5 architecture review R3, finding R3-14.)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["223"]. Adds one server-only table, three functions, one unique index,
+-- environments.qa.pending["244"]. Adds one server-only table, three functions, one unique index,
 -- and replaces the body of ai_cron_generate(text). No policy or data change. Depends on 076/123
 -- (ai_cron_generate, project_base_url, the cron schedules -- untouched), 209 (notification insert
 -- rules; the definer functions below write on the system path exactly as the old Edge code did).
@@ -15,7 +15,7 @@
 -- build_workout). ai-coaching-engine is the member's AI coach (daily brief, reviews, nudges) and
 -- calls only ai_detect_patterns / ai_adjust_nutrition; it is not touched beyond persistence.
 --
--- THE DEFECTS (supabase/tests/local/scheduled_jobs_223_replay.sql and
+-- THE DEFECTS (supabase/tests/local/scheduled_jobs_244_replay.sql and
 -- supabase/tests/functions/scheduled_jobs.test.mjs; both FAIL before)
 --   send-checkin-reminder: reads active relationships with no paging (PostgREST caps it at 1000),
 --     ignores every read error -- a failed weekly_checkins read becomes "nobody checked in" and
@@ -75,7 +75,7 @@ ALTER TABLE public.notification_dedup_keys ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.notification_dedup_keys FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, DELETE ON TABLE public.notification_dedup_keys TO service_role;
 COMMENT ON TABLE public.notification_dedup_keys IS
-  '223 (R3-14) · one row per scheduled notice already sent: <purpose>:<recipient>:<period>. '
+  '244 (R3-14) · one row per scheduled notice already sent: <purpose>:<recipient>:<period>. '
   'Server-only: RLS on with no policy, no anon/authenticated grant, so no member can claim a key '
   'for someone else. Retention is not decided (R3-12 family).';
 
@@ -159,7 +159,7 @@ DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM public.ai_insights
               GROUP BY user_id, type, for_date HAVING count(*) > 1) THEN
-    RAISE EXCEPTION '223: ai_insights holds duplicate (user_id, type, for_date) rows; the unique key '
+    RAISE EXCEPTION '244: ai_insights holds duplicate (user_id, type, for_date) rows; the unique key '
       'cannot be built. Run the header''s read-only query; removing the older duplicates is an owner '
       'data decision (NEW-AI-INSIGHT-DEDUPE). Nothing was changed.' USING ERRCODE = '23505';
   END IF;
@@ -216,7 +216,7 @@ begin
   end if;
   v_url := v_base || '/functions/v1/ai-coaching-engine';
 
-  -- 223 (R3-14): server-evidenced activity only (workout_sessions.started_at is stamped by the
+  -- 244 (R3-14): server-evidenced activity only (workout_sessions.started_at is stamped by the
   -- server, 207), never the client-written daily_scores; users already served are skipped; at
   -- most v_max_per_run calls per run.
   for u in select t as id from public.ai_cron_targets(p_type, v_max_per_run) t

@@ -4,7 +4,7 @@
 //
 // Fake clients and fake keys only: no network, no environment, no real secret. The database half
 // (enqueue_weekly_checkin_reminders, notify_once, ai_insights_one_per_day, ai_cron_targets) is
-// supabase/tests/local/scheduled_jobs_223_replay.sql.
+// supabase/tests/local/scheduled_jobs_244_replay.sql.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

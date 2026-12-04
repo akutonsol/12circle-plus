@@ -24,7 +24,7 @@ serve(async (req) => {
 
   const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
 
-  // R3-14 (migration 223): targets, one-reminder-per-client-per-week dedup and the in-app notice
+  // R3-14 (migration 244): targets, one-reminder-per-client-per-week dedup and the in-app notice
   // are one database statement (no 1000-row cap, idempotent on retry). Any read error fails the
   // whole sweep closed -- nobody is reminded and the caller sees 500 -- instead of turning a
   // failed read into "nobody checked in". E-mail goes only to the newly notified recipients.

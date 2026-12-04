@@ -1,11 +1,11 @@
--- Migration 222 regression (architecture review R3-11: lifecycle value CHECKs, NOT VALID).
+-- Migration 243 regression (architecture review R3-11: lifecycle value CHECKs, NOT VALID).
 -- LOCAL REPLAY only (loopback scratch DB). One transaction, always ROLLED BACK.
 --
 -- C-rows: an out-of-vocabulary value is refused (23514) on every constrained column -- R3's own
 -- st.sql probes first (a client writing 'Active' / a coach writing 'done!'), then the service path.
 -- V-rows (positive controls): EVERY value of every set is still accepted, so no code path the
 -- migration cites is broken. K-row: the constraints are NOT VALID (old rows unchecked).
--- On 000-221 the C-rows and K-row FAIL (the reproduction); on 000-222 every row PASSes.
+-- On 000-242 the C-rows and K-row FAIL (the reproduction); on 000-243 every row PASSes.
 -- Output: `PASS|id|detail` or `FAIL|id|detail` per assertion.
 
 \set ON_ERROR_STOP off
@@ -56,7 +56,7 @@ insert into public.coaching_calls(id,coach_id,client_id,scheduled_at,status)
 insert into public.payments(id,user_id,kind,amount_cents,status)
   values ('c2220000-0000-0000-0000-00000000aa01','c2220000-0000-0000-0000-0000000000b1','package',5000,'pending');
 insert into public.subscriptions(id,user_id,kind,status,stripe_subscription_id)
-  values ('c2220000-0000-0000-0000-00000000bb01','c2220000-0000-0000-0000-0000000000b1','self_guided','incomplete','sub_lc222');
+  values ('c2220000-0000-0000-0000-00000000bb01','c2220000-0000-0000-0000-0000000000b1','self_guided','incomplete','sub_lc243');
 insert into public.workout_programs(id,coach_id,name) values ('c2220000-0000-0000-0000-00000000dd01','c2220000-0000-0000-0000-0000000000c1','LC program');
 insert into public.workout_program_assignments(id,program_id,client_id,coach_id,status)
   values ('c2220000-0000-0000-0000-00000000de01','c2220000-0000-0000-0000-00000000dd01','c2220000-0000-0000-0000-0000000000b1','c2220000-0000-0000-0000-0000000000c1','active');
@@ -174,9 +174,9 @@ end $$;
 
 -- K: all eleven constraints present and NOT VALID (existing rows are the owner's to validate)
 insert into res
-select 'K01 the eleven 222 constraints exist and are NOT VALID', count(*) = 11 and bool_and(not convalidated),
+select 'K01 the eleven 243 constraints exist and are NOT VALID', count(*) = 11 and bool_and(not convalidated),
        count(*)||' found, validated='||coalesce(sum(convalidated::int),0)
-  from pg_constraint where conname like '%\_check\_222' and connamespace = 'public'::regnamespace;
+  from pg_constraint where conname like '%\_check\_243' and connamespace = 'public'::regnamespace;
 
 select (case when ok then 'PASS' else 'FAIL' end)||'|'||id||'|'||coalesce(detail,'') from res order by id;
 rollback;

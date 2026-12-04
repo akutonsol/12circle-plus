@@ -1,10 +1,10 @@
--- Migration 220 regression (architecture review R3-5: audit coverage of security lifecycle tables).
+-- Migration 241 regression (architecture review R3-5: audit coverage of security lifecycle tables).
 -- LOCAL REPLAY only (loopback scratch DB). One transaction, always ROLLED BACK.
 --
 -- Each A-row performs one write and counts the audit_events rows it produced, by action. The
 -- existing 151/213/147 emitters are checked to fire exactly once (never twice) and the B2
 -- "incidental change emits nothing" rule is kept by negative controls.
--- On 000-219 the new-coverage rows FAIL (the reproduction); on 000-220 every row PASSes.
+-- On 000-219 the new-coverage rows FAIL (the reproduction); on 000-241 every row PASSes.
 -- Output: `PASS|id|detail` or `FAIL|id|detail` per assertion.
 
 \set ON_ERROR_STOP off
@@ -90,14 +90,14 @@ begin
   -- ── subscriptions ────────────────────────────────────────────────────────────────────────
   n0 := pg_temp.n('subscriptions.insert');
   insert into public.subscriptions(user_id,kind,status,stripe_subscription_id,plan_tier)
-    values (C,'ai_guided','active','sub_a220_1','pro') returning id into sid;
+    values (C,'ai_guided','active','sub_a241_1','pro') returning id into sid;
   n1 := pg_temp.n('subscriptions.insert');
   select delta into d from public.audit_events where action='subscriptions.insert' limit 1;
   insert into res values ('A07 a subscription inserted ACTIVE (an entitlement grant) is audited',
     n1 = n0 + 1 and d->'after'->>'status' = 'active' and d->'after'->>'kind' = 'ai_guided', 'n='||(n1-n0)||' delta='||coalesce(d::text,'-'));
 
   n0 := pg_temp.n('subscriptions.insert');
-  insert into public.subscriptions(user_id,kind,status,stripe_subscription_id) values (M,'self_guided','incomplete','sub_a220_2');
+  insert into public.subscriptions(user_id,kind,status,stripe_subscription_id) values (M,'self_guided','incomplete','sub_a241_2');
   n1 := pg_temp.n('subscriptions.insert');
   insert into res values ('A08 a non-entitling (incomplete) subscription insert emits nothing (negative control)', n1 = n0, 'n='||(n1-n0));
 
@@ -122,7 +122,7 @@ begin
   insert into res values ('A12 a payment pending -> paid is audited as financial',
     n2 = n1 + 1 and r = 'financial' and d->'before'->>'status' = 'pending' and d->'after'->>'status' = 'paid', 'n='||(n2-n1)||' '||coalesce(r,'-')||' '||coalesce(d::text,'-'));
   n0 := pg_temp.n('payments.status');
-  update public.payments set stripe_payment_intent_id='pi_a220' where id=pid;
+  update public.payments set stripe_payment_intent_id='pi_a241' where id=pid;
   n1 := pg_temp.n('payments.status');
   insert into res values ('A13 a non-status payment update emits nothing (negative control)', n1 = n0, 'n='||(n1-n0));
   n0 := pg_temp.n('payments.status');
@@ -165,7 +165,7 @@ begin
   -- ── custom_exercises publication ─────────────────────────────────────────────────────────
   n0 := pg_temp.n('custom_exercises.publication');
   eid := 'a2200000-0000-0000-0000-0000000e0001';
-  r := pg_temp.run_as(K, format($q$insert into public.custom_exercises(id,coach_id,name,visibility) values (%L,%L,'A220 private draft','private')$q$, eid, K));
+  r := pg_temp.run_as(K, format($q$insert into public.custom_exercises(id,coach_id,name,visibility) values (%L,%L,'A241 private draft','private')$q$, eid, K));
   n1 := pg_temp.n('custom_exercises.publication');
   insert into res values ('A21 a coach''s private draft emits nothing (negative control)', r = 'ok/n=1' and n1 = n0, r||' n='||(n1-n0));
   r := pg_temp.run_as(K, format($q$update public.custom_exercises set submission_status='pending', submitted_at=now() where id=%L$q$, eid));
@@ -183,10 +183,10 @@ begin
   r := pg_temp.run_as(K, format($q$update public.custom_exercises set description='just words' where id=%L$q$, eid));
   n1 := pg_temp.n('custom_exercises.publication');
   insert into res values ('A25 a non-publication edit emits nothing (negative control)', r = 'ok/n=1' and n1 = n2, r||' n='||(n1-n2));
-  insert into public.custom_exercises(coach_id,name,visibility,submission_status) values (K,'A220 born global','global','approved');
+  insert into public.custom_exercises(coach_id,name,visibility,submission_status) values (K,'A241 born global','global','approved');
   n2 := pg_temp.n('custom_exercises.publication');
   insert into res values ('A26 an exercise inserted already public is audited', n2 = n1 + 1, 'n='||(n2-n1));
-  r := pg_temp.run_as(K, $q$update public.custom_exercises set visibility='private', submission_status=null where name='A220 born global'$q$);
+  r := pg_temp.run_as(K, $q$update public.custom_exercises set visibility='private', submission_status=null where name='A241 born global'$q$);
   n1 := pg_temp.n('custom_exercises.publication');
   insert into res values ('A26b a coach withdrawing their own public exercise is audited (old state public)', r = 'ok/n=1' and n1 = n2 + 1, r||' n='||(n1-n2));
 

@@ -2,7 +2,7 @@
 // node --test can exercise it with a fake client (supabase/tests/functions/scheduled_jobs.test.mjs).
 //
 // The targets, the one-per-client-per-week dedup and the in-app notice are ONE database statement
-// (migration 223, enqueue_weekly_checkin_reminders): no 1000-row page cap, one reminder per client
+// (migration 244, enqueue_weekly_checkin_reminders): no 1000-row page cap, one reminder per client
 // however many coaches it has, and a retry or a second run in the same week claims nothing. This
 // module only (1) computes the week, (2) calls that statement and FAILS CLOSED on any error -- a
 // failed read can never turn into "nobody checked in, remind everyone" -- and (3) e-mails exactly
@@ -30,7 +30,7 @@ export async function enqueueReminders(db, weekStart) {
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-/** The reminder e-mail (same copy as before 223; the name is now HTML-escaped). */
+/** The reminder e-mail (same copy as before 244; the name is now HTML-escaped). */
 export function reminderEmail(email, firstName) {
   const name = escapeHtml(firstName || 'there');
   return {
