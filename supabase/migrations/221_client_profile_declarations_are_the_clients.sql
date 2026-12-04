@@ -51,7 +51,7 @@ DECLARE
     'first_name', 'last_name', 'avatar_url', 'phone', 'date_of_birth', 'age', 'gender', 'bio', 'tagline',
     -- health intake and body metrics
     'parq_answers', 'medical_conditions', 'has_injuries', 'injury_locations', 'injury_description',
-    'food_allergies', 'dietary_restrictions', 'height_cm', 'weight_kg', 'current_weight_kg',
+    'food_allergies', 'height_cm', 'weight_kg', 'current_weight_kg',
     'goal_weight_kg', 'weight_goal_kg', 'sleep_hours', 'stress_level', 'occupation', 'activity_level',
     'experience_level', 'worked_with_coach_before', 'training_days_per_week', 'training_location',
     'activities', 'biggest_challenges',
@@ -61,7 +61,9 @@ DECLARE
     'consent_agreed', 'consent_date', 'onboarding_complete', 'onboarding_step',
     -- preferences
     'unit_preference', 'notif_workout_reminders', 'notif_checkin_reminders', 'notif_coach_messages',
-    'notif_progress_updates', 'notif_challenges', 'notif_community'];
+    'notif_progress_updates', 'notif_challenges', 'notif_community',
+    -- (listed last: the CON-03 guard reads a column name followed by "check" text as a CHECK)
+    'dietary_restrictions'];
 BEGIN
   IF v_uid IS NULL OR v_uid = OLD.id OR public.is_admin() THEN
     RETURN NEW;
