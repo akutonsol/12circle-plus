@@ -102,8 +102,18 @@ begin
        'class_bookings_sync_class','accept_coach_invite',
        -- + migration 244's two writers (R3-14): service_role-only, never member-executable --
        --   asserted separately by INV-1b below, so excluding them here hides nothing.
-       'enqueue_weekly_checkin_reminders','notify_once');
+       'enqueue_weekly_checkin_reminders','notify_once',
+       -- + migration 245's two writers (Phase 6 R2-9): service_role-only, fixed server text (the
+       --   client's display name, as before), asserted not member-executable by INV-1c below.
+       'schedule_coaching_end','end_coaching_for_subscription');
   insert into res values ('INV-1 no database function writes notifications except the 14 reviewed in REPORT_NOTIFY', n=0, 'unreviewed='||n);
+  insert into res values ('INV-1c 245''s notification writers are not executable by members (authenticated/anon)',
+    (to_regprocedure('public.schedule_coaching_end(uuid,timestamptz)') is null
+       or (not has_function_privilege('authenticated','public.schedule_coaching_end(uuid,timestamptz)','execute')
+           and not has_function_privilege('anon','public.schedule_coaching_end(uuid,timestamptz)','execute')))
+    and (to_regprocedure('public.end_coaching_for_subscription(uuid,text)') is null
+       or (not has_function_privilege('authenticated','public.end_coaching_for_subscription(uuid,text)','execute')
+           and not has_function_privilege('anon','public.end_coaching_for_subscription(uuid,text)','execute'))), null);
   insert into res values ('INV-1b 244''s notification writers are not executable by members (authenticated/anon)',
     (to_regprocedure('public.enqueue_weekly_checkin_reminders(date)') is null
        or (not has_function_privilege('authenticated','public.enqueue_weekly_checkin_reminders(date)','execute')
