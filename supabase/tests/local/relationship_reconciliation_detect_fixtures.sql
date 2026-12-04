@@ -26,9 +26,26 @@ update public.coach_client_relationships set status = 'suspended' where coach_id
 update public.coach_client_relationships set cancelled_at = now() - interval '1 day', cancelled_by = 'client'
  where coach_id = (select k from fx where tag = 'END_RECORD');
 -- an unknown status (needs the transition trigger bypassed: legacy shape)
-alter table public.coach_client_relationships disable trigger user;
-update public.coach_client_relationships set status = 'Cancelled ' where coach_id = (select k from fx where tag='UNKNOWN');
-alter table public.coach_client_relationships enable trigger user;
+-- Phase 5 integration: 243 adds coach_client_relationships_status_check_243 NOT VALID -- it never
+-- touches rows that already exist, but refuses new writes. This fixture models such a pre-existing
+-- legacy row, so it removes the check, writes the row, and restores the check exactly as it was
+-- (same definition, still NOT VALID). The detector's own assertions are unchanged.
+do $$
+declare v_def text;
+begin
+  select pg_get_constraintdef(oid) into v_def from pg_constraint
+   where conrelid = 'public.coach_client_relationships'::regclass
+     and conname = 'coach_client_relationships_status_check_243';
+  if v_def is not null then
+    alter table public.coach_client_relationships drop constraint coach_client_relationships_status_check_243;
+  end if;
+  alter table public.coach_client_relationships disable trigger user;
+  update public.coach_client_relationships set status = 'Cancelled ' where coach_id = (select k from fx where tag='UNKNOWN');
+  alter table public.coach_client_relationships enable trigger user;
+  if v_def is not null then
+    execute 'alter table public.coach_client_relationships add constraint coach_client_relationships_status_check_243 ' || v_def;
+  end if;
+end $$;
 -- the multi-active client: MULTI's client also active with OK_FREE's coach
 insert into public.coach_client_relationships(coach_id, client_id, status, initiated_by)
 values ((select k from fx where tag='OK_FREE'), (select c from fx where tag='MULTI'), 'active', 'client');

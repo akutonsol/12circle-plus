@@ -225,7 +225,19 @@ begin
   r := pg_temp.act(K, 'select public.review_exercise_content(''a2210000-0000-0000-0000-0000000ed005'', ''under_review'')');
   perform pg_temp.inv('ED-9 control: a content manager moves it through review (review_exercise_content)', r = 'ok:1', r);
   r := pg_temp.act(M, 'update public.custom_exercises set content_status = ''published'', human_reviewed = true where id = ''a2210000-0000-0000-0000-0000000ed005''');
-  perform pg_temp.inv('ED-10 control: an admin writes the fields directly', r = 'ok:1', r);
+  -- Phase 5 integration: from 228 (exercise content review) approval/publication is ONLY a recorded
+  -- human review, for admins too, so the direct write above is refused (42501, by 228's design). The
+  -- control's purpose -- 226 does not lock editors/admins out of the editorial fields -- is then shown
+  -- on the sanctioned path, record_exercise_review. Without 228 the direct write must succeed as before.
+  if to_regproc('public.record_exercise_review') is not null then
+    r := 'direct=' || r || ' recorded=' || pg_temp.act(M, 'select public.record_exercise_review(''a2210000-0000-0000-0000-0000000ed005'', ''published'', ''ED-10 control'')');
+    perform pg_temp.inv('ED-10 control: an admin publishes the exercise (from 228: through a recorded review)',
+      r = 'direct=42501 recorded=ok:1'
+      and exists (select 1 from public.custom_exercises where id = 'a2210000-0000-0000-0000-0000000ed005'
+                   and content_status = 'published' and human_reviewed), r);
+  else
+    perform pg_temp.inv('ED-10 control: an admin writes the fields directly', r = 'ok:1', r);
+  end if;
   r := pg_temp.svc('update public.custom_exercises set ai_confidence = 80 where id = ''a2210000-0000-0000-0000-0000000ed005''');
   perform pg_temp.inv('ED-11 control: the service role (enrichment functions) writes ai_confidence', r = 'ok:1', r);
   r := pg_temp.probe(A, 'update public.custom_exercises set name = ''sp225 renamed'', description = ''new text'' where id = ''a2210000-0000-0000-0000-0000000ed005''');

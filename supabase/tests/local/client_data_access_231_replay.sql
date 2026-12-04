@@ -182,7 +182,8 @@ select k, c, now() + interval '1 day', 'scheduled' from pairs;
 insert into public.coach_notes(coach_id, client_id, body) select k, c, 'note' from pairs;
 insert into public.assessment_access_log(coach_id, client_id, event) select k, c, 'assessment_view' from pairs;
 insert into public.body_measurements(user_id, waist_cm) select c, 80 from pairs;
-insert into public.daily_scores(user_id, score_date, total_score) select c, current_date, 50 from pairs;
+-- Phase 5 integration: 238 requires total_score = the sum of its components (NOT VALID: new rows only).
+insert into public.daily_scores(user_id, score_date, workout_points, nutrition_points, total_score) select c, current_date, 30, 20, 50 from pairs;
 insert into public.habit_logs(user_id, logged_date, completed) select c, current_date, true from pairs;
 insert into public.nutrition_logs(user_id, food_name, calories) select c, 'Oats', 300 from pairs;
 insert into public.progress_photo_logs(user_id, storage_path) select c, c::text||'/front.jpg' from pairs;

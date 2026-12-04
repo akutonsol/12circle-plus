@@ -81,6 +81,10 @@ declare
   D constant uuid := 'd2010000-0000-0000-0000-0000000201d1';
   AB constant uuid := 'e2010000-0000-0000-0000-0000000201ab';
   r text; p1 uuid; p2 uuid; n int; lm text; v text; cd text;
+  -- Phase 5 integration (re-pin, disclosed): from 223 the preview is the server's (R3-17). A
+  -- participant's UPDATE is still accepted (201's purpose: it is not refused) but last_message keeps
+  -- the stored value. lm0 = the value before the write; srv = 223 is present on this build.
+  lm0 text; srv boolean := to_regproc('public.conversations_preview_server_owned') is not null;
 begin
   -- R1: participant_1 re-points the other slot to C.
   perform pg_temp.reset();
@@ -128,17 +132,20 @@ begin
 
   -- Positive controls: every valid workflow still works.
   perform pg_temp.reset();
+  select last_message into lm0 from public.conversations where id=AB;
   r := pg_temp.run_as(A, format('update public.conversations set last_message=%L, last_message_at=now() where id=%L', 'from A', AB));
   select last_message into lm from public.conversations where id=AB;
-  insert into res values ('K1 participant_1 updates the preview (the app''s write)', r='ok' and lm='from A', 'sqlstate='||r||' last_message='||lm);
+  insert into res values ('K1 participant_1 updates the preview (the app''s write); from 223 accepted but the preview stays the server''s', r='ok' and (case when srv then lm is not distinct from lm0 else lm='from A' end), 'sqlstate='||r||' last_message='||coalesce(lm,'NULL')||' srv='||srv);
   perform pg_temp.reset();
+  select last_message into lm0 from public.conversations where id=AB;
   r := pg_temp.run_as(B, format('update public.conversations set last_message=%L, last_message_at=now() where id=%L', 'from B', AB));
   select last_message into lm from public.conversations where id=AB;
-  insert into res values ('K2 participant_2 updates the preview', r='ok' and lm='from B', 'sqlstate='||r||' last_message='||lm);
+  insert into res values ('K2 participant_2 updates the preview; from 223 accepted but the preview stays the server''s', r='ok' and (case when srv then lm is not distinct from lm0 else lm='from B' end), 'sqlstate='||r||' last_message='||coalesce(lm,'NULL')||' srv='||srv);
   perform pg_temp.reset();
+  select last_message into lm0 from public.conversations where id=AB;
   r := pg_temp.run_as(A, format('update public.conversations set participant_1=%L, last_message=%L where id=%L', A, 'same seat', AB));
   select last_message into lm from public.conversations where id=AB;
-  insert into res values ('K3 naming the unchanged participant in an update is allowed', r='ok' and lm='same seat', 'sqlstate='||r||' last_message='||lm);
+  insert into res values ('K3 naming the unchanged participant in an update is allowed', r='ok' and (case when srv then lm is not distinct from lm0 else lm='same seat' end), 'sqlstate='||r||' last_message='||coalesce(lm,'NULL')||' srv='||srv);
   perform pg_temp.reset();
   v := pg_temp.rpc_as(A, B);
   insert into res values ('K4 get_or_create_conversation returns the existing A<->B row', v=AB::text, 'returned='||v);

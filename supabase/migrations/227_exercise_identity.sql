@@ -4,8 +4,8 @@
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
 -- environments.qa.pending["227"]. Depends on 063 (seed_exercise / custom_exercises library),
 -- 104 (workout_set_logs.completed), 119 (_plan_day_exercises, the canonical prescription
--- contract and trg_program_workouts_canonicalize), 190 (detect_pr_on_set_log, confirmed sets
--- only). Additive: one nullable column, functions, two triggers, two partial indexes, and a
+-- contract and trg_program_workouts_canonicalize), 190 + 209 (detect_pr_on_set_log: confirmed sets
+-- only; 209's server-template coach notice, R2-2 -- kept verbatim here on Phase 5 integration). Additive: one nullable column, functions, two triggers, two partial indexes, and a
 -- backfill that only fills NULLs. No existing value is rewritten; no id changes.
 --
 -- THE DEFECT (supabase/tests/local/exercise_identity_227_230_replay.sql, rows ID*, PR*, PX*)
@@ -201,7 +201,7 @@ CREATE TRIGGER trg_workout_set_logs_library_key
   FOR EACH ROW EXECUTE FUNCTION public.workout_set_logs_library_key();
 REVOKE ALL ON FUNCTION public.workout_set_logs_library_key() FROM PUBLIC, anon, authenticated;
 
--- ── 3. Personal records by key (190's body; changes marked 227) ─────────────────────────────
+-- ── 3. Personal records by key (209's body; changes marked 227) ─────────────────────────────
 
 CREATE OR REPLACE FUNCTION public.detect_pr_on_set_log()
 RETURNS trigger
@@ -262,7 +262,9 @@ begin
   if v_coach is not null then
     insert into notifications (recipient_id, type, title, body, data, read)
     values (v_coach, 'pr_achieved', 'Client PR 🎉',
-            coalesce(v_name, 'Your client') || ' hit a new PR on ' || NEW.exercise_name || ': ' ||
+            -- 209 (Phase 5 R2-2), kept on integration: not NEW.exercise_name, which is the
+            -- member's to write -- the coach-bound text is a server template.
+            coalesce(v_name, 'Your client') || ' hit a new PR: ' ||
             trim(to_char(NEW.weight_kg, 'FM999990.0')) || ' kg.',
             jsonb_build_object('client_id', NEW.user_id, 'exercise', NEW.exercise_name,
                                'weight_kg', NEW.weight_kg,
