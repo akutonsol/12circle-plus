@@ -4,6 +4,7 @@ import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
 import 'models/exercise_detail_model.dart';
 import '../../workout/data/models/video_variant_model.dart';
+import '../../workout/domain/exercise_identity.dart' show isLibraryId;
 
 class CustomExerciseService {
   // Resolved on use, not in the constructor — the same rule WorkoutService
@@ -74,8 +75,33 @@ class CustomExerciseService {
 
   /// Tracking flags for the exercise named [name] in the global library.
   /// Defaults to supporting both when there's no matching record.
-  Future<({bool rpe, bool pr})> metaForName(String name) async {
+  ///
+  /// OD-34 / 220: when the prescription carries the library row's id
+  /// ([libraryExerciseId], a uuid -- prescriptions get one from migration 220)
+  /// the flags are read from THAT row, whatever the name says; the name is the
+  /// fallback for an id that is not a library row the member can read.
+  Future<({bool rpe, bool pr})> metaForName(String name,
+      {String? libraryExerciseId}) async {
     final n = name.trim();
+    final id = libraryExerciseId?.trim();
+    if (id != null && isLibraryId(id)) {
+      try {
+        final rows = await _db
+            .from('custom_exercises')
+            .select('supports_rpe_tracking, supports_pr_tracking')
+            .eq('id', id)
+            .limit(1);
+        if ((rows as List).isNotEmpty) {
+          final r = rows.first as Map;
+          return (
+            rpe: r['supports_rpe_tracking'] != false,
+            pr: r['supports_pr_tracking'] != false,
+          );
+        }
+      } catch (e, st) {
+        reportError('CustomExerciseService.metaForName', e, st);
+      }
+    }
     if (n.isEmpty) return (rpe: true, pr: true);
     try {
       final rows = await _db

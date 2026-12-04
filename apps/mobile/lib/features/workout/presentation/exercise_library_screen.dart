@@ -8,6 +8,7 @@ import '../../exercise_database/domain/custom_exercise_provider.dart';
 import '../../exercise_database/data/exercise_database_service.dart';
 import '../../exercise_database/data/models/exercise_detail_model.dart';
 import '../../exercise_database/presentation/exercise_database_screen.dart' show ExerciseListsLoadFailed;
+import '../../exercise_database/domain/library_merge.dart';
 
 class _C {
   static const bg                   = Color(0xFF0E0E0F);
@@ -75,11 +76,10 @@ class _ExerciseLibraryScreenState extends ConsumerState<ExerciseLibraryScreen> {
     final builtIn = _service.getAllExercises();
     final globalAsync = ref.watch(globalApprovedExercisesProvider);
     final globalCustom = globalAsync.whenOrNull(data: (d) => d) ?? [];
-    final seen = <String>{};
-    final allExercises = <ExerciseDetail>[];
-    for (final ex in [...globalCustom, ...builtIn]) {
-      if (seen.add(ex.id)) allExercises.add(ex);
-    }
+    // Built-in twins of library rows: OD-34 (library_merge.dart).
+    final allExercises = mergeExerciseLists(
+        first: globalCustom, second: builtIn,
+        builtInIds: {for (final e in builtIn) e.id});
     // Search first, then filter by tab using a muscle-group→tab map so seeded
     // exercises (muscleGroup "Quadriceps", "Lats", …) land under the right tab.
     final searched = _service.filterExercises(

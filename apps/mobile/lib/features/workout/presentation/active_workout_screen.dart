@@ -299,10 +299,14 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     final workout = ref.read(selectedWorkoutProvider);
     if (workout == null) return;
     final svc = CustomExerciseService();
-    final names = {for (final e in workout.exercises) e.exercise.name};
-    for (final name in names) {
-      final meta = await svc.metaForName(name);
-      _showRpe[name] = meta.rpe;
+    // One read per name; the prescription's library id (220) is preferred.
+    final ids = <String, String?>{};
+    for (final e in workout.exercises) {
+      ids.putIfAbsent(e.exercise.name, () => e.exercise.id);
+    }
+    for (final entry in ids.entries) {
+      final meta = await svc.metaForName(entry.key, libraryExerciseId: entry.value);
+      _showRpe[entry.key] = meta.rpe;
     }
     if (mounted) setState(() {});
   }
