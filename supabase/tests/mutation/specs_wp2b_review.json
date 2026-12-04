@@ -36,7 +36,7 @@
    "domain": "1-payment-lifecycle",
    "type": "js",
    "file": "supabase/functions/stripe-webhook/index.ts",
-   "old": "    return new Response(`Bad signature: ${e}`, { status: 400 });",
+   "old": "    return new Response('Bad signature', { status: 400 });   // WP3-A16: detail stays in the log",
    "new": "    event = JSON.parse(raw);",
    "tests": [
     "supabase/tests/functions/payment_guards_wp2.test.mjs"

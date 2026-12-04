@@ -40,6 +40,16 @@
 
 BEGIN;
 
+DO $dep_c3$
+BEGIN
+  -- Phase 6 WP3-C3 dependency guard: 240 binds workout logs to sessions whose lifecycle is server-owned only after 207 + 215.
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.workout_sessions') AND tgname = 'trg_workout_sessions_server_lifecycle' AND NOT tgisinternal)
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'workout_sessions_server_lifecycle' AND p.prosrc LIKE '%215: a session always has a status%') THEN
+    RAISE EXCEPTION 'migration 240 requires migrations 207, 215 to be applied first';
+  END IF;
+END
+$dep_c3$;
+
 ALTER TABLE public.workout_logs
   ADD COLUMN IF NOT EXISTS session_id uuid REFERENCES public.workout_sessions(id) ON DELETE SET NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_workout_logs_session ON public.workout_logs (session_id)

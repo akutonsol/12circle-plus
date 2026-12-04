@@ -62,6 +62,6 @@ Deno.serve(async (req: Request) => {
     return json({ url: session.url });
   } catch (e) {
     console.error('create-portal-session error:', e);
-    return json({ error: String(e) }, 500);
+    return json({ error: 'The billing portal could not be opened. Please try again.' }, 500);   // WP3-A16
   }
 });

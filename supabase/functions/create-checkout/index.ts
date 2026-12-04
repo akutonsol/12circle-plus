@@ -90,7 +90,8 @@ Deno.serve(async (req: Request) => {
       coach_plan: ['coach_plan'],
       coach: ['coach'],
     };
-    if (sameProduct[kind]) {
+    // WP3-A16: own keys only -- '__proto__' / 'constructor' must not resolve to Object.prototype.
+    if (Object.hasOwn(sameProduct, kind)) {
       if (kind === 'coach' && !coachId) return json({ error: 'coachId required' }, 400);
       let existingQuery = db
         .from('subscriptions')
@@ -249,6 +250,9 @@ Deno.serve(async (req: Request) => {
       const monthly = Number(rel?.monthly_price ?? coach?.pricing_monthly ?? 0);
       if (!monthly || monthly <= 0) return json({ error: 'Coach has no price set' }, 400);
       coachingAmountCents = Math.round(monthly * 100);
+      // WP3-A13: a price that rounds to 0 cents would open a $0 subscription on the PLATFORM
+      // account (the Connect block below needs coachingAmountCents > 0) and still be fulfilled.
+      if (coachingAmountCents <= 0) return json({ error: 'Coach has no price set' }, 400);
       mode = 'subscription';
       lineItems = [{
         quantity: 1,
@@ -264,13 +268,13 @@ Deno.serve(async (req: Request) => {
       metadata = { kind: 'coach', user_id: user.id, coach_id: coachId };
     } else if (kind === 'coach_plan') {
       if (!tier) return json({ error: 'tier required (starter|growth|elite)' }, 400);
-      const priceId = COACH_PLAN_PRICE_IDS[tier];
+      const priceId = Object.hasOwn(COACH_PLAN_PRICE_IDS, tier) ? COACH_PLAN_PRICE_IDS[tier] : undefined;
       if (!priceId) return json({ error: `Price ID for ${tier} plan not configured` }, 500);
       mode = 'subscription';
       lineItems = [{ price: priceId, quantity: 1 }];
       metadata = { kind: 'coach_plan', user_id: user.id, plan_tier: tier };
     } else if (kind === 'self_guided' || kind === 'ai_guided') {
-      const priceId = MEMBERSHIP_PRICE_IDS[kind];
+      const priceId = Object.hasOwn(MEMBERSHIP_PRICE_IDS, kind) ? MEMBERSHIP_PRICE_IDS[kind] : undefined;
       if (!priceId) return json({ error: `Price ID for ${kind} membership not configured` }, 500);
       mode = 'subscription';
       lineItems = [{ price: priceId, quantity: 1 }];
@@ -283,7 +287,9 @@ Deno.serve(async (req: Request) => {
         .eq('id', eventId)
         .maybeSingle();
       if (!ev) return json({ error: 'Event not found' }, 404);
-      if (ev.is_free) return json({ error: 'Event is free — no payment needed' }, 400);
+      // WP3-A14: a NULL is_free is FREE to the app and to migration 214's registration gate, so it
+      // must not be charged here either (only an explicit false is a paid event).
+      if (ev.is_free !== false) return json({ error: 'Event is free — no payment needed' }, 400);
       const cents = Math.round(Number(ev.price ?? 0) * 100);
       if (cents <= 0) return json({ error: 'Event has no price' }, 400);
       // R3-10 (migration 222): no ticket checkout for an event whose seats are all held.
@@ -408,10 +414,14 @@ Deno.serve(async (req: Request) => {
       const source = (rel?.client_source as string) ?? 'marketplace';
       // Admin-configurable global marketplace commission (platform_settings),
       // falling back to the coach's column then 10%.
-      let marketRate = Number(cAcct?.marketplace_commission_rate ?? 0.10);
+      // WP3-A12: a rate is used only when it is a number in [0, 1] (a negative one silently dropped
+      // the fee; one above 1 broke every coaching checkout). Migration 246 also refuses such a
+      // stored setting (NOT VALID CHECK); an out-of-range value falls back to 10%.
+      const validRate = (v: unknown) => { const x = Number(v); return v !== null && v !== '' && Number.isFinite(x) && x >= 0 && x <= 1; };
+      let marketRate = validRate(cAcct?.marketplace_commission_rate) ? Number(cAcct?.marketplace_commission_rate) : 0.10;
       const { data: setting } = await db.from('platform_settings')
         .select('value').eq('key', 'marketplace_commission_rate').maybeSingle();
-      if (setting && Number.isFinite(Number(setting.value))) marketRate = Number(setting.value);
+      if (setting && validRate(setting.value)) marketRate = Number(setting.value);
       const rate = source === 'coach_invited' ? 0 : marketRate;
       const feeCents = Math.round(coachingAmountCents * rate);
       metadata = {
@@ -431,7 +441,9 @@ Deno.serve(async (req: Request) => {
       } else {
         connect.subscription_data = {
           transfer_data: { destination: acct },
-          ...(rate > 0 ? { application_fee_percent: Math.round(rate * 100) } : {}),
+          // WP3-A12: Stripe takes two decimals; Math.round(rate*100) charged 13% for a configured
+          // 12.5% while the metadata and ledger recorded 12.5%.
+          ...(rate > 0 ? { application_fee_percent: Math.round(rate * 10000) / 100 } : {}),
         };
       }
       // Record the split on the pending payment row (one-time packages).
@@ -488,6 +500,7 @@ Deno.serve(async (req: Request) => {
       : json({ url: session.url, sessionId: session.id });
   } catch (e) {
     console.error('create-checkout error:', e);
-    return json({ error: String(e) }, 500);
+    // WP3-A16: the detail stays in the function log; the caller gets a generic message.
+    return json({ error: 'Checkout could not be started. Please try again.' }, 500);
   }
 });

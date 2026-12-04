@@ -93,7 +93,7 @@ Deno.serve(async (req: Request) => {
     event = await stripe.webhooks.constructEventAsync(raw, sig, WEBHOOK_SECRET, undefined, cryptoProvider);
   } catch (e) {
     console.error('Signature verification failed:', e);
-    return new Response(`Bad signature: ${e}`, { status: 400 });
+    return new Response('Bad signature', { status: 400 });   // WP3-A16: detail stays in the log
   }
 
   try {
@@ -245,6 +245,6 @@ Deno.serve(async (req: Request) => {
     });
   } catch (e) {
     console.error('Webhook handler error:', e);
-    return new Response(`Handler error: ${e}`, { status: 500 });
+    return new Response('Handler error', { status: 500 });   // WP3-A16: detail stays in the log
   }
 });

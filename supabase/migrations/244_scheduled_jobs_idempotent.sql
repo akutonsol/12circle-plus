@@ -71,6 +71,15 @@
 
 BEGIN;
 
+DO $dep_c3$
+BEGIN
+  -- Phase 6 WP3-C3 dependency guard: 244's "server-evidenced" targets rely on 207's server-owned session lifecycle.
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.workout_sessions') AND tgname = 'trg_workout_sessions_server_lifecycle' AND NOT tgisinternal) THEN
+    RAISE EXCEPTION 'migration 244 requires migrations 207 to be applied first';
+  END IF;
+END
+$dep_c3$;
+
 -- ── 1 · the dedup ledger ─────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.notification_dedup_keys (
   dedup_key    text PRIMARY KEY,

@@ -77,6 +77,18 @@ BEGIN
 END
 $order$;
 
+DO $dep_c3$
+BEGIN
+  -- Phase 6 WP3-C3 dependency guard: 237's evidence checks (event_checked_in, call_completed, session_completed) read
+  -- columns that are server-owned only after 205/206/207; without them a member forges the evidence and is paid.
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'enforce_registration_integrity' AND p.prosrc LIKE '%205: attendance%')
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.coaching_calls') AND tgname = 'trg_coaching_calls_parties' AND NOT tgisinternal)
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.workout_sessions') AND tgname = 'trg_workout_sessions_server_lifecycle' AND NOT tgisinternal) THEN
+    RAISE EXCEPTION 'migration 237 requires migrations 205, 206, 207 to be applied first';
+  END IF;
+END
+$dep_c3$;
+
 CREATE TABLE IF NOT EXISTS public.score_rules (
   action       text PRIMARY KEY,
   category     text    NOT NULL,

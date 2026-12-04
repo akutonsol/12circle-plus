@@ -86,6 +86,16 @@
 
 BEGIN;
 
+DO $dep_c3$
+BEGIN
+  -- Phase 6 WP3-C3 dependency guard: 231's has_coached() trusts that the parties never write 'suspended' and that the client's
+  -- end is server-stamped (203).
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.coach_client_relationships') AND tgname = 'trg_relationship_transitions' AND NOT tgisinternal) THEN
+    RAISE EXCEPTION 'migration 231 requires migrations 203 to be applied first';
+  END IF;
+END
+$dep_c3$;
+
 DO $dep185$
 DECLARE v_missing text;
 BEGIN

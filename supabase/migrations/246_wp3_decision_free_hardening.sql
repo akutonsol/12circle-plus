@@ -10,7 +10,7 @@
 -- fail-closed). Applied migrations below the frontier are never re-run; do not re-run them.
 --
 -- DEPENDS ON (by number) ONLY what its own objects use, so it can reach QA without the 182-186
--- window or 231/232 (re-review RR3-2): is_content_editor (083), 142/150/151 audit_record_event +
+-- window or 231/232 (re-review RR3-2): platform_settings (039), is_content_editor (083), 142/150/151 audit_record_event +
 -- audit_mint_pseudonym, 153 admin_role_capabilities / admin_can, 162 admin_update_user_name,
 -- is_coach_profile (113), is_admin (019). Refuses to apply without them (guard below). The B3 rule stands
 -- on its own (it narrows 203's coach pending -> cancelled; without 231 it is still the app's rule).
@@ -42,8 +42,16 @@
 --     -> admin_update_user_name raises a transaction-local flag around its UPDATE; a separate
 --     trigger refuses a name change of SOMEONE ELSE's profile by a non-admin unless the flag is up.
 --     A PostgREST client cannot set the flag (same envelope as circle12.privileged_role_write).
+--   (WP3-A15, exercise_name_key's member EXECUTE, is NOT revoked: a member's insert of a global +
+--   approved exercise evaluates it under the member's role (idx_cx_library_name_key), so the
+--   revoke refused coaches' and editors' publishing -- proven by harness EX05/EX06/EX08. Kept; pinned
+--   by NK01. The function is pure and IMMUTABLE, so the grant exposes nothing.)
+--   WP3-A12 (P4) platform_settings.marketplace_commission_rate was unvalidated text -> CHECK in [0, 1]
+--     (NOT VALID); create-checkout also ignores an out-of-range value and passes Stripe a two-decimal
+--     application_fee_percent (it charged 13% for a configured 12.5%).
 --
--- Reversible: DROP the three triggers and their functions below; GRANT EXECUTE ON FUNCTION
+-- Reversible: DROP the triggers and their functions below; ALTER TABLE public.platform_settings
+-- DROP CONSTRAINT platform_settings_commission_rate_246; GRANT EXECUTE ON FUNCTION
 -- public.audit_record_event(text,text,text,uuid,uuid,text,uuid,jsonb,text[]) TO authenticated;
 -- re-apply 162's admin_update_user_name.
 
@@ -58,8 +66,9 @@ BEGIN
      OR to_regprocedure('public.is_coach_profile(uuid)') IS NULL
      OR to_regprocedure('public.is_admin()') IS NULL
      OR to_regprocedure('public.admin_can(text,text)') IS NULL
-     OR to_regclass('public.admin_role_capabilities') IS NULL THEN
-    RAISE EXCEPTION '246 needs 019, 083, 113, 151, 153 and 162 first';
+     OR to_regclass('public.admin_role_capabilities') IS NULL
+     OR to_regclass('public.platform_settings') IS NULL THEN
+    RAISE EXCEPTION '246 needs 019, 039, 083, 113, 151, 153 and 162 first';
   END IF;
 END
 $guard$;
@@ -273,5 +282,17 @@ DROP TRIGGER IF EXISTS trg_profile_names_change_through_the_rename ON public.use
 CREATE TRIGGER trg_profile_names_change_through_the_rename
   BEFORE UPDATE OF first_name, last_name ON public.user_profiles
   FOR EACH ROW EXECUTE FUNCTION public.profile_names_change_through_the_rename();
+
+
+-- ── WP3-A12 · the marketplace commission rate is a number in [0, 1] ──────────────────────────
+-- A negative rate silently dropped the platform fee; one above 1 broke every coaching checkout.
+-- The admin app writes rate.toStringAsFixed(4) (platform_settings_service.dart). NOT VALID: a
+-- stored out-of-range value on an existing database is not rewritten here (VALIDATE is an ops step
+-- after a read of the live value); create-checkout ignores such a value and uses 10%.
+ALTER TABLE public.platform_settings DROP CONSTRAINT IF EXISTS platform_settings_commission_rate_246;
+ALTER TABLE public.platform_settings ADD CONSTRAINT platform_settings_commission_rate_246
+  CHECK (CASE WHEN key = 'marketplace_commission_rate'
+              THEN CASE WHEN value ~ '^[0-9]+(\.[0-9]+)?$' THEN value::numeric <= 1 ELSE false END
+              ELSE true END) NOT VALID;
 
 COMMIT;

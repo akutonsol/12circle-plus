@@ -203,6 +203,6 @@ Deno.serve(async (req: Request) => {
     return json({ ok: true });
   } catch (e) {
     console.error('cancel-subscription error:', e);
-    return json({ error: String(e) }, 500);
+    return json({ error: 'The cancellation could not be completed. Please try again.' }, 500);   // WP3-A16
   }
 });

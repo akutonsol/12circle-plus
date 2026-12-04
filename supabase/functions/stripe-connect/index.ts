@@ -116,6 +116,6 @@ Deno.serve(async (req: Request) => {
     return json({ error: 'Unknown action' }, 400);
   } catch (e) {
     console.error('stripe-connect error:', e);
-    return json({ error: String(e) }, 500);
+    return json({ error: 'Payments setup could not be completed. Please try again.' }, 500);   // WP3-A16
   }
 });

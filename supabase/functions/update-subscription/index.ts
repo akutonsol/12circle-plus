@@ -39,7 +39,7 @@ Deno.serve(async (req: Request) => {
     if (!user) return json({ error: 'Unauthorized' }, 401);
 
     const { newKind } = await req.json() as { newKind: 'self_guided' | 'ai_guided' };
-    const newPrice = PRICE_IDS[newKind];
+    const newPrice = Object.hasOwn(PRICE_IDS, newKind) ? PRICE_IDS[newKind] : undefined;   // WP3-A16
     if (!newPrice) return json({ error: 'Unknown membership tier' }, 400);
 
     const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
@@ -102,6 +102,6 @@ Deno.serve(async (req: Request) => {
     return json({ ok: true });
   } catch (e) {
     console.error('update-subscription error:', e);
-    return json({ error: String(e) }, 500);
+    return json({ error: 'The membership could not be changed. Please try again.' }, 500);   // WP3-A16
   }
 });

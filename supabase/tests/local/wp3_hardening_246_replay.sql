@@ -9,6 +9,9 @@
 --                      undecided), an admin approves and a content editor publishes (controls);
 --                      INFO EX-R1 measures the residual: a coach-role signup still publishes
 --   AC01-AC04  WP3-A4  admin_role_capabilities changes (insert, delete, update) are audited
+--   PS01-PS05  WP3-A12 the commission rate is a number in [0, 1]
+--   NK01       WP3-A15 pin: exercise_name_key keeps member EXECUTE (revoking it broke publishing)
+--   MJ01-MJ02  RR-2    the Edge .mjs RPC call sites are executable by their caller role, and only it
 --   RN01-RN07  WP3-A9 / RR-1  a support-holding coach renames another member only through the audited
 --                      RPC; the RPC's own checks and self-rename unchanged (controls)
 -- On 000-245 the AU01/AU02, RC01-RC03, EX01/EX02/EX04, AC01/AC02 and RN01 rows FAIL (the defects); on
@@ -213,6 +216,40 @@ begin
     'and changing one (UPDATE): '||r);
   r := pg_temp.run_as(C2, $$insert into public.admin_role_capabilities(admin_role, area, verb) values ('support', 'Users', 'manage')$$);
   perform pg_temp.ok('AC03', r not like 'ok%' or r = 'ok/n=0', 'control: a member still cannot write the matrix: '||r);
+
+  -- ── WP3-A12 · the commission rate is a number in [0, 1] (written as the admin app does) ───
+  r := pg_temp.run_as(AD, $$insert into public.platform_settings(key, value) values ('marketplace_commission_rate', '-0.0500')
+         on conflict (key) do update set value = excluded.value$$);
+  perform pg_temp.ok('PS01', r like '23514:%', 'a negative commission rate is refused: '||r);
+  r := pg_temp.run_as(AD, $$insert into public.platform_settings(key, value) values ('marketplace_commission_rate', '1.5000')
+         on conflict (key) do update set value = excluded.value$$);
+  perform pg_temp.ok('PS02', r like '23514:%', 'a rate above 1 is refused: '||r);
+  r := pg_temp.run_as(AD, $$insert into public.platform_settings(key, value) values ('marketplace_commission_rate', 'ten percent')
+         on conflict (key) do update set value = excluded.value$$);
+  perform pg_temp.ok('PS03', r like '23514:%', 'a non-number is refused: '||r);
+  r := pg_temp.run_as(AD, $$insert into public.platform_settings(key, value) values ('marketplace_commission_rate', '0.1250')
+         on conflict (key) do update set value = excluded.value$$);
+  perform pg_temp.ok('PS04', r = 'ok/n=1', 'control: the app''s own shape (0.1250) is accepted: '||r);
+  r := pg_temp.run_as(AD, $$insert into public.platform_settings(key, value) values ('w246_other_setting', 'any text')
+         on conflict (key) do update set value = excluded.value$$);
+  perform pg_temp.ok('PS05', r = 'ok/n=1', 'control: other settings are untouched by the rule: '||r);
+
+  -- ── WP3-A15 · exercise_name_key KEEPS member EXECUTE (a revoke broke publishing) ──────────
+  perform pg_temp.ok('NK01', has_function_privilege('authenticated', 'public.exercise_name_key(text)'::regprocedure, 'EXECUTE'),
+    'pin: members keep EXECUTE on the pure exercise_name_key -- a global+approved insert evaluates it under the member''s role (WP3-A15 not applied)');
+
+  -- ── RR-2 (SQL side) · every Edge .mjs RPC call site is executable by the role that calls it ─
+  perform pg_temp.ok('MJ01', (select bool_and(fn_ok) from (select bool_or(has_function_privilege(c.rl, p.oid, 'EXECUTE')) fn_ok
+      from (values ('record_checkout_outcome','service_role'), ('activate_paid_relationship','service_role'),
+                   ('event_seats_left','service_role'), ('notify_once','service_role'),
+                   ('enqueue_weekly_checkin_reminders','service_role'), ('client_plan','authenticated')) c(fn, rl)
+      left join pg_proc p on p.proname = c.fn and p.pronamespace = 'public'::regnamespace
+      group by c.fn) t),
+    'the six RPCs called from .mjs modules (checkout_fulfilment, plan_gate, notify, reminders) are executable by their caller role');
+  perform pg_temp.ok('MJ02', not (select bool_or(has_function_privilege('authenticated', p.oid, 'EXECUTE'))
+      from pg_proc p where p.pronamespace = 'public'::regnamespace
+       and p.proname in ('record_checkout_outcome','activate_paid_relationship','notify_once','enqueue_weekly_checkin_reminders')),
+    'and the service-only ones are not executable by members');
 
   -- ── WP3-A9 / RR-1 · a support-holding coach renames only through the audited RPC ─────────
   r := pg_temp.run_as(K, format($$update public.user_profiles set first_name = 'Hacked' where id = %L$$, C));
