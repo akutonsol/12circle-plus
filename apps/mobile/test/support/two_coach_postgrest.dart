@@ -94,6 +94,18 @@ class TwoCoachPostgrest extends TwoMemberPostgrest {
       return _json(
           {'message': 'refused SECRET_TABLE', 'code': 'XX000'}, 500, request);
     }
+    // createSignedUrlsResult: one POST naming many paths; each is signed or
+    // refused on its own, as the storage API answers (R3-19).
+    if (request.method == 'POST' && path.endsWith('/object/sign/progress-photos')) {
+      final raw = request is http.Request ? request.body : '';
+      final paths = ((jsonDecode(raw) as Map)['paths'] as List).cast<String>();
+      return _json([
+        for (final p in paths)
+          photos.any(p.endsWith)
+              ? {'path': p, 'signedURL': '/object/sign/progress-photos/$p?token=t', 'error': null}
+              : {'path': p, 'signedURL': null, 'error': 'Either the object does not exist or you do not have access to it'},
+      ], 200, request);
+    }
     if (path.contains('/object/sign/') && photos.any(path.endsWith)) {
       return _json({'signedURL': '${path.split('/storage/v1').last}?token=t'},
           200, request);
