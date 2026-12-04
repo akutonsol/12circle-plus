@@ -7,6 +7,7 @@ import 'models/workout_log_model.dart';
 import 'workout_session_store.dart' show requireWorkoutOwner;
 import '../../dashboard/domain/workout_streak.dart';
 import '../domain/workout_day.dart';
+import '../domain/exercise_identity.dart';
 
 class WorkoutService {
   /// [owner]: the member whose live workout this instance writes for. Null for
@@ -315,6 +316,31 @@ class WorkoutService {
     }
   }
 
+  // ── Exercise identity (OD-34 foundation, migration 227) ───────────────────
+  //
+  // Records, progress and the logged-exercise list group sets by the library
+  // key `library_exercise_id` where a row has one (exercise_identity.dart).
+  // The column exists from migration 227 on; against a database without it the
+  // read is repeated without the column and every row groups by name, exactly
+  // as before -- so this app works on either side of the migration.
+
+  /// True for PostgREST's "that column does not exist" (42703 / PGRST204).
+  static bool isMissingKeyColumn(Object e) =>
+      e is PostgrestException &&
+      (e.code == '42703' || e.code == 'PGRST204') &&
+      e.message.contains(kLibraryExerciseId);
+
+  Future<List<Map<String, dynamic>>> _readWithKey(
+      String cols,
+      PostgrestTransformBuilder<PostgrestList> Function(String cols) query) async {
+    try {
+      return await readAllRows(() => query('$cols, $kLibraryExerciseId'));
+    } catch (e) {
+      if (!isMissingKeyColumn(e)) rethrow;
+      return await readAllRows(() => query(cols));
+    }
+  }
+
   // ── Progression data for a single exercise ────────────────────────────────
 
   /// Returns list of {date, max_weight, total_volume, sets_count} sorted by date asc.
@@ -332,18 +358,49 @@ class WorkoutService {
     final uid = _uid;
     if (uid == null) return [];
     try {
-      // Every set, not the first 1000 (C-APP-04).
-      final rows = await readAllRows(() => _supabase
+      // Every set, not the first 1000 (C-APP-04). The exercise is the name's
+      // identity (227): its keyed sets under any spelling, plus unkeyed sets
+      // of a name logged under that key -- see exercise_identity.dart.
+      const cols = 'id, exercise_name, weight_kg, reps, logged_at';
+      // Explicit direction — the default is descending. The rows are
+      // regrouped by date and re-sorted below, so this only makes the
+      // stated "sorted by date asc" contract true of the query as well.
+      PostgrestFilterBuilder<PostgrestList> base(String c) => _supabase
           .from('workout_set_logs')
-          .select('weight_kg, reps, logged_at')
+          .select(c)
           .eq('user_id', uid)
-          .eq('completed', true)
+          .eq('completed', true);
+      final byName = await _readWithKey(cols, (c) => base(c)
           .eq('exercise_name', exerciseName)
-          // Explicit direction — the default is descending. The rows are
-          // regrouped by date and re-sorted below, so this only makes the
-          // stated "sorted by date asc" contract true of the query as well.
           .order('logged_at', ascending: true)
           .order('id', ascending: true));
+      final keys = <String>{
+        for (final r in byName)
+          if (libraryKeyOf(r) != null) libraryKeyOf(r)!,
+      };
+      final all = <Map<String, dynamic>>[...byName];
+      final seen = <String>{
+        for (final r in byName)
+          if (r['id'] != null) '${r['id']}',
+      };
+      if (keys.isNotEmpty) {
+        final byKey = await readAllRows(() => base('$cols, $kLibraryExerciseId')
+            .inFilter(kLibraryExerciseId, keys.toList())
+            .order('id', ascending: true));
+        final names = {for (final r in byKey) r['exercise_name'] as String? ?? ''}
+          ..remove(exerciseName);
+        final legacy = names.isEmpty
+            ? const <Map<String, dynamic>>[]
+            : await readAllRows(() => base('$cols, $kLibraryExerciseId')
+                .inFilter('exercise_name', names.toList())
+                .isFilter(kLibraryExerciseId, null)
+                .order('id', ascending: true));
+        for (final r in [...byKey, ...legacy]) {
+          if (r['id'] == null || seen.add('${r['id']}')) all.add(r);
+        }
+      }
+      // No key among them: the name's own rows, exactly as before 227.
+      final rows = keys.isEmpty ? byName : rowsOfExercise(all, exerciseName);
       final grouped = <String, Map<String, dynamic>>{};
       for (final row in rows) {
         // The member's own day (#81's rule): the first ten characters are the
@@ -372,15 +429,15 @@ class WorkoutService {
     final uid = _uid;
     if (uid == null) return [];
     try {
-      final rows = await readAllRows(() => _supabase
+      // One entry per exercise (227): two spellings of one keyed exercise
+      // are listed once, under the name used most.
+      final rows = await _readWithKey('exercise_name', (c) => _supabase
           .from('workout_set_logs')
-          .select('exercise_name')
+          .select(c)
           .eq('user_id', uid)
           .eq('completed', true)
           .order('id', ascending: true));
-      final names = rows.map((r) => r['exercise_name'] as String? ?? '').toSet().toList();
-      names.sort();
-      return names;
+      return loggedExerciseNamesByIdentity(rows);
     } catch (e, st) {
       reportError('WorkoutService.getLoggedExerciseNames', e, st);
       rethrow;
@@ -477,24 +534,16 @@ class WorkoutService {
     final uid = _uid;
     if (uid == null) return [];
     try {
-      // Every confirmed set, not an arbitrary first 1000 (C-APP-04).
-      final rows = await readAllRows(() => _supabase
+      // Every confirmed set, not an arbitrary first 1000 (C-APP-04); one
+      // record per exercise by its library key where it has one (227).
+      final rows = await _readWithKey('exercise_name, weight_kg, reps', (c) => _supabase
           .from('workout_set_logs')
-          .select('exercise_name, weight_kg, reps')
+          .select(c)
           .eq('user_id', uid)
           .eq('completed', true)
           .gt('weight_kg', 0)
           .order('id', ascending: true));
-      final prs = <String, Map<String, dynamic>>{};
-      for (final row in rows) {
-        final name = row['exercise_name'] as String;
-        final weight = (row['weight_kg'] as num).toDouble();
-        if (!prs.containsKey(name) || weight > (prs[name]!['weight_kg'] as double)) {
-          prs[name] = {'exercise_name': name, 'weight_kg': weight, 'reps': row['reps']};
-        }
-      }
-      return prs.values.toList()
-        ..sort((a, b) => (b['weight_kg'] as double).compareTo(a['weight_kg'] as double));
+      return personalRecordsByIdentity(rows);
     } catch (e, st) {
       reportError('WorkoutService.getPersonalRecords', e, st);
       rethrow;
@@ -533,23 +582,14 @@ class WorkoutService {
 
   Future<List<Map<String, dynamic>>> getClientPersonalRecords(String clientId) async {
     try {
-      final rows = await readAllRows(() => _supabase
+      final rows = await _readWithKey('exercise_name, weight_kg, reps', (c) => _supabase
           .from('workout_set_logs')
-          .select('exercise_name, weight_kg, reps')
+          .select(c)
           .eq('user_id', clientId)
           .eq('completed', true)
           .gt('weight_kg', 0)
           .order('id', ascending: true));
-      final prs = <String, Map<String, dynamic>>{};
-      for (final row in rows) {
-        final name = row['exercise_name'] as String;
-        final weight = (row['weight_kg'] as num).toDouble();
-        if (!prs.containsKey(name) || weight > (prs[name]!['weight_kg'] as double)) {
-          prs[name] = {'exercise_name': name, 'weight_kg': weight, 'reps': row['reps']};
-        }
-      }
-      return prs.values.toList()
-        ..sort((a, b) => (b['weight_kg'] as double).compareTo(a['weight_kg'] as double));
+      return personalRecordsByIdentity(rows);
     } catch (e, st) {
       reportError('WorkoutService.getClientPersonalRecords', e, st);
       rethrow;

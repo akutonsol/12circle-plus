@@ -10,6 +10,7 @@ import '../domain/custom_exercise_provider.dart';
 import '../data/exercise_database_service.dart';
 import '../data/custom_exercise_service.dart';
 import '../data/models/exercise_detail_model.dart';
+import '../domain/library_merge.dart';
 
 class _C {
   static const bg                   = Color(0xFF0E0E0F);
@@ -88,17 +89,16 @@ class _ExerciseDatabaseScreenState extends ConsumerState<ExerciseDatabaseScreen>
     final myAsync     = ref.watch(myExercisesProvider);
     final globalAsync = ref.watch(globalApprovedExercisesProvider);
 
-    final custom = [
+    final custom = <ExerciseDetail>[
       ...myAsync.whenOrNull(data: (d) => d) ?? [],
       ...globalAsync.whenOrNull(data: (d) => d) ?? [],
     ];
 
-    // Deduplicate by id (custom may overlap global approved)
-    final seenIds = <String>{};
-    final allExercises = <ExerciseDetail>[];
-    for (final ex in [...builtIn, ...custom]) {
-      if (seenIds.add(ex.id)) allExercises.add(ex);
-    }
+    // Deduplicate by id (custom may overlap global approved); what happens to
+    // a built-in exercise the library also has is OD-34 (library_merge.dart).
+    final allExercises = mergeExerciseLists(
+        first: builtIn, second: custom,
+        builtInIds: {for (final e in builtIn) e.id});
 
     final muscleGroups  = _service.getMuscleGroups();
     final equipmentList = _service.getEquipmentList();

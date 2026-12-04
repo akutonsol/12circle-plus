@@ -1,0 +1,11 @@
+generator_name,used_in,status
+Barbell Squat,full_body/gym,NO LIBRARY ROW (owner: add a reviewed row, map to an existing one, or rename)
+Bench Press,full_body/gym push/gym upper/gym,NO LIBRARY ROW (owner: add a reviewed row, map to an existing one, or rename)
+Bent-Over Row,full_body/gym pull/gym upper/gym,NO LIBRARY ROW (owner: add a reviewed row, map to an existing one, or rename)
+Bicep Curl,pull/gym pull/home upper/gym upper/home,NO LIBRARY ROW (owner: add a reviewed row, map to an existing one, or rename)
+Bodyweight Squat,other/gym other/home,NO LIBRARY ROW (owner: add a reviewed row, map to an existing one, or rename)
+Calf Raise,legs/home lower/home,NO LIBRARY ROW (owner: add a reviewed row, map to an existing one, or rename)
+Dip,push/home upper/home,NO LIBRARY ROW (owner: add a reviewed row, map to an existing one, or rename)
+Incline DB Press,push/gym,NO LIBRARY ROW (owner: add a reviewed row, map to an existing one, or rename)
+Leg Curl,legs/gym lower/gym,NO LIBRARY ROW (owner: add a reviewed row, map to an existing one, or rename)
+Single-Leg RDL,legs/home lower/home,NO LIBRARY ROW (owner: add a reviewed row, map to an existing one, or rename)

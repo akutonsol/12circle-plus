@@ -1,0 +1,50 @@
+raw_value,primary_muscles_rows,secondary_muscles_rows,muscle_group_rows,proposed_value,rule,note
+Abs,31,6,30,rectus_abdominis,synonym,"REVIEW: or keep ""abs"" as the client-facing word"
+Adductors,13,4,10,adductors,spelling_only,
+Ankles,0,1,0,ankles,non_muscle,REVIEW: joint (mobility target)
+Arms,0,3,0,arms,umbrella,REVIEW: region; split into biceps/triceps/forearms
+Back,12,8,8,back,umbrella,"REVIEW: region, not a muscle; split into lats/mid_back/upper_back/lower_back per exercise"
+biceps,0,1,0,biceps,spelling,"case/underscore variant of ""Biceps"""
+Biceps,18,43,17,biceps,spelling_only,
+Calves,29,40,26,calves,spelling_only,
+Chest,37,13,33,chest,spelling_only,
+core,1,0,0,core,spelling,"case/underscore variant of ""Core"""
+Core,55,100,30,core,umbrella,REVIEW: region; abs/obliques/lower_back exist
+Diaphragm,5,0,5,diaphragm,spelling_only,
+Feet,1,0,1,feet,region,REVIEW: intrinsic foot muscles
+Forearms,8,13,7,forearms,spelling_only,
+Front Delts,5,1,5,front_delts,spelling_only,
+Full Body,11,0,13,full_body,umbrella,"REVIEW: keep as a category, not a muscle"
+Glutes,163,50,75,glutes,spelling_only,
+grip,1,0,1,forearms,spelling,"case/underscore variant of ""Grip"""
+Grip,7,6,1,forearms,synonym,REVIEW: grip is a capacity of the forearm flexors; or keep as a tag
+Hamstrings,50,54,36,hamstrings,spelling_only,
+Hip Flexors,24,27,18,hip_flexors,spelling_only,
+It Band,2,0,2,it_band,non_muscle,"REVIEW: fascia, not a muscle (mobility target)"
+Lats,39,17,35,lats,spelling_only,
+Legs,14,11,9,legs,umbrella,REVIEW: region; split into quadriceps/hamstrings/glutes/calves per exercise
+Lower Back,9,18,3,lower_back,spelling_only,
+Lower Chest,2,0,2,chest,sub_region,"REVIEW: merge into chest, or keep sub-region"
+Lower Traps,2,0,2,traps,sub_region,"REVIEW: merge into traps, or keep sub-region"
+Mid Back,16,7,16,mid_back,spelling_only,
+mid_back,1,0,1,mid_back,spelling,"case/underscore variant of ""Mid Back"""
+Neck,2,0,2,neck,spelling_only,
+Obliques,27,3,24,obliques,spelling_only,
+Quadriceps,108,33,86,quadriceps,spelling_only,
+Rear Delts,10,8,10,rear_delts,spelling_only,
+rear_delts,1,1,1,rear_delts,spelling,"case/underscore variant of ""Rear Delts"""
+Rotator Cuff,3,0,3,rotator_cuff,spelling_only,
+Serratus,2,0,2,serratus_anterior,synonym,anatomical full name
+shoulders,1,1,1,shoulders,spelling,"case/underscore variant of ""Shoulders"""
+Shoulders,80,71,55,shoulders,umbrella,REVIEW: region; front_delts/side_delts/rear_delts exist
+Side Delts,6,0,6,side_delts,spelling_only,
+Spine,1,0,1,spine,non_muscle,REVIEW: skeletal (mobility target)
+Thoracic Spine,6,1,4,thoracic_spine,non_muscle,REVIEW: skeletal (mobility target)
+Tibialis,3,2,3,tibialis_anterior,synonym,anatomical full name
+traps,0,1,0,traps,spelling,"case/underscore variant of ""Traps"""
+Traps,13,25,9,traps,spelling_only,
+triceps,0,1,0,triceps,spelling,"case/underscore variant of ""Triceps"""
+Triceps,20,61,19,triceps,spelling_only,
+Upper Back,5,14,4,upper_back,spelling_only,
+Upper Chest,5,0,5,chest,sub_region,"REVIEW: merge into chest, or keep sub-region"
+upper_back,0,1,0,upper_back,spelling,"case/underscore variant of ""Upper Back"""
