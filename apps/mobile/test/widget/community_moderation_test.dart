@@ -12,7 +12,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 // OD-33 / D-APP-3 · the community "…" menus. The "…" on a post was a no-op:
 // there was no way to report a post or a member, block an author, or delete
 // one's own post or comment (App Store guideline 1.2). The real CommunityScreen
-// and PostCard against a fake PostgREST that answers as migrations 220/221 do.
+// and PostCard against a fake PostgREST that answers as migrations 233/234 do.
 //
 // HOW TO SEE IT FAIL: put back c2bf035's post_card.dart (`onPressed: () {}`):
 // every test that opens a menu finds no "Report post" / "Delete post".
@@ -66,7 +66,7 @@ class _MemoryStore extends GotrueAsyncStorage {
   Future<void> removeItem({required String key}) async => _m.remove(key);
 }
 
-/// The server as 220/221 leave it, from this member's side.
+/// The server as 233/234 leave it, from this member's side.
 class _Server extends http.BaseClient {
   late List<Map<String, Object?>> posts;
   late List<Map<String, Object?>> comments;
@@ -77,7 +77,7 @@ class _Server extends http.BaseClient {
   /// What report_community_content answers: 'created', 'duplicate' or 'error'.
   String reportAnswer = 'created';
 
-  /// When true, a new comment is refused as 220's "comment on a readable post".
+  /// When true, a new comment is refused as 233's "comment on a readable post".
   bool commentsRefused = false;
 
   void reset() {

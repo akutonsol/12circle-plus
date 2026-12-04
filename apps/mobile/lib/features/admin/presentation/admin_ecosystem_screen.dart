@@ -379,7 +379,7 @@ class _ReportRow extends ConsumerWidget {
     final destructive = state != null;
     // OD-33 · a hide states why: 170 refuses a hide without a reason, and the queue
     // used to send none, so every hide from here was refused. The reason is written to
-    // the post and to the append-only moderation trail (221), never shown to members.
+    // the post and to the append-only moderation trail (234), never shown to members.
     final reason = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
@@ -447,7 +447,7 @@ class _ReportRow extends ConsumerWidget {
     if (ok != true) return;
     final svc = ref.read(adminMetricsServiceProvider);
     try {
-      // ONE call (221): the content change and the closing of every open report on
+      // ONE call (234): the content change and the closing of every open report on
       // it land together or not at all.
       await svc.actOnReports(report.targetType!, report.targetId!,
           destructive ? 'hide' : 'dismiss',

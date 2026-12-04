@@ -220,7 +220,7 @@ class LiveCommunityService {
     }
   }
 
-  // ── OD-33 · report, block, delete own (migrations 220/221) ─────────────────
+  // ── OD-33 · report, block, delete own (migrations 233/234) ─────────────────
 
   /// Reports a post, a comment or a member, as the signed-in member. Idempotent
   /// while a report is open: a second report of the same thing answers

@@ -1,11 +1,11 @@
--- Migration 221. Community moderation queue and its append-only trail (OD-33 / D-APP-3).
+-- Migration 234. Community moderation queue and its append-only trail (OD-33 / D-APP-3).
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["221"]. Owner gate: OD-33, applied with 220.
+-- environments.qa.pending["234"]. Owner gate: OD-33, applied with 233.
 --
 -- DEPENDS ON (by number): 156 (admin_can), 170 (content_reports, admin_moderate_content,
--- admin_resolve_report), 220 (deleted_at, content_reports.resolution / resolution_note /
--- target_author_id / target_snapshot / reason_code). 221 refuses to apply without 220.
+-- admin_resolve_report), 233 (deleted_at, content_reports.resolution / resolution_note /
+-- target_author_id / target_snapshot / reason_code). 234 refuses to apply without 233.
 --
 -- WHO MAY MODERATE IS NOT DECIDED HERE. It is the EXISTING Admin layer: reading the queue and the
 -- trail needs admin_can('Community','view'), acting needs admin_can('Community','update')
@@ -17,7 +17,7 @@
 --      that EVERY path is recorded, including 170's admin_moderate_content and
 --      admin_resolve_report called directly:
 --        content_hidden / content_removed / content_restored  (moderation_state changed)
---        content_deleted_by_author                            (deleted_at set, 220)
+--        content_deleted_by_author                            (deleted_at set, 233)
 --        content_hard_deleted                                 (row deleted: hard-delete mode only)
 --        report_resolved                                      (a report closed; with resolution)
 --      actor (auth.uid(), NULL on the service path), target, the content's author (subject),
@@ -29,7 +29,7 @@
 --   2. admin_moderation_queue(limit) -- the OPEN reports grouped by target, oldest first, with
 --      the context a moderator needs: how many open reports, the reporters' categories and words
 --      (never the reporters' identities), the content's author, its current state, its current
---      text and the text as first reported (220's snapshot). Community/view.
+--      text and the text as first reported (233's snapshot). Community/view.
 --   3. admin_act_on_reports(target_type, target_id, action, reason) -- ONE atomic call:
 --        dismiss : the content is left as it is; every open report on it is closed 'dismissed'
 --        hide    : admin_moderate_content(..., 'hidden', reason) -- reason REQUIRED (170) -- and
@@ -64,7 +64,7 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM pg_attribute
                      WHERE attrelid = 'public.community_posts'::regclass
                        AND attname = 'deleted_at' AND NOT attisdropped) THEN
-    RAISE EXCEPTION '221 requires migration 220 (content_reports.resolution_note, deleted_at)';
+    RAISE EXCEPTION '234 requires migration 233 (content_reports.resolution_note, deleted_at)';
   END IF;
 END
 $pre$;
@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS public.moderation_actions (
 );
 
 COMMENT ON TABLE public.moderation_actions IS
-  '221 · APPEND-ONLY moderation trail, written by triggers on community_posts, post_comments '
+  '234 · APPEND-ONLY moderation trail, written by triggers on community_posts, post_comments '
   'and content_reports. UPDATE/DELETE/TRUNCATE refused for every role. Readable by the Admin '
   'layer (Community/view) only. Retention: owner (NEW-MOD-RETENTION).';
 
@@ -256,7 +256,7 @@ REVOKE ALL ON FUNCTION public.admin_moderation_queue(integer) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.admin_moderation_queue(integer) TO authenticated;
 
 COMMENT ON FUNCTION public.admin_moderation_queue(integer) IS
-  '221 · the OPEN reports grouped by target, oldest first, with context. Community/view. The '
+  '234 · the OPEN reports grouped by target, oldest first, with context. Community/view. The '
   'reporters are never named. reason_codes stay empty until the owner activates a list '
   '(CAP-1-REASON).';
 
@@ -324,7 +324,7 @@ REVOKE ALL ON FUNCTION public.admin_act_on_reports(text, uuid, text, text) FROM 
 GRANT EXECUTE ON FUNCTION public.admin_act_on_reports(text, uuid, text, text) TO authenticated;
 
 COMMENT ON FUNCTION public.admin_act_on_reports(text, uuid, text, text) IS
-  '221 · dismiss | hide | restore a reported target and close every open report on it, in one '
+  '234 · dismiss | hide | restore a reported target and close every open report on it, in one '
   'transaction. Community/update. hide needs a reason (170). Returns the number of reports '
   'closed. Every step is recorded in moderation_actions by trigger.';
 

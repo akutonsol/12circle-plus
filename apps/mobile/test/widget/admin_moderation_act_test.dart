@@ -13,7 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 // a hide without one ("hiding or removing content requires a reason"), so every
 // Hide from the app was refused; and it was two calls (moderate, then resolve),
 // so a partial failure could leave content hidden with its report still open.
-// Now: Hide asks for a reason and sends ONE call, admin_act_on_reports (221).
+// Now: Hide asks for a reason and sends ONE call, admin_act_on_reports (234).
 //
 // HOW TO SEE IT FAIL: put back c2bf035's admin_ecosystem_screen.dart -- there
 // is no reason field, and actOnReports is never called.

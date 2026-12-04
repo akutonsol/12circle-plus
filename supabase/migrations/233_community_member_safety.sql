@@ -1,18 +1,18 @@
--- Migration 220. Community member safety: report, block, delete own content (OD-33 / D-APP-3).
+-- Migration 233. Community member safety: report, block, delete own content (OD-33 / D-APP-3).
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["220"]. Owner gate: OD-33 (App Store guideline 1.2 needs report +
+-- environments.qa.pending["233"]. Owner gate: OD-33 (App Store guideline 1.2 needs report +
 -- block for user-generated content). Every POLICY value below is a neutral mechanism or a
 -- clearly-labelled DRAFT; none is an owner decision taken here.
 --
 -- DEPENDS ON (by number): 001 (community_posts, post_comments, post_reactions, notifications),
 -- 156 (admin_can and the Admin layer's Community read arms), 170 (moderation_state,
 -- content_reports, admin_moderate_content), 209 (notifications.actor_id, set server-side by
--- trg_notifications_member_insert). 220 refuses to apply without 170 and 209.
+-- trg_notifications_member_insert). 233 refuses to apply without 170 and 209.
 --
 -- WHAT IT CHANGES
 --   1. Server-owned columns. A member's own posts/comments are "users manage own ..." FOR ALL
---      (001), so before 220 an author could UPDATE moderation_state back to 'visible' (undo a
+--      (001), so before 233 an author could UPDATE moderation_state back to 'visible' (undo a
 --      moderator's hide), forge moderated_by/moderated_at, or INSERT a pre-moderated row.
 --      A BEFORE INSERT/UPDATE trigger now refuses any member write to moderation_state,
 --      moderated_by, moderated_at, moderation_reason or deleted_at (and a comment's post_id).
@@ -63,7 +63,7 @@
 -- post -- CAP-1-1), the Admin layer's read arms (156), 209's notification templates, any
 -- coaching, messaging or SEC-R3 object.
 --
--- ROLLBACK (no data is rewritten by 220; rows it adds can be kept or dropped):
+-- ROLLBACK (no data is rewritten by 233; rows it adds can be kept or dropped):
 --   DROP FUNCTION public.report_community_content(text, uuid, text, text);
 --   DROP FUNCTION public.delete_own_community_content(text, uuid);
 --   DROP TRIGGER trg_content_reports_file ON public.content_reports; DROP FUNCTION public.content_reports_file();
@@ -84,12 +84,12 @@ BEGIN
                     AND attname = 'moderation_state' AND NOT attisdropped)
      OR to_regclass('public.content_reports') IS NULL
      OR to_regprocedure('public.admin_moderate_content(text,uuid,text,text)') IS NULL THEN
-    RAISE EXCEPTION '220 requires migration 170 (moderation_state, content_reports, admin_moderate_content)';
+    RAISE EXCEPTION '233 requires migration 170 (moderation_state, content_reports, admin_moderate_content)';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_attribute
                   WHERE attrelid = 'public.notifications'::regclass
                     AND attname = 'actor_id' AND NOT attisdropped) THEN
-    RAISE EXCEPTION '220 requires migration 209 (notifications.actor_id)';
+    RAISE EXCEPTION '233 requires migration 209 (notifications.actor_id)';
   END IF;
 END
 $pre$;
@@ -107,7 +107,7 @@ REVOKE ALL ON FUNCTION public.community_delete_mode() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.community_delete_mode() TO authenticated;
 
 COMMENT ON FUNCTION public.community_delete_mode() IS
-  '220 · NEW-MOD-RETENTION switch. ''soft'' (default): an author''s delete sets deleted_at and '
+  '233 · NEW-MOD-RETENTION switch. ''soft'' (default): an author''s delete sets deleted_at and '
   'the row stays readable to the Admin layer only. ''hard'': the row is deleted. One line.';
 
 -- ── 2 · deleted_at ───────────────────────────────────────────────────────────────────────────
@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS public.community_blocks (
 );
 
 COMMENT ON TABLE public.community_blocks IS
-  '220 · a member''s own community block list. Hides the blocked member''s posts, comments and '
+  '233 · a member''s own community block list. Hides the blocked member''s posts, comments and '
   '''community'' notifications from the blocker. COMMUNITY ONLY: coaching, coaching '
   'notifications and messages are not filtered (NEW-MOD-BLOCK-SCOPE). The blocked member '
   'cannot read this table and is not told (NEW-MOD-BLOCK-NOTICE).';
@@ -304,7 +304,7 @@ REVOKE ALL ON FUNCTION public.delete_own_community_content(text, uuid) FROM PUBL
 GRANT EXECUTE ON FUNCTION public.delete_own_community_content(text, uuid) TO authenticated;
 
 COMMENT ON FUNCTION public.delete_own_community_content(text, uuid) IS
-  '220 · the author deletes their own post or comment. Soft (deleted_at) or hard per '
+  '233 · the author deletes their own post or comment. Soft (deleted_at) or hard per '
   'community_delete_mode(). Returns deleted | already_deleted. Not an Admin path: staff hide '
   'through admin_moderate_content (170), they do not delete.';
 
@@ -317,7 +317,7 @@ CREATE TABLE IF NOT EXISTS public.content_report_reasons (
 );
 
 COMMENT ON TABLE public.content_report_reasons IS
-  '220 · report reason categories. CAP-1-REASON is an OWNER decision (V5 §159). The seeded rows '
+  '233 · report reason categories. CAP-1-REASON is an OWNER decision (V5 §159). The seeded rows '
   'are a DRAFT and INACTIVE: members are offered only active rows, so today the app offers free '
   'text only, as 170 does. The owner activates/replaces the list by data, not by migration.';
 
@@ -356,7 +356,7 @@ ALTER TABLE public.content_reports DROP CONSTRAINT IF EXISTS content_reports_res
 ALTER TABLE public.content_reports ADD CONSTRAINT content_reports_resolution_check
   CHECK (resolution IS NULL OR resolution = ANY (ARRAY['dismissed'::text, 'hidden'::text, 'restored'::text]));
 
--- NOT VALID: rows filed before 220 are not re-judged; every new or changed row is.
+-- NOT VALID: rows filed before 233 are not re-judged; every new or changed row is.
 ALTER TABLE public.content_reports DROP CONSTRAINT IF EXISTS content_reports_reason_length;
 ALTER TABLE public.content_reports ADD CONSTRAINT content_reports_reason_length
   CHECK (reason IS NULL OR char_length(reason) <= 1000) NOT VALID;
@@ -434,7 +434,7 @@ CREATE TRIGGER trg_content_reports_file
 -- A report is never changed by its reporter after submission: still no UPDATE or DELETE grant
 -- (170). Members read only what they filed and its open/closed state, and insert only the five
 -- columns they supply. resolved_by, resolution, resolution_note, target_author_id and
--- target_snapshot are the moderators' (read through admin_moderation_queue, 221).
+-- target_snapshot are the moderators' (read through admin_moderation_queue, 234).
 REVOKE SELECT, INSERT ON TABLE public.content_reports FROM authenticated;
 GRANT SELECT (id, reporter_id, target_type, target_id, reason_code, reason, created_at, resolved_at)
   ON TABLE public.content_reports TO authenticated;
@@ -488,7 +488,7 @@ REVOKE ALL ON FUNCTION public.report_community_content(text, uuid, text, text) F
 GRANT EXECUTE ON FUNCTION public.report_community_content(text, uuid, text, text) TO authenticated;
 
 COMMENT ON FUNCTION public.report_community_content(text, uuid, text, text) IS
-  '220 · a member reports a post, comment or member. Idempotent while a report is open: '
+  '233 · a member reports a post, comment or member. Idempotent while a report is open: '
   'returns {status: created|duplicate, report_id}. Validation is the BEFORE INSERT trigger''s, '
   'so a direct insert is held to the same rules.';
 

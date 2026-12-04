@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Mutation check for migrations 220-221 against moderation_220_221_replay.sql. LOCAL ONLY.
+# Mutation check for migrations 233-234 against moderation_233_234_replay.sql. LOCAL ONLY.
 # Each mutant removes or weakens ONE guard in a throwaway copy of $QAX_DB (which must already be
-# built through 221): a policy/trigger is dropped or re-created permissive, or ONE pattern in a
+# built through 234): a policy/trigger is dropped or re-created permissive, or ONE pattern in a
 # function's live definition (pg_get_functiondef) is replaced -- the pattern must occur exactly
 # once or the mutant is reported NOT-APPLIED. The committed migration files are never re-applied
 # (re-applying the file would restore the guard and the mutant would survive vacuously).
@@ -12,7 +12,7 @@
 #   B07 (removing another's block) is held by the DELETE policy AND the SELECT policy, so MU25
 #   widens both.
 #
-#   QAX_DB=<db built through 221> moderation_220_221_mutations.sh
+#   QAX_DB=<db built through 234> moderation_233_234_mutations.sh
 #   exit 0 every mutant killed   1 a mutant survived or did not apply   2 a credential is set   3 no server
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,7 +20,7 @@ for v in QA_DB_URL QA_DIRECT_DB_URL QA_URL QA_SERVICE QA_ANON QA_SERVICE_ROLE_KE
   [[ -n "${!v:-}" ]] && { echo "refusing: $v is set" >&2; exit 2; }
 done
 PSQL=(psql -h 127.0.0.1 -p "${QAX_PGPORT:-55433}" -U postgres -X -tA -q)
-DB="${QAX_DB:?set QAX_DB to a replay built through 221}"; MUT="${DB}_mut_$$"
+DB="${QAX_DB:?set QAX_DB to a replay built through 234}"; MUT="${DB}_mut_$$"
 "${PSQL[@]}" -c 'select 1' postgres >/dev/null 2>&1 || { echo "NO-SERVER" >&2; exit 3; }
 trap '"${PSQL[@]}" -c "drop database if exists $MUT" postgres >/dev/null 2>&1' EXIT
 
@@ -94,7 +94,7 @@ for i in "${!NAMES[@]}"; do
   if ! err=$(printf '%s\n' "${SQLS[$i]}" | "${PSQL[@]}" -v ON_ERROR_STOP=1 "$MUT" 2>&1); then
     echo "NOT-APPLIED|$m|${err:0:160}"; bad=1; continue
   fi
-  out=$(QAX_DB=$MUT QAX_NO_W0=1 bash "$HERE/moderation_220_221_replay.sh" 2>&1)
+  out=$(QAX_DB=$MUT QAX_NO_W0=1 bash "$HERE/moderation_233_234_replay.sh" 2>&1)
   fails=" $(grep '^FAIL|' <<<"$out" | cut -d'|' -f2 | tr '\n' ' ')"
   missing=""
   for e in ${EXPECT[$i]}; do [[ "$fails" == *" $e "* ]] || missing+=" $e"; done

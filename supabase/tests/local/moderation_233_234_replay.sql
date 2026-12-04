@@ -1,4 +1,4 @@
--- Migrations 220-221 regression: community member safety (report, block, delete own content) and
+-- Migrations 233-234 regression: community member safety (report, block, delete own content) and
 -- the admin moderation queue with its append-only trail. OD-33 / D-APP-3.
 -- LOCAL REPLAY only (loopback scratch DB). One transaction, always ROLLED BACK.
 --
@@ -6,10 +6,10 @@
 -- layer is the EXISTING one (admin_role_assignments -> admin_can): ED holds content_editor
 -- (Community view + update), VW holds viewer (Community view only). Every refusal is checked by
 -- the table's state, not only by the error, and refusals have positive controls.
--- On 000-219 the rows for 220/221 behaviour FAIL (the reproduction: no delete, no block, an
+-- On 000-219 the rows for 233/234 behaviour FAIL (the reproduction: no delete, no block, an
 -- author can un-hide a moderated post, a member can file a pre-resolved report, a report can never
--- be re-filed, no queue, no trail). On 000-221 every row PASSes.
--- Every statement that names a 220/221 object runs inside a helper, so 000-219 replays to rows.
+-- be re-filed, no queue, no trail). On 000-234 every row PASSes.
+-- Every statement that names a 233/234 object runs inside a helper, so 000-219 replays to rows.
 -- Output: `PASS|id|detail` / `FAIL|id|detail` per assertion; `INFO|...` is measured, not judged.
 
 \set ON_ERROR_STOP off
@@ -143,7 +143,7 @@ select pg_temp.ok('G00', pg_temp.svc_run($$update public.community_posts
           set moderation_state='hidden', moderation_reason='fixture' where id={PA3}$$) = 'ok/n=1',
        'arranged: the service path still sets moderation_state (positive control for G01-G04)');
 
--- ═══ G · moderation and deletion columns are server-owned (220 §4) ═══════════════════════════
+-- ═══ G · moderation and deletion columns are server-owned (233 §4) ═══════════════════════════
 do $$ declare r text; s text; begin
   r := pg_temp.as_run('A', $q$update public.community_posts set moderation_state='visible' where id={PA3}$q$);
   s := pg_temp.svc_val($q$select moderation_state from public.community_posts where id={PA3}$q$);
@@ -177,7 +177,7 @@ do $$ declare r text; s text; begin
   perform pg_temp.ok('G07', r = 'ok/n=1', 'control: a member still posts (visible by default)|'||r);
 end $$;
 
--- ═══ D · delete own content: soft by default (220 §1/§5/§6) ════════════════════════════════
+-- ═══ D · delete own content: soft by default (233 §1/§5/§6) ════════════════════════════════
 do $$ declare r text; s text; a text; b text; c text; begin
   r := pg_temp.as_val('A', $q$select public.delete_own_community_content('post', {PA2})$q$);
   s := pg_temp.svc_val($q$select (deleted_at is not null)::text from public.community_posts where id={PA2}$q$);
@@ -224,7 +224,7 @@ do $$ declare r text; s text; a text; b text; c text; begin
     'a member cannot delete someone else''s comment|'||r||' untouched='||s);
 end $$;
 
--- ═══ B · block (220 §3/§5) ══════════════════════════════════════════════════════════════════
+-- ═══ B · block (233 §3/§5) ══════════════════════════════════════════════════════════════════
 -- A comments on B's post, so A may send B a 'community' notification (209, F2a).
 select pg_temp.ok('B00', pg_temp.as_run('A', $q$insert into public.notifications(recipient_id,type,title,body)
                    values ({B},'community','New Comment','Someone commented on your post.')$q$) = 'ok/n=1',
@@ -289,7 +289,7 @@ do $$ declare r text; s text; a text; b text; begin
     'unblocking restores the author''s posts and the kept notification|'||r||' post='||a||' notif='||b);
 end $$;
 
--- ═══ R · reports (220 §7/§8/§9) ═════════════════════════════════════════════════════════════
+-- ═══ R · reports (233 §7/§8/§9) ═════════════════════════════════════════════════════════════
 do $$ declare r text; s text; a text; b text; j jsonb; rid text; begin
   a := pg_temp.as_val('B', $q$select count(*) from public.content_report_reasons$q$);
   b := pg_temp.svc_val($q$select count(*) from public.content_report_reasons where not active$q$);
@@ -376,7 +376,7 @@ do $$ declare r text; s text; a text; b text; j jsonb; rid text; begin
   perform pg_temp.ok('R15', r like 'ERR:22023%', 'an author-deleted post cannot be reported (it is gone for members)|'||r);
 end $$;
 
--- ═══ M · the queue, the actions, the trail (221) ════════════════════════════════════════════
+-- ═══ M · the queue, the actions, the trail (234) ════════════════════════════════════════════
 do $$ declare r text; s text; a text; b text; n0 int; n1 int; begin
   r := pg_temp.as_val('B', $q$select count(*) from public.admin_moderation_queue()$q$);
   perform pg_temp.ok('M01', r like 'ERR:42501%', 'a member cannot read the moderation queue|'||r);
@@ -397,7 +397,7 @@ do $$ declare r text; s text; a text; b text; n0 int; n1 int; begin
   perform pg_temp.ok('M04', r like 'ERR:42501%' and s = 'visible/2', 'a role without Community/update cannot act|'||r||' '||s);
   r := pg_temp.as_val('VW', $q$select public.admin_act_on_reports('post', {PA1}, 'dismiss', 'x')$q$);
   s := pg_temp.svc_val($q$select count(*) from public.content_reports where target_id={PA1} and resolved_at is null$q$);
-  perform pg_temp.ok('M04b', r like 'ERR:42501%' and s = '2', 'a role without Community/update cannot dismiss either (221''s own gate, not only 170''s)|'||r||' open='||s);
+  perform pg_temp.ok('M04b', r like 'ERR:42501%' and s = '2', 'a role without Community/update cannot dismiss either (234''s own gate, not only 170''s)|'||r||' open='||s);
 
   r := pg_temp.as_val('ED', $q$select public.admin_act_on_reports('post', {PA1}, 'hide', '  ')$q$);
   s := pg_temp.svc_val($q$select moderation_state||'/'||(select count(*) from public.content_reports where target_id={PA1} and resolved_at is null) from public.community_posts where id={PA1}$q$);

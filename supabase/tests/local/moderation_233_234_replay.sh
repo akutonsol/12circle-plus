@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Runs moderation_220_221_replay.sql (community report / block / delete-own and the admin moderation
+# Runs moderation_233_234_replay.sql (community report / block / delete-own and the admin moderation
 # queue + append-only trail, every RLS rule as the real role) against a LOOPBACK scratch replay,
-# plus two refusal rows (W0a/W0b: 220/221 refuse to apply without their prerequisites and create
+# plus two refusal rows (W0a/W0b: 233/234 refuse to apply without their prerequisites and create
 # nothing). LOCAL EVIDENCE ONLY. Refuses any non-loopback target and any QA/production credential.
 #
-#   moderation_220_221_replay.sh              run against an existing replay ($QAX_DB, default lr)
-#   moderation_220_221_replay.sh --build NNN  first (re)build $QAX_DB from shim.sql + migrations 000-NNN
-#                                             (219 = pre-fix: the FAIL rows are the defects; 221 = post-fix)
+#   moderation_233_234_replay.sh              run against an existing replay ($QAX_DB, default lr)
+#   moderation_233_234_replay.sh --build NNN  first (re)build $QAX_DB from shim.sql + migrations 000-NNN
+#                                             (219 = pre-fix: the FAIL rows are the defects; 234 = post-fix)
 #   QAX_SKIP="185"                            with --build, leave these versions out
 #   QAX_EXTRA="a.sql b.sql"                   with --build, apply these files after the migrations
 #   QAX_NO_W0=1                               skip the W0 rows (the mutation runner uses this)
@@ -24,7 +24,7 @@ DB="${QAX_DB:-lr}"
 "${PSQL[@]}" -c 'select 1' postgres >/dev/null 2>&1 || { echo "NO-SERVER|127.0.0.1 unreachable" >&2; exit 3; }
 
 if [[ "${1:-}" == "--build" ]]; then
-  through="${2:?--build needs a migration version, e.g. 221}"
+  through="${2:?--build needs a migration version, e.g. 234}"
   "${PSQL[@]}" -c "drop database if exists $DB" -c "create database $DB" postgres >/dev/null
   "${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$HERE/shim.sql" "$DB" >/dev/null 2>&1 || { echo "BUILD|shim.sql failed" >&2; exit 7; }
   "${PSQL[@]}" -v ON_ERROR_STOP=1 "$DB" >/dev/null <<'SQL' || { echo "BUILD|default privileges failed" >&2; exit 7; }
@@ -46,41 +46,41 @@ SQL
   echo "BUILT|$DB = shim + platform default privileges + migrations 000-$through${skipped:+ minus$skipped}${QAX_EXTRA:+ + $QAX_EXTRA}"
 fi
 
-out=$("${PSQL[@]}" -f "$HERE/moderation_220_221_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
+out=$("${PSQL[@]}" -f "$HERE/moderation_233_234_replay.sql" "$DB" 2>&1) || { echo "PSQL-ERROR" >&2; exit 5; }
 if grep -q 'ERROR' <<<"$out"; then grep 'ERROR' <<<"$out" | head -5 >&2; echo "PSQL-ERROR|a statement outside the helpers failed" >&2; exit 5; fi
 res=$(printf '%s\n' "$out" | grep -E '^(PASS|FAIL|INFO)\|' || true)
 
 if [[ -z "${QAX_NO_W0:-}" ]]; then
-  M220="$REPO/supabase/migrations/220_community_member_safety.sql"
-  M221="$REPO/supabase/migrations/221_community_moderation_queue.sql"
-  # W0a: 220 refuses to apply where 209's notifications.actor_id is missing, and creates nothing.
+  M233="$REPO/supabase/migrations/233_community_member_safety.sql"
+  M234="$REPO/supabase/migrations/234_community_moderation_queue.sql"
+  # W0a: 233 refuses to apply where 209's notifications.actor_id is missing, and creates nothing.
   R="${DB}_w0a_$$"
   if "${PSQL[@]}" -c "drop database if exists $R" -c "create database $R template $DB" postgres >/dev/null 2>&1; then
     "${PSQL[@]}" "$R" >/dev/null 2>&1 -c "drop table if exists public.moderation_actions cascade" \
       -c "drop table if exists public.community_blocks cascade" \
       -c "drop function if exists public.report_community_content(text,uuid,text,text)" \
       -c "alter table public.notifications drop column if exists actor_id cascade" || true
-    err=$("${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$M220" "$R" 2>&1) || true   # the refusal IS the expected outcome
+    err=$("${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$M233" "$R" 2>&1) || true   # the refusal IS the expected outcome
     n0=$("${PSQL[@]}" "$R" -c "select (to_regclass('public.community_blocks') is null and to_regprocedure('public.report_community_content(text,uuid,text,text)') is null)::text")
     [[ $err == *"requires migration 209"* && $n0 == true ]] && ok=PASS || ok=FAIL
-    res+=$'\n'"$ok|W0a migration 220 refuses to apply without 209's notifications.actor_id, and creates nothing|nothing-created=$n0"
+    res+=$'\n'"$ok|W0a migration 233 refuses to apply without 209's notifications.actor_id, and creates nothing|nothing-created=$n0"
     "${PSQL[@]}" -c "drop database if exists $R" postgres >/dev/null 2>&1
   else
-    res+=$'\n'"FAIL|W0a migration 220 refuses to apply without 209|could not copy $DB"
+    res+=$'\n'"FAIL|W0a migration 233 refuses to apply without 209|could not copy $DB"
   fi
-  # W0b: 221 refuses to apply where 220 is missing, and creates nothing.
+  # W0b: 234 refuses to apply where 233 is missing, and creates nothing.
   R="${DB}_w0b_$$"
   if "${PSQL[@]}" -c "drop database if exists $R" -c "create database $R template $DB" postgres >/dev/null 2>&1; then
     "${PSQL[@]}" "$R" >/dev/null 2>&1 -c "drop table if exists public.moderation_actions cascade" \
       -c "drop function if exists public.admin_act_on_reports(text,uuid,text,text)" \
       -c "alter table public.content_reports drop column if exists resolution_note cascade" || true
-    err=$("${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$M221" "$R" 2>&1) || true
+    err=$("${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$M234" "$R" 2>&1) || true
     n0=$("${PSQL[@]}" "$R" -c "select (to_regclass('public.moderation_actions') is null and to_regprocedure('public.admin_act_on_reports(text,uuid,text,text)') is null)::text")
-    [[ $err == *"requires migration 220"* && $n0 == true ]] && ok=PASS || ok=FAIL
-    res+=$'\n'"$ok|W0b migration 221 refuses to apply without 220, and creates nothing|nothing-created=$n0"
+    [[ $err == *"requires migration 233"* && $n0 == true ]] && ok=PASS || ok=FAIL
+    res+=$'\n'"$ok|W0b migration 234 refuses to apply without 233, and creates nothing|nothing-created=$n0"
     "${PSQL[@]}" -c "drop database if exists $R" postgres >/dev/null 2>&1
   else
-    res+=$'\n'"FAIL|W0b migration 221 refuses to apply without 220|could not copy $DB"
+    res+=$'\n'"FAIL|W0b migration 234 refuses to apply without 233|could not copy $DB"
   fi
 fi
 

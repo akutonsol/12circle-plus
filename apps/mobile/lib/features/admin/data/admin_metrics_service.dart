@@ -204,7 +204,7 @@ class AdminMetricsService {
   Future<void> resolveReport(String reportId) =>
       _db.rpc('admin_resolve_report', params: {'p_report_id': reportId});
 
-  /// OD-33 · acts on a reported target in ONE call (`admin_act_on_reports`, 221):
+  /// OD-33 · acts on a reported target in ONE call (`admin_act_on_reports`, 234):
   /// `dismiss` leaves the content as it is, `hide` hides it (a [reason] is
   /// required — 170 refuses a hide without one), `restore` makes it visible again;
   /// every open report on the target is closed with that outcome, and each step is

@@ -1,6 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
-/// OD-33 · what a member can report (migration 220's content_reports.target_type).
+/// OD-33 · what a member can report (migration 233's content_reports.target_type).
 enum ReportTarget { post, comment, user }
 
 String reportTargetWire(ReportTarget t) => switch (t) {
@@ -34,7 +34,7 @@ class ReportReason {
   final String label;
 }
 
-/// The report text limit the server enforces (220: 1000 characters).
+/// The report text limit the server enforces (233: 1000 characters).
 const reportTextLimit = 1000;
 
 /// The thing acted on is no longer there for this member: hidden by a
