@@ -259,8 +259,9 @@ void main() {
       'GET user_profiles',
       'GET progress_photo_logs',
       'POST p-1.jpg', // a logged photo's signed URL
-      'POST front.jpg', // an onboarding photo's
-      'POST side.heic', // ... the one that is not there
+      // R3-19: the onboarding photos are signed in one request (they were a
+      // probe per side and extension: 'POST front.jpg', 'POST side.heic').
+      'POST progress-photos',
       'GET weight_logs',
       'GET weekly_checkins',
       'GET workout_program_assignments',

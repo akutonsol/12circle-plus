@@ -224,16 +224,33 @@ final clientDetailProvider = FutureProvider.autoDispose.family<Map<String, dynam
   // Onboarding baseline photos (front/side/back) live as fixed files at
   // `<clientId>/<side>.<ext>` (separate from the progress_photo_logs gallery).
   // Sign each so the coach can see the client's "Day 1" starting point.
+  //
+  // R3-19: the extension is not recorded anywhere, so every candidate is still
+  // asked for — but in ONE request (it was up to 15 sequential round trips on
+  // every open). Each path is signed or refused on its own; for each side the
+  // first existing extension, in this order, wins. A failed request shows no
+  // baseline photos, as a failed probe did.
+  const sides = ['front', 'side', 'back'];
+  const exts = ['jpg', 'jpeg', 'png', 'heic', 'webp'];
   final onboardingPhotos = <String, String>{};
-  for (final side in const ['front', 'side', 'back']) {
-    for (final ext in const ['jpg', 'jpeg', 'png', 'heic', 'webp']) {
-      try {
-        onboardingPhotos[side] = await db.storage
-            .from('progress-photos')
-            .createSignedUrl('$clientId/$side.$ext', 3600);
-      } catch (_) {}
-      own(null);
-      if (onboardingPhotos.containsKey(side)) break; // first existing extension wins
+  final signed = <String, String>{};
+  try {
+    final results = await db.storage.from('progress-photos').createSignedUrlsResult([
+      for (final side in sides)
+        for (final ext in exts) '$clientId/$side.$ext',
+    ], 3600);
+    for (final r in results) {
+      if (r is SignedUrlSuccess) signed[r.path] = r.signedUrl;
+    }
+  } catch (_) {}
+  own(null); // outside the try: a missing photo is skipped, this is not
+  for (final side in sides) {
+    for (final ext in exts) {
+      final url = signed['$clientId/$side.$ext'];
+      if (url != null) {
+        onboardingPhotos[side] = url;
+        break; // first existing extension wins
+      }
     }
   }
 
