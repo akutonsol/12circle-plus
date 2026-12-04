@@ -954,12 +954,19 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
     if (id != null) {
       // Upload picked image + video files.
       String? imageUrl;
+      // RV4-1 / OD-43 (migration 220): media of an exercise every user is
+      // served (global, or a platform exercise edited media-only) is bound to
+      // an immutable server copy when the server offers one; otherwise the
+      // upload's own URL is kept, as before.
+      final bindMedia = mediaOnly || _visibility == 'global';
       if (_accountChanged('_save', form, 'Exercise media')) return;
       if (_imageBytes != null) {
         svc.lastError = null;
         imageUrl = await svc.uploadImage(_imageBytes!, _imageExt, id);
         if (imageUrl == null) {
           mediaStepFailed('uploadImage', "the image couldn't be uploaded");
+        } else if (bindMedia) {
+          imageUrl = await svc.bindExerciseMedia(id, imageUrl) ?? imageUrl;
         }
       }
       final uploadedVariants = List<VideoVariant>.from(variants);
@@ -970,7 +977,10 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
           svc.lastError = null;
           final url = await svc.uploadVideo(entry.bytes!, entry.ext, id, entry.label);
           if (url != null) {
-            uploadedVariants.add(VideoVariant(url: url, label: entry.label, type: 'upload'));
+            final shown = bindMedia
+                ? (await svc.bindExerciseMedia(id, url) ?? url)
+                : url;
+            uploadedVariants.add(VideoVariant(url: shown, label: entry.label, type: 'upload'));
           } else {
             mediaStepFailed('uploadVideo',
                 "the ${entry.label} video couldn't be uploaded");

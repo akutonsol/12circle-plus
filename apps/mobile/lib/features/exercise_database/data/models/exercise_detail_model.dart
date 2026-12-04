@@ -1,4 +1,11 @@
+import '../../../../core/constants/app_constants.dart';
 import '../../../workout/data/models/video_variant_model.dart';
+import '../../domain/exercise_media_ref.dart';
+
+/// The project origin stored media must come from (migration 210, reviewer
+/// R2-1), or null when this build has none configured (then only the path is
+/// checked).
+String? _mediaOrigin() => ExerciseMediaRef.originOf(AppConstants.supabaseUrl);
 
 class ExerciseDetail {
   final String id;
@@ -54,17 +61,29 @@ class ExerciseDetail {
   }) : videoVariants = videoVariants ?? (videoUrl != null ? [VideoVariant(url: videoUrl, label: 'Tutorial', type: VideoVariant.detectType(videoUrl))] : []);
 
   factory ExerciseDetail.fromJson(Map<String, dynamic> j) {
+    // Migrations 210/220 (RV4-1, R2-1): the app never shows a storage object
+    // that is not this exercise's own canonical upload or server copy -- a row
+    // written before 210 may still point at another exercise's, another
+    // bucket's or another project's object. Outside URLs are not judged here.
+    final id = j['id'] as String;
+    final origin = _mediaOrigin();
+    bool shown(String? u) => ExerciseMediaRef.displayable(u, id, origin: origin);
     final rawVariants = j['video_variants'];
     final variants = (rawVariants is List)
-        ? rawVariants.map((v) => VideoVariant.fromJson(v as Map<String, dynamic>)).toList()
+        ? rawVariants
+            .map((v) => VideoVariant.fromJson(v as Map<String, dynamic>))
+            .where((v) => shown(v.url))
+            .toList()
         : <VideoVariant>[];
-    final legacyUrl = j['video_url'] as String?;
+    final rawLegacy = j['video_url'] as String?;
+    final legacyUrl = shown(rawLegacy) ? rawLegacy : null;
+    final rawImage = j['image_url'] as String?;
     final allVariants = variants.isNotEmpty
         ? variants
         : (legacyUrl != null ? [VideoVariant(url: legacyUrl, label: 'Tutorial', type: VideoVariant.detectType(legacyUrl))] : <VideoVariant>[]);
 
     return ExerciseDetail(
-      id:                   j['id'] as String,
+      id:                   id,
       name:                 j['name'] as String,
       category:             j['category'] as String? ?? 'Strength',
       muscleGroup:          j['muscle_group'] as String? ?? '',
@@ -74,7 +93,7 @@ class ExerciseDetail {
       description:          j['description'] as String? ?? '',
       videoUrl:             legacyUrl,
       videoVariants:        allVariants,
-      imageUrl:             j['image_url'] as String?,
+      imageUrl:             shown(rawImage) ? rawImage : null,
       instructions:         List<String>.from(j['instructions'] as List? ?? []),
       coachingCues:         List<String>.from(j['coaching_cues'] as List? ?? []),
       commonMistakes:       List<String>.from(j['common_mistakes'] as List? ?? []),
