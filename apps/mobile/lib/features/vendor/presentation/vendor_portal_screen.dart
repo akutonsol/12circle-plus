@@ -686,6 +686,11 @@ class _AttendeeRow extends StatelessWidget {
 }
 
 // ── Event editor sheet (create / edit) ───────────────────────────────────────
+/// R1-5: said when a paid event's price is blank, zero or unreadable. Such an
+/// event can never be joined (create-checkout: "Event has no price"; 214
+/// refuses a free registration of an event whose is_free is false).
+const paidEventPriceRequired = 'Enter a price above \$0, or mark the event free.';
+
 class _EventEditorSheet extends StatefulWidget {
   final Map<String, dynamic>? existing;
   const _EventEditorSheet({this.existing});
@@ -701,6 +706,13 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
   late TextEditingController _price;
   late DateTime _date;
   bool _isFree = true;
+
+  /// R1-5: shown under the price when a paid event has none above zero.
+  String? _priceError;
+
+  /// The price typed, or null when it is not a number ("12,50" reads as 12.5).
+  double? get _typedPrice =>
+      double.tryParse(_price.text.trim().replaceAll(',', '.'));
 
   @override
   void initState() {
@@ -837,11 +849,16 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
                 Switch(
                   value: _isFree,
                   activeThumbColor: _brand,
-                  onChanged: (v) => setState(() => _isFree = v),
+                  onChanged: (v) => setState(() {
+                    _isFree = v;
+                    _priceError = null;
+                  }),
                 ),
               ]),
               if (!_isFree)
-                _field('Price (\$)', _price, keyboard: TextInputType.number),
+                _field('Price (\$)', _price,
+                    keyboard: const TextInputType.numberWithOptions(decimal: true),
+                    errorText: _priceError),
               const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,
@@ -854,6 +871,13 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
                   ),
                   onPressed: () {
                     if (_title.text.trim().isEmpty) return;
+                    // R1-5: a paid event at \$0 can never be joined (blank,
+                    // "0" and unreadable all went out as price 0).
+                    final price = _typedPrice;
+                    if (!_isFree && (price == null || price <= 0)) {
+                      setState(() => _priceError = paidEventPriceRequired);
+                      return;
+                    }
                     Navigator.pop(context, {
                       'title': _title.text.trim(),
                       'description': _desc.text.trim(),
@@ -863,9 +887,7 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
                       'event_date': _date.toUtc().toIso8601String(),
                       'max_capacity': int.tryParse(_capacity.text.trim()),
                       'is_free': _isFree,
-                      'price': _isFree
-                          ? 0
-                          : (double.tryParse(_price.text.trim()) ?? 0),
+                      'price': _isFree ? 0 : price,
                       'status': 'upcoming',
                     });
                   },
@@ -884,7 +906,7 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
 }
 
 Widget _field(String label, TextEditingController c,
-    {String? hint, int maxLines = 1, TextInputType? keyboard}) {
+    {String? hint, int maxLines = 1, TextInputType? keyboard, String? errorText}) {
   return Padding(
     padding: const EdgeInsets.only(bottom: 10),
     child: Column(
@@ -899,6 +921,7 @@ Widget _field(String label, TextEditingController c,
           style: const TextStyle(color: _white),
           decoration: InputDecoration(
             hintText: hint,
+            errorText: errorText,
             hintStyle: const TextStyle(color: Color(0xFF6B6478)),
             isDense: true,
             filled: true,
