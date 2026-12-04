@@ -215,6 +215,12 @@ void main() {
         'bind-exercise-media:exercise_media_object_version',
         'bind-exercise-media:register_exercise_media_copy',
         'enrich-exercise-content:snapshot_exercise_content',
+        // Phase 6 (R2-8/R2-9, migration 245): service-only by grant; the
+        // webhook and cancel-subscription call them on the service client.
+        'cancel-subscription:end_coaching_for_subscription',
+        'cancel-subscription:schedule_coaching_end',
+        'stripe-webhook:end_coaching_for_subscription',
+        'stripe-webhook:record_subscription_review',
       });
     });
 

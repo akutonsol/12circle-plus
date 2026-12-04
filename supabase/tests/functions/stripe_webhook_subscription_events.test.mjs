@@ -30,8 +30,28 @@ function fakeStripe(now = {}) {
   };
 }
 
+// Phase 6 (migration 245): the webhook now calls record_subscription_review (R2-8) and
+// end_coaching_for_subscription (R2-9). These emulate the SQL functions' semantics on the fake tables
+// (the SQL itself is proved by supabase/tests/local/payment_lifecycle_245_replay.sql). The
+// assertions below are unchanged.
+function fake245(tables) {
+  return {
+    record_subscription_review: (a) =>
+      (tables.subscriptions ?? []).some((s) => s.stripe_subscription_id === a.p_subscription_id) ? 'known' : 'recorded',
+    end_coaching_for_subscription: ({ p_subscription, p_by }) => {
+      const s = (tables.subscriptions ?? []).find((r) => r.id === p_subscription);
+      if (!s || !['coach', 'package_monthly'].includes(s.kind) || !s.coach_id) return { ended: 0, notified: false };
+      const rels = (tables.coach_client_relationships ?? []).filter((r) => r.client_id === s.user_id
+        && r.coach_id === s.coach_id && (p_by === 'billing' ? r.status === 'active' : r.status !== 'cancelled'));
+      for (const r of rels) { r.status = 'cancelled'; r.cancelled_by = p_by; }
+      if (rels.length) (tables.notifications ??= []).push({ recipient_id: s.coach_id, type: 'coaching_ended' });
+      return { ended: rels.length, notified: rels.length > 0 };
+    },
+  };
+}
+
 async function deliver({ tables, stripeNow = {}, event, fail, rpc }) {
-  const db = fakeDb(tables, { fail, rpc });
+  const db = fakeDb(tables, { fail, rpc: rpc ?? fake245(tables) });
   const stripe = fakeStripe(stripeNow);
   const con = quietConsole();
   const handler = await loadFunction('stripe-webhook', {

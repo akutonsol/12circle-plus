@@ -3,11 +3,17 @@
 // stored on their profile.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import Stripe from 'https://esm.sh/stripe@16.12.0?target=deno';
+import { allowedOrigins, safeRedirect } from '../redirect_guard.mjs';
 
 const STRIPE_SECRET_KEY = Deno.env.get('STRIPE_SECRET_KEY') ?? '';
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SUPABASE_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
 const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
+// R2-7: client-suggested return URLs are used only on an approved origin (redirect_guard.mjs).
+const REDIRECT_ORIGINS = allowedOrigins({
+  appUrl: Deno.env.get('APP_URL'),
+  extra: Deno.env.get('CHECKOUT_REDIRECT_ORIGINS'),
+});
 
 const stripe = new Stripe(STRIPE_SECRET_KEY, {
   apiVersion: '2024-06-20',
@@ -48,7 +54,7 @@ Deno.serve(async (req: Request) => {
 
     const session = await stripe.billingPortal.sessions.create({
       customer: customerId,
-      return_url: returnUrl ?? 'https://12circle.app/account',
+      return_url: safeRedirect(returnUrl, 'https://12circle.app/account', REDIRECT_ORIGINS),
     });
     return json({ url: session.url });
   } catch (e) {

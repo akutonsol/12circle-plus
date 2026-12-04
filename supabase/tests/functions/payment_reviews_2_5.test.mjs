@@ -86,8 +86,10 @@ test('R2-F11g: cancel-subscription checks the subscription and relationship writ
   const tail = src.slice(src.indexOf("// Reflect locally now") >= 0 ? src.indexOf('Reflect locally now') : src.indexOf(".update({ status: 'canceled', cancel_at_period_end: false })") - 200);
   assert.match(tail, /const \{ error: subError \} = await db\.from\('subscriptions'\)\s*\.update\(\{ status: 'canceled', cancel_at_period_end: false \}\)/, 'THE defect: unchecked');
   assert.match(tail, /if \(subError\) \{[\s\S]{0,300}return json\(\{[\s\S]*?\}, 500\)/);
-  assert.match(tail, /const \{ error: relError \} = await db\.from\('coach_client_relationships'\)/);
-  assert.match(tail, /if \(relError\) \{[\s\S]{0,300}return json\(\{[\s\S]*?\}, 500\)/);
-  assert.match(tail, /const \{ error: notifyError \} = await db\.from\('notifications'\)\.insert\(/);
-  assert.match(tail, /if \(notifyError\)[\s\S]{0,80}console\.error\(/);
+  // Phase 6 (R2-9, migration 245) -- moved pin, disclosed: the relationship end and the coach's notice
+  // are one transaction (end_coaching_for_subscription); its {error} is checked and answered 500, so
+  // a refused notice can no longer be merely logged while the end stands.
+  assert.match(tail, /const \{ error: endError \} = await db\.rpc\('end_coaching_for_subscription'/);
+  assert.match(tail, /if \(endError\) \{[\s\S]{0,300}return json\(\{[\s\S]*?\}, 500\)/);
+  assert.ok(!src.includes(".from('notifications').insert("), 'no separate notice insert anywhere in cancel-subscription');
 });

@@ -437,15 +437,22 @@ test('create-checkout: a purchase still clearing (ledger awaiting_payment) block
 });
 
 test('subscription.deleted: the coach is told "coaching has ended" only by the delivery that ended it', () => {
+  // Phase 6 (R2-9, migration 245) -- moved pin, disclosed: the end and the notice are one transaction
+  // in end_coaching_for_subscription. The webhook calls it with 'billing' and a failure is a 500; the
+  // SQL ends only ACTIVE coaching and returns before notifying when it ended nothing (a redelivery).
+  // Behaviour: supabase/tests/local/payment_lifecycle_245_replay.sql E01-E03.
   const src = readFileSync(resolve(FN_DIR, 'index.ts'), 'utf8');
   const del = src.slice(src.indexOf("if (event.type === 'customer.subscription.deleted') {\n          const { data: row"));
-  const end = del.indexOf(".from('coach_client_relationships')");
-  const notify = del.indexOf(".from('notifications').insert(");
-  assert.ok(end > 0 && notify > end);
-  const between = del.slice(end, notify);
-  assert.match(between, /\.eq\('status', 'active'\)\s*\.select\('id'\)/, 'the end reports which rows it changed');
-  assert.match(between, /if \(endError\) throw/, 'a failed end is a 500, not a silent 200');
-  assert.match(between, /if \(\(ended\?\.length \?\? 0\) > 0\) \{/, 'a redelivery (no row changed) sends nothing');
+  assert.match(del, /db\.rpc\('end_coaching_for_subscription', \{\s*p_subscription: row\.id, p_by: 'billing',?\s*\}\)/);
+  assert.match(del, /if \(endError\) throw/, 'a failed end is a 500, not a silent 200');
+  assert.ok(!del.includes(".from('coach_client_relationships')") && !del.includes(".from('notifications').insert("),
+    'no separate relationship write or notice insert that could diverge');
+  const mig = readFileSync(resolve(FN_DIR, '../../migrations/245_payment_lifecycle_integrity.sql'), 'utf8');
+  const fn = mig.slice(mig.indexOf('FUNCTION public.end_coaching_for_subscription'));
+  const billing = fn.slice(fn.indexOf("IF p_by = 'billing' THEN"), fn.indexOf('ELSE'));
+  assert.match(billing, /status = 'active'/, 'billing ends only active coaching');
+  const ret = fn.indexOf('IF v_ended = 0 THEN');
+  assert.ok(ret > 0 && ret < fn.indexOf('INSERT INTO public.notifications'), 'nothing ended -> nothing sent');
 });
 
 // ── Core follow-ups 2026-12-03: PAY-N2 / N3 / N4 / N5 ─────────────────────────
@@ -504,13 +511,17 @@ test('PAY-N3: a redelivered deletion without canceled_at keeps the first recorde
   assert.match(del.slice(stamp - 300, stamp + 120), /\.update\(\{ canceled_at: [a-zA-Z]+ \}\)[\s\S]*\.is\('canceled_at', null\)[\s\S]*must\(|must\([\s\S]*\.update\(\{ canceled_at: [a-zA-Z]+ \}\)[\s\S]*\.is\('canceled_at', null\)/);
 });
 
-test('PAY-N5: the "coaching has ended" notification insert has its {error} read and logged', () => {
+test('PAY-N5: the "coaching has ended" notice cannot be refused silently', () => {
+  // Phase 6 (R2-9, migration 245) -- moved pin, disclosed: the notice is written inside
+  // end_coaching_for_subscription, in the same transaction as the end. A refused notice now fails the
+  // whole call; the webhook reads that {error} and answers 500, so Stripe redelivers and the notice is
+  // sent with the end (it used to be logged and lost). Behaviour: 245 replay E06/E07.
   const del = deletedBranchOf(webhookSrc());
-  const i = del.indexOf(".from('notifications').insert(");
+  assert.ok(!del.includes(".from('notifications').insert("), 'no separate notice insert');
+  const i = del.indexOf("db.rpc('end_coaching_for_subscription'");
   assert.ok(i > 0);
-  const before = del.slice(Math.max(0, i - 120), i);
-  assert.match(before, /const \{ error: notifyError \} = await db\s*$/, 'supabase-js answers {error}, it does not throw');
-  assert.match(del.slice(i, i + 700), /if \(notifyError\)[\s\S]{0,80}console\.error\(/, 'a failed notice is logged, not silently dropped');
+  assert.match(del.slice(Math.max(0, i - 80), i), /const \{ error: endError \} = await\s*$/, 'supabase-js answers {error}, it does not throw');
+  assert.match(del.slice(i, i + 400), /if \(endError\) throw/);
 });
 
 test('PAY-N4: create-checkout stops (503) when the session id cannot be stored on the pending payment', () => {

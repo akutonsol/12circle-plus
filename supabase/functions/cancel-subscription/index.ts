@@ -96,29 +96,18 @@ Deno.serve(async (req: Request) => {
       }
 
       if (scheduled) {
-        const { error: rowError } = await db.from('subscriptions')
-          .update({ cancel_at_period_end: true })
-          .eq('id', sub.id);
-        if (rowError) {
-          // Stripe has it scheduled; a retry repeats an idempotent update.
-          console.error('cancel-subscription: local cancel_at_period_end failed:', rowError);
+        // R2-9 (payment review R2; migration 245): the period-end flag and the coach's "A client is
+        // ending coaching" notice are ONE transaction (schedule_coaching_end), sent only when this
+        // call set the flag. Every repeated call (retry, double tap) used to insert the notice again,
+        // and the insert's {error} was never read. A failure is a 500 and changes nothing, so the
+        // retry -- Stripe's period-end update is idempotent -- sets the flag AND sends the notice.
+        const { error: scheduleError } = await db.rpc('schedule_coaching_end', {
+          p_subscription: sub.id, p_ends_at: scheduled.endsAt,
+        });
+        if (scheduleError) {
+          console.error('cancel-subscription: recording the period-end cancellation failed:',
+            scheduleError.message ?? scheduleError);
           return json({ error: 'Could not record the cancellation. Try again.' }, 500);
-        }
-        // Tell the coach when coaching ends (best effort; the schedule is saved).
-        try {
-          const { data: client } = await db.from('user_profiles')
-            .select('first_name, last_name').eq('id', sub.user_id).maybeSingle();
-          const name = [client?.first_name, client?.last_name].filter(Boolean).join(' ') || 'A client';
-          const when = scheduled.endsAt ? new Date(scheduled.endsAt).toDateString() : 'the end of their paid period';
-          await db.from('notifications').insert({
-            recipient_id: sub.coach_id,
-            type: 'coaching_ending',
-            title: 'A client is ending coaching',
-            body: `${name} has cancelled. Coaching continues until ${when}, the end of the period they paid for.`,
-            read: false,
-          });
-        } catch (e) {
-          console.error('cancel-subscription: coach notification failed:', e);
         }
         return json({ ok: true, endsAt: scheduled.endsAt });
       }
@@ -196,33 +185,19 @@ Deno.serve(async (req: Request) => {
       // the client's -- it used to be stamped 'system'. An already-ended row is left alone, so a
       // coach's or the billing label is never overwritten. No reason is supplied by this request;
       // cancel_reason stays NULL (whether to ask for one is OD-28 / owner territory).
-      const { error: relError } = await db.from('coach_client_relationships')
-        .update({ status: 'cancelled', cancelled_by: 'client' })
-        .eq('client_id', sub.user_id)
-        .eq('coach_id', sub.coach_id)
-        .neq('status', 'cancelled');
-      if (relError) {
-        console.error('cancel-subscription: ending the coaching relationship failed:', sub.id, relError.message ?? relError);
+      // R2-9 (migration 245): ending the coaching and telling the coach are ONE transaction
+      // (end_coaching_for_subscription, 'client': an already-ended row is left alone, so a coach's
+      // or the billing label is never overwritten, and it is not announced again). A retry used to
+      // insert "A client ended coaching" again even when nothing changed. A failure is a 500 and the
+      // retry completes both.
+      const { error: endError } = await db.rpc('end_coaching_for_subscription', {
+        p_subscription: sub.id, p_by: 'client',
+      });
+      if (endError) {
+        console.error('cancel-subscription: ending the coaching relationship failed:', sub.id, endError.message ?? endError);
         return json({ error: 'local_cancel_failed',
           message: 'Your subscription was cancelled, but this app could not record it yet. Please try again.' }, 500);
       }
-
-      const { data: client } = await db
-        .from('user_profiles')
-        .select('first_name, last_name')
-        .eq('id', sub.user_id)
-        .maybeSingle();
-      const name = [client?.first_name, client?.last_name].filter(Boolean).join(' ') || 'A client';
-      // Logged, not thrown: the cancellation itself is recorded; a notice is not worth a retry
-      // that would end an already-ended relationship again.
-      const { error: notifyError } = await db.from('notifications').insert({
-        recipient_id: sub.coach_id,
-        type: 'coaching_ended',
-        title: 'A client ended coaching',
-        body: `${name} has cancelled their coaching subscription.`,
-        read: false,
-      });
-      if (notifyError) console.error('cancel-subscription: coach notification failed:', notifyError.message ?? notifyError);
     }
 
     return json({ ok: true });

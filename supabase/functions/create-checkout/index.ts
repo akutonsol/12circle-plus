@@ -7,6 +7,7 @@
 // Runs in test mode until live keys are set. Secret key never leaves the server.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import Stripe from 'https://esm.sh/stripe@16.12.0?target=deno';
+import { allowedOrigins, safeRedirect } from '../redirect_guard.mjs';
 import { eventCapacityRefusal } from './event_capacity.mjs';
 
 const STRIPE_SECRET_KEY = Deno.env.get('STRIPE_SECRET_KEY') ?? '';
@@ -22,6 +23,11 @@ const COACH_PLAN_PRICE_IDS: Record<string, string> = {
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SUPABASE_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
 const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
+// R2-7: client-suggested return URLs are used only on an approved origin (redirect_guard.mjs).
+const REDIRECT_ORIGINS = allowedOrigins({
+  appUrl: Deno.env.get('APP_URL'),
+  extra: Deno.env.get('CHECKOUT_REDIRECT_ORIGINS'),
+});
 
 const stripe = new Stripe(STRIPE_SECRET_KEY, {
   apiVersion: '2024-06-20',
@@ -212,8 +218,8 @@ Deno.serve(async (req: Request) => {
       await db.from('user_profiles').update({ stripe_customer_id: customerId }).eq('id', user.id);
     }
 
-    const success = successUrl ?? 'https://12circle.app/payment-success';
-    const cancel = cancelUrl ?? 'https://12circle.app/payment-cancel';
+    const success = safeRedirect(successUrl, 'https://12circle.app/payment-success', REDIRECT_ORIGINS);
+    const cancel = safeRedirect(cancelUrl, 'https://12circle.app/payment-cancel', REDIRECT_ORIGINS);
 
     // ── Build the per-kind session parameters (mode, line items, metadata) ──
     let mode: 'subscription' | 'payment';
@@ -444,7 +450,7 @@ Deno.serve(async (req: Request) => {
     if (embedded) {
       base.ui_mode = 'embedded';
       // Embedded checkout redirects here on completion (with the session id).
-      const ret = returnUrl ?? success;
+      const ret = safeRedirect(returnUrl, success, REDIRECT_ORIGINS);
       base.return_url = ret.includes('{CHECKOUT_SESSION_ID}')
         ? ret
         : `${ret}${ret.includes('?') ? '&' : '?'}session_id={CHECKOUT_SESSION_ID}`;

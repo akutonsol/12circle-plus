@@ -27,6 +27,15 @@ const cryptoProvider = Stripe.createSubtleCryptoProvider();
 
 const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
 
+// R2-8: the prices this deployment SELLS for platform plans (the same configuration create-checkout
+// reads). A known platform subscription on any other price is flagged for review; access is never
+// changed by it. Coach and package subscriptions use per-coach inline prices and are not judged.
+const PLATFORM_KINDS = new Set(['self_guided', 'ai_guided', 'coach_plan']);
+const SOLD_PLATFORM_PRICES = new Set([
+  'STRIPE_SELF_GUIDED_PRICE_ID', 'STRIPE_AI_GUIDED_PRICE_ID', 'STRIPE_COACH_STARTER_PRICE_ID',
+  'STRIPE_COACH_GROWTH_PRICE_ID', 'STRIPE_COACH_ELITE_PRICE_ID',
+].map((k) => Deno.env.get(k) ?? '').filter(Boolean));
+
 // `canceled_at` is optional here and set only on the deleted event (Q11). Typed
 // explicitly so adding it below is a checked assignment rather than a widening cast.
 function subStatusFields(sub: Stripe.Subscription): {
@@ -48,6 +57,14 @@ function subStatusFields(sub: Stripe.Subscription): {
 async function must(write: PromiseLike<{ error: any }>, what: string): Promise<void> {
   const { error } = await write;
   if (error) throw new Error(`${what} failed: ${error.message ?? error}`);
+}
+// The same check for a write that reports the rows it changed (R2-8 needs to know whether the
+// subscription event matched a local row at all).
+// deno-lint-ignore no-explicit-any
+async function mustRows(write: PromiseLike<{ data: any; error: any }>, what: string): Promise<any[]> {
+  const { data, error } = await write;
+  if (error) throw new Error(`${what} failed: ${error.message ?? error}`);
+  return Array.isArray(data) ? data : [];
 }
 
 Deno.serve(async (req: Request) => {
@@ -129,7 +146,34 @@ Deno.serve(async (req: Request) => {
         if (event.type === 'customer.subscription.updated') {
           update = update.neq('status', 'canceled');
         }
-        await must(update, 'update subscription status');
+        const matched = await mustRows(update.select('id, kind'), 'update subscription status');
+
+        // R2-8 (payment review R2; migration 245): an event that matched no live local row used to be
+        // acknowledged with nothing recorded -- a LIVE subscription billing a customer with no local
+        // record. The review writer decides (it answers 'known' for K-23's canceled row, ignores
+        // incomplete ones) and is idempotent per event; a failure is a 500 so Stripe redelivers.
+        // Nothing here grants access.
+        const review = async (reason: string) => {
+          const { error: reviewError } = await db.rpc('record_subscription_review', {
+            p_reason: reason,
+            p_event_id: event.id,
+            p_event_type: event.type,
+            p_event_created: new Date((event.created ?? Math.floor(Date.now() / 1000)) * 1000).toISOString(),
+            p_subscription_id: sub.id,
+            p_status: fields.status,
+            p_customer_id: typeof sub.customer === 'string' ? sub.customer : (sub.customer as { id?: string } | null)?.id ?? null,
+            p_price_id: fields.stripe_price_id,
+            p_metadata: sub.metadata ?? {},
+          });
+          if (reviewError) throw new Error(`record subscription review failed: ${reviewError.message ?? reviewError}`);
+        };
+        if (matched.length === 0) {
+          await review('unknown_subscription');
+        } else if (event.type === 'customer.subscription.updated' && SOLD_PLATFORM_PRICES.size > 0
+                   && fields.stripe_price_id && !SOLD_PLATFORM_PRICES.has(fields.stripe_price_id)
+                   && matched.some((m: { kind?: string }) => PLATFORM_KINDS.has(m.kind ?? ''))) {
+          await review('unexpected_price');
+        }
         if (handledAt) {
           // First value wins: a row that already carries a cancellation time keeps it.
           await must(db.from('subscriptions')
@@ -144,49 +188,21 @@ Deno.serve(async (req: Request) => {
         // this event the relationship stays active ("coaching lasts until then").
         if (event.type === 'customer.subscription.deleted') {
           const { data: row, error: rowError } = await db.from('subscriptions')
-            .select('user_id, kind, coach_id')
+            .select('id')
             .eq('stripe_subscription_id', sub.id)
             .maybeSingle();
           if (rowError) throw new Error(`read ended subscription failed: ${rowError.message}`);
-          const coachScoped = row?.kind === 'coach' || row?.kind === 'package_monthly';
-          if (coachScoped && row?.coach_id && row?.user_id) {
-            const { data: ended, error: endError } = await db.from('coach_client_relationships')
-              .update({
-                status: 'cancelled',
-                cancelled_by: 'billing',
-                cancel_reason: 'subscription_ended',
-                cancelled_at: new Date().toISOString(),
-              })
-              .eq('client_id', row.user_id)
-              .eq('coach_id', row.coach_id)
-              .eq('status', 'active')
-              .select('id');
+          if (row?.id) {
+            // R2-9 (payment review R2; migration 245): the end of the ACTIVE coaching this
+            // subscription paid for and the coach's "Coaching has ended" notice are ONE transaction
+            // (end_coaching_for_subscription). It used to be two writes, and a failed notice after a
+            // committed end was lost: the redelivery changed no row and never told the coach. A
+            // redelivered `deleted` event, or one for a relationship the client had already ended,
+            // ends and announces nothing. A failure is a 500 so Stripe redelivers.
+            const { error: endError } = await db.rpc('end_coaching_for_subscription', {
+              p_subscription: row.id, p_by: 'billing',
+            });
             if (endError) throw new Error(`end coaching relationship failed: ${endError.message ?? endError}`);
-            // Notify only when THIS delivery ended it (payment integrity 2026-12-03): a redelivered
-            // `deleted` event, or one for a relationship the client had already ended, changes no
-            // row and used to tell the coach "coaching has ended" again.
-            if ((ended?.length ?? 0) > 0) {
-              // PAY-N5: supabase-js answers a failed insert with {error}; it does not throw, so
-              // the catch below never saw a refused notice. It is logged, not thrown: the end of
-              // the relationship is already committed, a redelivery changes no row and would not
-              // notify again, so a 500 would only make Stripe retry for nothing.
-              try {
-                const { error: notifyError } = await db.from('notifications').insert({
-                  recipient_id: row.coach_id,
-                  type: 'coaching_ended',
-                  title: 'Coaching has ended',
-                  body: 'A client\'s coaching subscription has ended, and so has the coaching relationship.',
-                  data: { client_id: row.user_id },
-                  read: false,
-                });
-                if (notifyError) {
-                  console.error('stripe-webhook: coach notification failed:', sub.id,
-                    notifyError.message ?? notifyError);
-                }
-              } catch (e) {
-                console.error('stripe-webhook: coach notification failed:', e);
-              }
-            }
           }
         }
         break;

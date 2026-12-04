@@ -264,6 +264,10 @@
         "244": {
           "reason": "Architecture review R3-14: server-only notification dedup ledger; enqueue_weekly_checkin_reminders (one statement: no row cap, one reminder per client per week, idempotent, fails closed); notify_once; ai_insights unique (user_id, type, for_date); ai_cron_generate bounded (DRAFT 500/run) over server-evidenced activity (no client-written daily_scores), skipping users already served. Paired with send-checkin-reminder and ai-coaching-engine changes (deploy together).",
           "gate": "Phase 5 hardening batch. BEFORE APPLY run the header's read-only ai_insights duplicate query (the migration stops if duplicates exist; dedupe is NEW-AI-INSIGHT-DEDUPE). Deploy the two Edge Functions in the same window. DRAFT values NEW-AI-CRON-BATCH. QA and production application NOT approved."
+        },
+        "245": {
+          "reason": "Phase 6 WP1 (payment review R2, findings R2-8 and R2-9): stripe_subscription_reviews (server-written review queue for LIVE Stripe subscriptions with no local row, and known platform subscriptions on a price this deployment does not sell; nothing is granted from it; Monetization/view admins read it; reconciled to 'matched' when a local row later carries the id); record_subscription_review, schedule_coaching_end and end_coaching_for_subscription (service_role only) make each cancellation state change and its coach notice ONE transaction, so a retry or redelivery neither duplicates nor loses the notice. Locally replay-verified: payment_lifecycle_245_replay.sh (27 rows); functions payment_lifecycle_r2_8_r2_9.test.mjs (13, 10 of them fail on the previous stripe-webhook / cancel-subscription).",
+          "gate": "Owner approval of the Phase 6 payment batch; deploy stripe-webhook and cancel-subscription TOGETHER with this migration (they call its functions; the previous functions do not). What a reviewer does with a queued subscription, who may close it and how long rows are kept are owner decisions (register). QA and production application NOT approved; credentials rotated first; no other live-qa job running."
         }
       }
     }

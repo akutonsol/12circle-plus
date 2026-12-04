@@ -18,25 +18,39 @@ const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(resolve(here, '../../functions/cancel-subscription/index.ts'), 'utf8')
   .split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
 
-const relUpdate = () => {
-  const at = src.search(/db\.from\('coach_client_relationships'\)/);
-  assert.ok(at >= 0, 'the relationship write must exist');
-  return src.slice(at, src.indexOf(';', at));
+// Phase 6 (R2-9, migration 245): the relationship write moved into end_coaching_for_subscription so
+// that the end and the coach's notice are one transaction. cancel-subscription calls it with
+// p_by 'client'; the 'client' branch of the SQL function carries the same rules these tests pinned
+// (moved pin, disclosed in the Phase 6 report). Its behaviour is proved by
+// supabase/tests/local/payment_lifecycle_245_replay.sql (E04-E07).
+const mig = readFileSync(resolve(here, '../../migrations/245_payment_lifecycle_integrity.sql'), 'utf8')
+  .split('\n').filter((l) => !l.trimStart().startsWith('--')).join('\n');
+const call = () => {
+  const at = src.search(/db\.rpc\('end_coaching_for_subscription'/);
+  assert.ok(at >= 0, 'the relationship end must exist');
+  return src.slice(at, src.indexOf(');', at));
+};
+const clientBranch = () => {
+  const fn = mig.slice(mig.indexOf('FUNCTION public.end_coaching_for_subscription'));
+  const at = fn.indexOf("ELSE\n");
+  assert.ok(at >= 0, 'the client branch must exist');
+  return fn.slice(at, fn.indexOf('END IF;', at));
 };
 
-test('the ownership check precedes the relationship write (the label is the caller\'s own end)', () => {
+test('the ownership check precedes the relationship end (the label is the caller\'s own end)', () => {
   const own = src.search(/if \(sub\.user_id !== user\.id\) return json\(\{ error: 'Forbidden' \}, 403\)/);
-  assert.ok(own >= 0 && own < src.search(/db\.from\('coach_client_relationships'\)/));
+  assert.ok(own >= 0 && own < src.search(/db\.rpc\('end_coaching_for_subscription'/));
+  assert.match(call(), /p_by:\s*'client'/);
 });
 
 test("a client-initiated end is labelled cancelled_by 'client', not left to the server's 'system'", () => {
-  assert.match(relUpdate(), /\.update\(\{\s*status:\s*'cancelled',\s*cancelled_by:\s*'client'\s*\}\)/);
+  assert.match(clientBranch(), /SET status = 'cancelled', cancelled_by = 'client'/);
 });
 
 test('an already-ended relationship is not relabelled (status filter)', () => {
-  assert.match(relUpdate(), /\.neq\(\s*'status'\s*,\s*'cancelled'\s*\)/);
+  assert.match(clientBranch(), /status <> 'cancelled'/);
 });
 
 test('no cancellation reason is invented (OD-28 / owner territory)', () => {
-  assert.doesNotMatch(relUpdate(), /cancel_reason/);
+  assert.doesNotMatch(clientBranch(), /cancel_reason/);
 });
