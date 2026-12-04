@@ -30,13 +30,27 @@
 --          was published, so an outside URL survived publishing.
 --   RV4-4  Rule 3 accepted any URL that was a SUBSTRING of any column (one quoted in the
 --          description, a prefix of a carried URL) and the empty string.
+--   Added in place after reviewer R2 (Phase 5, cplus-run/p5/REVIEW_R2_PAY_NOTIFY_STORAGE.md), file
+--   still unapplied:
+--   R2-1   Rule 1 judged only the PATH: another project's URL (https://x.supabase.co/storage/v1/...
+--          exercise-media/exercises/<this id>/...), a lookalike host (proj.supabase.co.evil.example),
+--          a userinfo host or a foreign host with a path in front published as "canonical", served
+--          from storage the author controls. A reference is now the WHOLE URL run and must be
+--          relative or exactly on the project's own origin -- the vault secret 'project_url' (076's
+--          one-time setup, read by name through project_base_url()). Not configured, or not a plain
+--          http(s) origin: every ABSOLUTE storage URL is refused (fail closed).
+--   R2-4   media_text_normalised removed "seg/.." with a quadratic loop (20 000 segments: 2.5 s per
+--          insert) and every helper was EXECUTE-able by anon through /rpc. The removal is now one
+--          linear pass, the judged text is capped at 262 144 characters (a longer row is refused
+--          23514, never judged partially) and anon has no EXECUTE on any helper.
 --
 -- THE RULES (each holds under every Decision-15 option -- D15, fallback, C, C-E -- and under either
 -- publishing option G1 or G2, because none of them depends on WHO may publish):
 --   1. A row's storage references are canonical and its own. Every occurrence of "/storage/v1/" or
 --      "exercise-media/" in a custom_exercises row (any column) or an exercise_media url must read
 --      exercise-media/exercises/<this exercise id>/<file>, file = [A-Za-z0-9][A-Za-z0-9._-]*
---      (optionally behind /storage/v1/object|render/image/public|sign|authenticated/). No other
+--      (optionally behind /storage/v1/object|render/image/public|sign|authenticated/, and then only
+--      relative or on the project's own origin, R2-1). No other
 --      bucket, no other exercise's folder, no %-escapes, no dot segments, no sub-folders. Outside
 --      (non-storage) URLs are NOT judged here: whether they may be published is G1/G2's question.
 --      References are found in the text as written AND in a normalised copy (tab/CR/LF removed,
@@ -108,7 +122,17 @@ DECLARE
   t text := coalesce(p_text, '');
   prev text;
   i int := 0;
+  seg text;
+  segs text[];
+  outs text[] := '{}';
+  k int := 0;
+  j int := 0;
 BEGIN
+  -- reviewer R2-4: a size cap. Beyond it nothing is judged partially: the exception below turns
+  -- into the non-canonical marker, so the row is refused (23514).
+  IF length(t) > 262144 THEN
+    RAISE EXCEPTION 'media text too long to judge' USING ERRCODE = '54000';
+  END IF;
   t := translate(t, E'\t\r\n', '');
   LOOP
     prev := t;
@@ -121,15 +145,33 @@ BEGIN
   END LOOP;
   t := replace(t, '\', '/');
   LOOP prev := t; t := regexp_replace(t, '/\.(/|$)', '/', 'g'); EXIT WHEN t = prev; END LOOP;
-  LOOP prev := t; t := regexp_replace(t, '/(?!\.\.(/|$))[^/?#[:space:]"]+/\.\.(/|$)', '/'); EXIT WHEN t = prev; END LOOP;
+  -- "seg/.." removal in ONE pass over the '/'-separated parts with a stack (reviewer R2-4: the
+  -- earlier fixpoint loop of single regexp replacements was quadratic). Same result as repeatedly
+  -- replacing the leftmost '/(?!\.\.(/|$))[^/?#[:space:]"]+/\.\.(/|$)' with '/': a '..' part
+  -- removes the part before it when that part is non-empty, is not '..', holds none of ? # " or
+  -- white space, and is itself preceded by a '/' (it is not the first part).
+  segs := string_to_array(t, '/');
+  FOREACH seg IN ARRAY coalesce(segs, '{}'::text[]) LOOP
+    j := j + 1;
+    IF seg = '..' AND k >= 2 AND outs[k] <> '' AND outs[k] <> '..' AND outs[k] !~ '[?#[:space:]"]' THEN
+      k := k - 1;
+      IF j = array_length(segs, 1) THEN k := k + 1; outs[k] := ''; END IF;
+    ELSE
+      k := k + 1; outs[k] := seg;
+    END IF;
+  END LOOP;
+  t := coalesce(array_to_string(outs[1:k], '/'), '');
   LOOP prev := t; t := regexp_replace(t, '([^:/])//+', '\1/', 'g'); EXIT WHEN t = prev; END LOOP;
   RETURN t;
 EXCEPTION WHEN OTHERS THEN
   RETURN ' /storage/v1/%undecodable ';
 END $$;
 
--- Every storage reference in a text: "/storage/v1/..." or "exercise-media/..." up to whitespace,
--- a double quote, '?' or '#' -- in the text AS WRITTEN and in its normalised copy (above). A
+-- Every storage reference in a text: the WHOLE run of characters (up to whitespace, a double
+-- quote, '?' or '#', on both sides) that contains "/storage/v1/" or "exercise-media/" -- so the
+-- scheme and host of a URL are part of the reference and judged with it (reviewer R2-1: a run
+-- such as https://evil.example/sub/storage/v1/... is one reference, never the relative-looking
+-- tail) -- in the text AS WRITTEN and in its normalised copy (above). A
 -- reference found in the normalised copy that is not also found, character for character, in the
 -- text as written is returned with the prefix "normalised-only:", so it fails the canonical test:
 -- the spelling resolves to a storage object but does not NAME it, and only a reference that names
@@ -146,11 +188,11 @@ AS $$
   WITH raw AS (
     SELECT m[1] AS ref
       FROM regexp_matches(coalesce(p_text, ''),
-                          '(/storage/v1/[^[:space:]"?#]*|exercise-media/[^[:space:]"?#]*)', 'gi') AS m),
+                          '([^[:space:]"?#]*(?:/storage/v1/|exercise-media/)[^[:space:]"?#]*)', 'gi') AS m),
   norm AS (
     SELECT m[1] AS ref
       FROM regexp_matches(public.media_text_normalised(p_text),
-                          '(/storage/v1/[^[:space:]"?#]*|exercise-media/[^[:space:]"?#]*)', 'gi') AS m)
+                          '([^[:space:]"?#]*(?:/storage/v1/|exercise-media/)[^[:space:]"?#]*)', 'gi') AS m)
   SELECT coalesce(array_agg(DISTINCT s.ref ORDER BY s.ref), '{}'::text[])
     FROM (SELECT raw.ref FROM raw
           UNION ALL
@@ -196,18 +238,64 @@ AS $$
    WHERE coalesce(u, '') <> '';
 $$;
 
+-- The project's own storage origin, e.g. https://<ref>.supabase.co (reviewer R2-1): the config
+-- value 076 already keeps, the vault secret 'project_url' read by name through
+-- public.project_base_url(). NULL when it is not set or not a plain http(s) origin -- then no
+-- absolute storage URL can be shown to be the project's own, and rule 1 refuses every one
+-- (fail closed); relative references keep working. It must equal the SUPABASE_URL the app is
+-- built with (getPublicUrl builds every stored URL from it).
+CREATE OR REPLACE FUNCTION public.exercise_media_origin()
+RETURNS text
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  o text;
+BEGIN
+  o := public.project_base_url();
+  IF o IS NULL OR o !~ '^https?://[^/[:space:]"?#@\\]+$' THEN
+    RETURN NULL;
+  END IF;
+  RETURN o;
+EXCEPTION WHEN OTHERS THEN
+  RETURN NULL;
+END $$;
+
+-- The storage path of a reference found by exercise_storage_refs, or NULL when the reference is
+-- not the project's own storage (reviewer R2-1): relative ("/storage/v1/...", "exercise-media/...")
+-- or exactly on exercise_media_origin() followed by "/storage/v1/". Another project, a lookalike
+-- host (proj.supabase.co.evil.example), a userinfo host, another scheme or a protocol-relative
+-- host gives NULL, and rule 1 refuses it like any non-canonical reference.
+CREATE OR REPLACE FUNCTION public.exercise_storage_ref_path(p_ref text)
+RETURNS text
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT CASE
+           WHEN p_ref ~ '^(/storage/v1/|/?exercise-media/)' THEN p_ref
+           WHEN o.origin IS NOT NULL AND starts_with(p_ref, o.origin || '/storage/v1/')
+             THEN substr(p_ref, length(o.origin) + 1)
+           ELSE NULL
+         END
+    FROM (SELECT public.exercise_media_origin() AS origin) o;
+$$;
+
 CREATE OR REPLACE FUNCTION public.exercise_storage_refs_ok(p_exercise_id uuid, p_text text)
 RETURNS boolean
 LANGUAGE sql
-IMMUTABLE
-SET search_path = pg_catalog, pg_temp
+STABLE
+SET search_path = public, pg_temp
 AS $$
   SELECT NOT EXISTS (
     SELECT 1 FROM unnest(public.exercise_storage_refs(p_text)) AS r(ref)
      WHERE p_exercise_id IS NULL
-        OR r.ref !~ ('^(/storage/v1/(object|render/image)/(public|sign|authenticated)/)?'
-                     || 'exercise-media/exercises/' || p_exercise_id::text
-                     || '/[A-Za-z0-9][A-Za-z0-9._-]{0,254}$'));
+        OR coalesce(public.exercise_storage_ref_path(r.ref), '')
+           !~ ('^(/storage/v1/(object|render/image)/(public|sign|authenticated)/|/)?'
+               || 'exercise-media/exercises/' || p_exercise_id::text
+               || '/[A-Za-z0-9][A-Za-z0-9._-]{0,254}$'));
 $$;
 
 CREATE OR REPLACE FUNCTION public.exercise_is_published(p_visibility text, p_submission_status text)
@@ -251,6 +339,24 @@ AS $$
       OR public.is_content_editor();
 $$;
 
+-- Reviewer R2-4: none of the helpers is for anon (/rpc). authenticated keeps EXECUTE because the
+-- rule-1 trigger runs as the caller; service_role because it writes rows too.
+REVOKE ALL ON FUNCTION public.media_text_normalised(text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.exercise_storage_refs(text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.exercise_row_media_text(jsonb) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.exercise_carried_media_urls(jsonb) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.exercise_media_origin() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.exercise_storage_ref_path(text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.exercise_storage_refs_ok(uuid, text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.exercise_is_published(text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.media_text_normalised(text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.exercise_storage_refs(text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.exercise_row_media_text(jsonb) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.exercise_carried_media_urls(jsonb) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.exercise_media_origin() TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.exercise_storage_ref_path(text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.exercise_storage_refs_ok(uuid, text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.exercise_is_published(text, text) TO authenticated, service_role;
 REVOKE ALL ON FUNCTION public.exercise_media_object_locked(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.exercise_media_object_locked(text) TO authenticated;
 REVOKE ALL ON FUNCTION public.storage_write_keeps_published_media(text, text) FROM PUBLIC, anon;

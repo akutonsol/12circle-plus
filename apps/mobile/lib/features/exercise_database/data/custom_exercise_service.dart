@@ -4,6 +4,7 @@ import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
 import 'models/exercise_detail_model.dart';
 import '../../workout/data/models/video_variant_model.dart';
+import '../domain/exercise_media_ref.dart';
 
 class CustomExerciseService {
   // Resolved on use, not in the constructor — the same rule WorkoutService
@@ -1344,4 +1345,45 @@ class CustomExerciseService {
       return _db.storage.from('exercise-media').getPublicUrl(path);
     } catch (e) { lastError = e; return null; }
   }
+
+  /// RV4-1 / OD-43 (migration 224). Asks the server (edge function
+  /// `bind-exercise-media`, service role) to copy an upload of this exercise
+  /// into the server-only `exercise-media/published/` namespace and answers the
+  /// copy's public URL -- an object no client can ever obtain a signed upload
+  /// URL for, so the bytes a published exercise serves cannot be swapped by a
+  /// signed upload URL issued before publishing.
+  ///
+  /// Null when [uploadedUrl] is not an upload of [exerciseId], or the server
+  /// did not bind it (not deployed, refused, offline): the caller then keeps
+  /// the upload's own URL, exactly as before 224. Under OD-43 variant (a) the
+  /// server refuses to publish an unbound URL, and the row write that follows
+  /// reports it. Never throws; never trusts an answer that is not a copy of
+  /// this exercise's same file.
+  Future<String?> bindExerciseMedia(String exerciseId, String uploadedUrl) async {
+    bindError = null;
+    final name = ExerciseMediaRef.uploadedObjectName(uploadedUrl, exerciseId);
+    if (name == null) return null;
+    String? bound;
+    try {
+      final res = await _db.functions.invoke('bind-exercise-media',
+          body: {'exercise_id': exerciseId, 'source': name});
+      final data = res.data;
+      final url = data is Map ? data['url'] : null;
+      final file = name.substring(name.lastIndexOf('/') + 1);
+      if (url is String &&
+          ExerciseMediaRef.isBoundCopy(url, exerciseId) &&
+          (url.split('?').first.endsWith('/$file'))) {
+        bound = url;
+      }
+    } catch (e) {
+      // Not deployed, refused or offline: the caller keeps the upload's URL
+      // (kept apart from lastError, which the save flow reports per step).
+      bindError = e;
+    }
+    return bound;
+  }
+
+  /// Why the last [bindExerciseMedia] did not bind (null: it did, or it was
+  /// not asked to). Diagnostic only; never shown as a save failure.
+  Object? bindError;
 }
