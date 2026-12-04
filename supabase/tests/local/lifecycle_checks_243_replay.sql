@@ -72,7 +72,7 @@ declare
   K constant uuid := 'c2220000-0000-0000-0000-0000000000c1';
   C constant uuid := 'c2220000-0000-0000-0000-0000000000b1';
   REL constant uuid := 'c2220000-0000-0000-0000-00000000cc01';
-  r text; v text; ok boolean; bad text;
+  r text; v text; ok boolean; bad text; seen text;
 begin
   -- ── C: out-of-vocabulary values are refused ─────────────────────────────────────────────
   -- R3 st.sql probe 1: the client writes 'Active' on its own relationship
@@ -161,14 +161,18 @@ begin
   insert into res values ('V06 every assignment, class booking and submission status is accepted', ok, coalesce(nullif(bad,''),'all ok'));
   -- V06b (review IR-1): every status literal a database function writes to workout_program_assignments
   -- (pg_proc bodies, "workout_program_assignments set status='<v>'") is accepted by the 243 CHECK.
-  ok := true; bad := '';
+  ok := true; bad := ''; seen := '';
+  -- re-review RR-3: an optional public. prefix and table alias are matched, and the row cannot pass
+  -- vacuously -- the found set must include generate_client_plan's 'superseded'.
   for v in select distinct m[1] from pg_proc p,
-             regexp_matches(p.prosrc, 'workout_program_assignments\s+set\s+status\s*=\s*''([a-z_]+)''', 'gi') m
+             regexp_matches(p.prosrc, '(?:public\.)?workout_program_assignments(?:\s+(?:as\s+)?[a-z_]+)?\s+set\s+status\s*=\s*''([a-z_]+)''', 'gi') m
            where p.pronamespace = 'public'::regnamespace loop
+    seen := seen||v||' ';
     r := pg_temp.try_svc(format($q$update public.workout_program_assignments set status=%L where id='c2220000-0000-0000-0000-00000000de01'$q$, v));
     if r <> 'ok/n=1' then ok := false; bad := bad||v||'='||r||' '; end if;
   end loop;
-  insert into res values ('V06b every assignment status a database function writes is accepted (generate_client_plan: superseded)', ok, coalesce(nullif(bad,''),'all ok'));
+  insert into res values ('V06b every assignment status a database function writes is accepted (generate_client_plan: superseded)',
+    ok and seen like '%superseded %', coalesce(nullif(bad,''),'all ok')||' found='||seen);
   -- V07: the app's own shapes, signed in (coach declines, client cancels coaching, client cancels a call)
   r := pg_temp.run_as(C, format($q$update public.coach_client_relationships set status='cancelled', cancel_reason='moving' where id=%L and status='active'$q$, REL));
   insert into res values ('V07 the client''s cancelCoach still works (cancelled, server labels cancelled_by)',

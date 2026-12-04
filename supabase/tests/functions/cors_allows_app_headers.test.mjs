@@ -5,7 +5,7 @@
 // header; a function whose Access-Control-Allow-Headers omits it fails every call.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,5 +30,32 @@ for (const name of readdirSync(fnDir)) {
     const allowed = decl[1].split(',').map((h) => h.trim().toLowerCase());
     const missing = appHeaders.filter((h) => !allowed.includes(h));
     assert.deepEqual(missing, [], `${name} preflight would refuse: ${missing.join(', ')}`);
+  });
+}
+
+// Re-review RR-6: a function the app invokes must not silently drop out of this check because its CORS
+// declaration is written in a shape the regex above does not parse (double quotes, a shared helper...).
+function dartFiles(dir) {
+  const out = [];
+  for (const n of readdirSync(dir)) {
+    const f = join(dir, n);
+    if (statSync(f).isDirectory()) out.push(...dartFiles(f));
+    else if (n.endsWith('.dart')) out.push(f);
+  }
+  return out;
+}
+const invoked = new Set();
+for (const f of dartFiles(join(root, 'apps', 'mobile', 'lib'))) {
+  for (const m of readFileSync(f, 'utf8').matchAll(/\.invoke\(\s*['"]([a-z0-9-]+)['"]/g)) invoked.add(m[1]);
+}
+test('the app invokes Edge Functions by name (the scan below is not empty)', () => {
+  assert.ok(invoked.size >= 10, `found only ${invoked.size} invoked functions`);
+});
+for (const name of [...invoked].sort()) {
+  test(`${name} (invoked by the app) declares a CORS Allow-Headers this test can read`, () => {
+    const file = join(fnDir, name, 'index.ts');
+    assert.ok(existsSync(file), `${name}/index.ts not found`);
+    assert.match(readFileSync(file, 'utf8'), /'Access-Control-Allow-Headers'\s*:\s*'[^']*'/,
+      `${name}: no parseable Access-Control-Allow-Headers declaration`);
   });
 }

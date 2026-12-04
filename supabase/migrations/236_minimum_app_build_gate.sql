@@ -49,6 +49,8 @@ INSERT INTO public.app_release_policy (id) VALUES (true) ON CONFLICT (id) DO NOT
 
 ALTER TABLE public.app_release_policy ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.app_release_policy FROM PUBLIC, anon, authenticated;
+-- re-review RR-5: an earlier candidate's blanket read policy is removed if present.
+DROP POLICY IF EXISTS "signed-in apps read the release policy" ON public.app_release_policy;
 -- No member grant and no member policy (Phase 5 integration, guard SEC-027 "no blanket read policy"):
 -- the app reads the policy only through app_version_policy() below, which is SECURITY DEFINER.
 

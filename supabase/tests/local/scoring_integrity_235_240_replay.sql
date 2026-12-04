@@ -371,7 +371,9 @@ begin
   insert into public.coaching_calls(client_id,coach_id,availability_slot_id,scheduled_at,status)
     values (M, K, 'a2200000-0000-0000-0000-0000000005a1', now()+interval '2 days', 'scheduled') returning id::text into r2;
   r  := pg_temp.aw(M, 'coaching', 'book_session', 15, 'call', r2, 'book:a2200000-0000-0000-0000-0000000005a1');
-  insert into res values ('DR2 delete a booked call and re-book the same slot: book_session does not pay again', r = 'ok:0' and pg_temp.life(M) = l0, 'delete='||x||' award='||r);
+  -- re-review RR-4: the slot must really have been freed (the client's own delete, or the coach's).
+  insert into res values ('DR2 delete a booked call and re-book the same slot: book_session does not pay again',
+    r = 'ok:0' and pg_temp.life(M) = l0 and (x = 'ok:1' or x like '%coach_delete=ok:1'), 'delete='||x||' award='||r);
   x  := pg_temp.run_as(M, format('delete from public.challenge_participants where user_id=%L and challenge_id=%L returning 1', M, CH));
   r2 := pg_temp.run_as(M, format('insert into public.challenge_participants(challenge_id,user_id,current_progress) values (%L,%L,0) returning 1', CH, M));
   r  := pg_temp.aw(M, 'challenges', 'challenge_join', 25, 'challenge', CH::text, 'challenge_join:'||CH);

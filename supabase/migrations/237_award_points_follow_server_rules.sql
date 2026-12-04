@@ -90,6 +90,8 @@ CREATE TABLE IF NOT EXISTS public.score_rules (
 );
 ALTER TABLE public.score_rules ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.score_rules FROM PUBLIC, anon, authenticated;
+-- re-review RR-5: an earlier candidate's blanket read policy is removed if present.
+DROP POLICY IF EXISTS "members read the scoring rules" ON public.score_rules;
 -- No member grant and no member policy (Phase 5 integration, guard SEC-027 "no blanket read policy"):
 -- only award_points / penalize_points read the rules, as SECURITY DEFINER; no app or Edge Function
 -- reads this table. RLS stays on with no policy, so a direct member read is refused.

@@ -69,9 +69,17 @@ else
   res+=$'\n'"FAIL|APP-00 every notification type the Flutter app sends to another member has a server template|types=$n_app missing:${missing:- none}"
 fi
 
+
+# Phase 5 integration (IR-6): 209 now refuses to apply once 227's detect_pr_on_set_log body is live, by
+# design. W0 and B0 re-apply 209 to a THROWAWAY copy of the top build to test 209's own refusal and
+# backfill, so each copy first gets a PR-function body without 227's marker -- the state of a database
+# before 227. The guard itself and every assertion below are unchanged.
+pre227(){ "${PSQL[@]}" "$1" >/dev/null 2>&1 -c "create or replace function public.detect_pr_on_set_log() returns trigger language plpgsql as \$f\$ begin return NEW; end \$f\$" || true; }
+
 # W0: 209 refuses to apply where 193's activated_by is missing, and creates nothing (throwaway copy).
 R="${DB}_w0_$$"
 if "${PSQL[@]}" -c "drop database if exists $R" -c "create database $R template $DB" postgres >/dev/null 2>&1; then
+  pre227 "$R"
   "${PSQL[@]}" "$R" >/dev/null 2>&1 -c "drop trigger if exists trg_notifications_member_insert on public.notifications" \
     -c "drop function if exists public.notification_member_template(text,uuid,text)" \
     -c "alter table public.coach_client_relationships drop column if exists activated_by cascade" || true
@@ -101,6 +109,7 @@ insert into public.coach_client_relationships(client_id,coach_id,status,initiate
  ('a2050000-0000-0000-0000-0000000000f4','a2050000-0000-0000-0000-0000000000f9','rejected','client',null,false);
 alter table public.coach_client_relationships enable trigger user;
 SQL
+  pre227 "$R"
   "${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$M205" "$R" >/dev/null 2>&1 && ap=ok || ap=failed
   b0=$("${PSQL[@]}" "$R" -c "select string_agg(right(client_id::text,2)||'='||was_active, ',' order by client_id) from public.coach_client_relationships where coach_id='a2050000-0000-0000-0000-0000000000f9'")
   [[ $ap == ok && $b0 == "f1=true,f2=true,f3=false,f4=false" ]] && ok=PASS || ok=FAIL
