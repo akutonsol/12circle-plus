@@ -64,10 +64,22 @@
 --   DROP TRIGGER trg_workout_set_logs_library_key ON public.workout_set_logs;
 --   DROP TRIGGER trg_program_workouts_library_keys ON public.program_workouts;
 --   ALTER TABLE public.workout_set_logs DROP COLUMN library_exercise_id;
---   re-apply 190 (detect_pr_on_set_log) and 119's _plan_day_exercises; DROP the new functions.
+--   re-run 209's CREATE OR REPLACE FUNCTION public.detect_pr_on_set_log statement ALONE (not the 209
+--   file, which refuses once this body is live -- IR-6; and not 190's body, which would put back the
+--   member-typed exercise name in the coach notice) and 119's _plan_day_exercises; DROP the new functions.
 --   Prescription elements keep the exercise_id they were given (harmless: the contract allows it).
 
 BEGIN;
+
+DO $order$
+BEGIN
+  -- Phase 5 apply-order guard (integration review IR-6): this file redefines a function migration 209
+  -- (pending) defines or changes; applied before 209 it would restate rules on the wrong base.
+  IF NOT (EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'detect_pr_on_set_log' AND p.prosrc LIKE '%hit a new PR: %')) THEN
+    RAISE EXCEPTION 'migration 227 requires migration 209 (detect_pr_on_set_log with 209''s server-template coach notice) to be applied first';
+  END IF;
+END
+$order$;
 
 -- ── 1. Name normalisation + the resolver ────────────────────────────────────────────────────
 

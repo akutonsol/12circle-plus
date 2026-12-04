@@ -24,6 +24,18 @@
 
 BEGIN;
 
+DO $order$
+BEGIN
+  -- Phase 5 apply-order guard (integration review IR-6): migration 237 redefines penalize_points() after this
+  -- file. Applied AFTER migration 237, this file would silently put back the older body (the client-chosen penalty size and key 237 removed).
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'public' AND p.proname = 'penalize_points'
+                AND p.prosrc LIKE '%score_rules%') THEN
+    RAISE EXCEPTION 'migration 216 must not be applied after migration 237: public.penalize_points() already carries 237''s rule';
+  END IF;
+END
+$order$;
+
 CREATE OR REPLACE FUNCTION public.penalize_points(p_category text, p_action text, p_points integer, p_dedup_key text DEFAULT NULL::text)
  RETURNS integer
  LANGUAGE plpgsql

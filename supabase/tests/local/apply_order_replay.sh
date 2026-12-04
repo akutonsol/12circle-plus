@@ -7,6 +7,9 @@
 #   205 -> 214   enforce_registration_integrity()                        138's trigger + 205's body
 #   206 -> 211   coaching_calls_parties()                                206's trigger
 #   207 -> 215   workout_sessions_server_lifecycle()                     207's trigger
+#   209 -> 227   detect_pr_on_set_log()                                  209's body (integration IR-6)
+#   210 -> 224   exercise_storage_refs_ok()                              210's exercise_media_origin()
+#   216 -> 237   penalize_points()                                       216's month-aware body
 #
 # Each SUCCESSOR refuses to apply before its predecessor (it would leave a function no trigger calls,
 # or restate rules that were never approved), and each PREDECESSOR refuses to apply once its
@@ -86,8 +89,22 @@ apply_range "$BASE" 206 206
 fresh_copy; r=$(try_apply "$COPY" 215); n=$(q "$COPY" "select count(*) from pg_proc where proname='workout_sessions_server_lifecycle'")
 row "O04 215 refuses to apply before 207 (no trigger-less function left behind)" $([[ $r == *"requires migration 207"* && $n == 0 ]] && echo 1 || echo 0) "$r; functions=$n"
 
-# O05 positive: the whole chain applies in order
+# O05 positive: the whole chain applies in order.
+# O11-O13 (integration review IR-6): on the way, just BEFORE each predecessor is applied, its Phase 5
+# successor refuses to apply on a copy (227 needs 209's PR body, 224 needs 210's exercise_media_origin,
+# 237 needs 216's month-aware penalize_points).
+check_req(){ # id succ pred fn
+  fresh_copy; local r; r=$(try_apply "$COPY" "$2")
+  row "$1 $2 refuses to apply before $3 ($4)" $([[ $r == *"requires migration $3"* ]] && echo 1 || echo 0) "$r"
+}
 ok=1; for f in "$MIG"/*.sql; do v="$(basename "$f")"; v="${v%%_*}"; [[ "$v" < 207 || "$v" > "$THROUGH" ]] && continue
+  if [[ "$THROUGH" > 236 ]]; then
+    case "$v" in
+      209) check_req O11 227 209 'detect_pr_on_set_log' ;;
+      210) check_req O12 224 210 'exercise_storage_refs_ok / exercise_media_origin' ;;
+      216) check_req O13 237 216 'penalize_points' ;;
+    esac
+  fi
   "${PSQL[@]}" -v ON_ERROR_STOP=1 -f "$f" "$BASE" >/dev/null 2>&1 || { ok=0; bad=$(basename "$f"); break; }; done
 row "O05 the chain applies in order through $THROUGH (positive control)" $ok "${bad:-all applied}"
 
@@ -102,6 +119,12 @@ check_pred O06 194 218 accept_coach_invite 'NOT public.is_coach_profile(v_inv.co
 check_pred O07 205 214 enforce_registration_integrity '214 (R2-F1)'
 check_pred O08 206 211 coaching_calls_parties '211 (R3-D2'
 check_pred O09 207 215 workout_sessions_server_lifecycle '215: a session always has a status'
+# O14-O16 (integration review IR-6): the Phase 5 supersessions of pending functions
+if [[ "$THROUGH" > 236 ]]; then
+  check_pred O14 209 227 detect_pr_on_set_log 'library_exercise_id'
+  check_pred O15 210 224 exercise_storage_refs_ok 'exercise-media/published/'
+  check_pred O16 216 237 penalize_points 'score_rules'
+fi
 
 # O10 positive: re-running a successor on a database that already has it is a no-op that applies
 "${PSQL[@]}" -c "drop database if exists $COPY" postgres >/dev/null 2>&1

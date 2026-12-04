@@ -67,6 +67,16 @@
 
 BEGIN;
 
+DO $order$
+BEGIN
+  -- Phase 5 apply-order guard (integration review IR-6): this file redefines a function migration 216
+  -- (pending) defines or changes; applied before 216 it would restate rules on the wrong base.
+  IF NOT (EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'penalize_points' AND p.prosrc LIKE '%current_cycle_score = coalesce(v_cycle, 0)%')) THEN
+    RAISE EXCEPTION 'migration 237 requires migration 216 (penalize_points with 216''s month cycle) to be applied first';
+  END IF;
+END
+$order$;
+
 CREATE TABLE IF NOT EXISTS public.score_rules (
   action       text PRIMARY KEY,
   category     text    NOT NULL,

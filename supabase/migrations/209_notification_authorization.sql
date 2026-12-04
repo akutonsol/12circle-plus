@@ -89,6 +89,18 @@
 
 BEGIN;
 
+DO $order$
+BEGIN
+  -- Phase 5 apply-order guard (integration review IR-6): migration 227 redefines detect_pr_on_set_log() after this
+  -- file. Applied AFTER migration 227, this file would silently put back the older body (227's library-key personal records).
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'public' AND p.proname = 'detect_pr_on_set_log'
+                AND p.prosrc LIKE '%library_exercise_id%') THEN
+    RAISE EXCEPTION 'migration 209 must not be applied after migration 227: public.detect_pr_on_set_log() already carries 227''s rule';
+  END IF;
+END
+$order$;
+
 -- "Coach voice" reads coach_client_relationships.activated_by, which 193 adds and pins. A plpgsql
 -- body resolves columns only when it runs, so without 193 this would apply cleanly and then refuse
 -- every coach-voice notification at run time. Refuse to apply instead.

@@ -361,15 +361,15 @@ begin
   r  := pg_temp.aw(M, 'workouts', 'workout_complete', 25, 'workout', 'wk-done', 'workout_complete:wk-done');
   insert into res values ('DR1 delete a completed session and redo the workout: workout_complete does not pay again', r = 'ok:0' and pg_temp.life(M) = l0, 'delete='||x||' award='||r);
   x  := pg_temp.run_as(M, format('delete from public.coaching_calls where id=%L returning 1', call_new));
-  if x = 'ok:1' then
-    insert into public.coaching_calls(client_id,coach_id,availability_slot_id,scheduled_at,status)
-      values (M, K, 'a2200000-0000-0000-0000-0000000005a1', now()+interval '2 days', 'scheduled') returning id::text into r2;
-  else
+  if x <> 'ok:1' then
     -- Phase 5 integration: with 220 (member deletes keep evidence) a client's DELETE of its call
-    -- matches no row (x = 'ok:null'), so the slot is still held by the original booking and cannot
-    -- be re-booked. The property is the same: asking again for that booking's award pays nothing.
-    r2 := call_new::text;
+    -- matches no row (x = 'ok:null'). The call's COACH may still delete it (220 refuses only the
+    -- client), and 187 then frees the slot -- so the re-book path this row exists for is still
+    -- reachable, and is exercised that way (integration review IR-11).
+    x := x || ' / coach_delete=' || pg_temp.run_as(K, format('delete from public.coaching_calls where id=%L returning 1', call_new));
   end if;
+  insert into public.coaching_calls(client_id,coach_id,availability_slot_id,scheduled_at,status)
+    values (M, K, 'a2200000-0000-0000-0000-0000000005a1', now()+interval '2 days', 'scheduled') returning id::text into r2;
   r  := pg_temp.aw(M, 'coaching', 'book_session', 15, 'call', r2, 'book:a2200000-0000-0000-0000-0000000005a1');
   insert into res values ('DR2 delete a booked call and re-book the same slot: book_session does not pay again', r = 'ok:0' and pg_temp.life(M) = l0, 'delete='||x||' award='||r);
   x  := pg_temp.run_as(M, format('delete from public.challenge_participants where user_id=%L and challenge_id=%L returning 1', M, CH));

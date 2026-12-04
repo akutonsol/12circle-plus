@@ -11,7 +11,8 @@
 -- own header follows for traceability. The option branch must DROP its copy when rebased.
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under environments.qa.pending["218"].
--- Requires 194 (it redefines accept_coach_invite). Rollback: re-run 194's accept_coach_invite and
+-- Requires 194 (it redefines accept_coach_invite). Rollback: re-run 194's accept_coach_invite STATEMENT
+-- ALONE (the 194 file refuses while 218's body is live -- review R1-3) and
 -- 001's "coaches manage invites" policy, and restore the table grants (see the body).
 --
 -- PROVISIONAL "PROV-194-INVITER" — NOT a migration, NOT numbered, NOT applied anywhere.

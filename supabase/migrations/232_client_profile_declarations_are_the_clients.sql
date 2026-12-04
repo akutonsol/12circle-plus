@@ -9,7 +9,7 @@
 -- DEPENDS ON (by number): 015 ("coaches can update client profiles": an active coach may UPDATE its
 --   client's whole profile row), 115 (enforce_profile_privilege pins role, tier, Stripe, email,
 --   ratings, ai_client_summary, assigned_coach_id; apply_parq_risk derives risk from the answers),
---   116 is_admin(). Independent of 193-231.
+--   116 is_admin(), 153 admin_can() + 155 (support holds Users/update). Independent of 193-231.
 --
 -- THE DEFECT (supabase/tests/local/client_data_access_231_replay.sql rows PR01-PR05; on 000-231 the
 --   refusal rows FAIL). 015's policy has no column restriction, and 115 pinned only the privilege
@@ -23,8 +23,10 @@
 --
 -- THE RULE (decision-free: these are the client's own declarations under every policy). When a
 --   signed-in caller who is NOT the profile's owner and NOT an admin changes any column below, 42501.
---   The service path (auth.uid() NULL), the owner, and admins (admin_update_user_name,
---   admin_set_user_role) are unchanged; so is a client's review recalculating its coach's rating
+--   The service path (auth.uid() NULL), the owner, and admins (is_admin(); admin_set_user_role) are
+--   unchanged; so is the Admin layer's rename (admin_update_user_name, authorized by
+--   admin_can('Users','update') -- the support role -- which may change first_name/last_name only;
+--   integration review IR-3, row PR06); so is a client's review recalculating its coach's rating
 --   (recalc_coach_rating writes only rating_avg / review_count).
 --
 -- WHAT IS LEFT TO THE OWNER (NEW-COACH-EDITABLE-CLIENT-FIELDS): the remaining columns a coach could
@@ -71,6 +73,13 @@ BEGIN
   SELECT array_agg(k) INTO v_changed
     FROM jsonb_each(to_jsonb(NEW)) AS e(k, v)
    WHERE k = ANY (v_declared) AND e.v IS DISTINCT FROM (to_jsonb(OLD) -> e.k);
+  -- The Admin layer's rename (admin_update_user_name, 161/162) is authorized by
+  -- admin_can('Users','update') -- the `support` role (155) -- not by role = 'admin'. A change of the
+  -- name columns ONLY passes for that capability (integration review IR-3); nothing else does.
+  IF v_changed IS NOT NULL AND v_changed <@ ARRAY['first_name', 'last_name']
+     AND public.admin_can('Users', 'update') THEN
+    RETURN NEW;
+  END IF;
   IF v_changed IS NOT NULL THEN
     RAISE EXCEPTION 'user_profiles: % belong(s) to the client and are not coach-writable',
       array_to_string(v_changed, ', ') USING ERRCODE = '42501';

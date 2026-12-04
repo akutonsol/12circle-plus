@@ -69,7 +69,9 @@
 --                                       (checkout_fulfilment.mjs isSubscription; create-checkout
 --                                       metadata.kind)
 --   workout_program_assignments.status  active (default; coach_program_service.dart assignProgram,
---                                       generate_client_plan), replaced (assignProgram); NULL
+--                                       generate_client_plan), replaced (assignProgram), superseded
+--                                       (generate_client_plan 048/052/077/121 supersedes the active
+--                                       assignment -- added on integration review IR-1); NULL
 --   class_bookings.status               confirmed / waitlisted (188 class_bookings_assign_seat),
 --                                       cancelled (live_class_service.dart cancel); NULL
 --   custom_exercises.submission_status  pending / approved / rejected (custom_exercise_service.dart
@@ -125,7 +127,7 @@ ALTER TABLE public.subscriptions ADD CONSTRAINT subscriptions_kind_check_243
 
 ALTER TABLE public.workout_program_assignments DROP CONSTRAINT IF EXISTS workout_program_assignments_status_check_243;
 ALTER TABLE public.workout_program_assignments ADD CONSTRAINT workout_program_assignments_status_check_243
-  CHECK (status IS NULL OR status IN ('active', 'replaced')) NOT VALID;
+  CHECK (status IS NULL OR status IN ('active', 'replaced', 'superseded')) NOT VALID;
 
 ALTER TABLE public.class_bookings DROP CONSTRAINT IF EXISTS class_bookings_status_check_243;
 ALTER TABLE public.class_bookings ADD CONSTRAINT class_bookings_status_check_243

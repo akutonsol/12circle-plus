@@ -420,6 +420,27 @@ insert into res
 select 'PR05 the client still edits its own intake and name (positive control)', pg_temp.wrote(r), r
   from (select pg_temp.probe(c, format($q$update public.user_profiles set parq_answers = '{"q1":true}', first_name = 'Me' where id = %L$q$, c)) r
           from pairs where st = 'A') t;
+-- PR06 (integration review IR-3): the Admin layer's rename path keeps working. admin_update_user_name is
+--   authorized by admin_can('Users','update') -- held by the `support` admin role (155) -- not by
+--   user_profiles.role = 'admin'. A support staffer whose profile role is NOT admin renames a client.
+insert into auth.users(id, email) values (md5('p5rel-support')::uuid, 'p5rel-support@local') on conflict (id) do nothing;
+insert into public.admin_role_assignments(user_id, admin_role, granted_by)
+values (md5('p5rel-support')::uuid, 'support', md5('p5rel-support')::uuid) on conflict do nothing;
+insert into res
+select 'PR06 a support staffer (Admin layer, profile role not admin) still renames a user (admin_update_user_name)',
+       r like 'ok/%' and not exists (select 1 from public.user_profiles where id = md5('p5rel-support')::uuid and role = 'admin'), r
+  from (select pg_temp.probe(md5('p5rel-support')::uuid,
+          format($q$select public.admin_update_user_name(%L, 'Renamed', 'BySupport')$q$, c)) r
+          from pairs where st = 'A') t;
+-- PR07: the same allowance does not reach the client's other declarations: a coach who ALSO holds the
+--   support role still cannot rewrite its client's PAR-Q answers directly.
+insert into public.admin_role_assignments(user_id, admin_role, granted_by)
+select k, 'support', k from pairs where st = 'A' on conflict do nothing;
+insert into res
+select 'PR07 a coach holding the support role still cannot rewrite its client''s PAR-Q answers', not pg_temp.wrote(r), r
+  from (select pg_temp.probe(k, format($q$update public.user_profiles set parq_answers = '{"forged":true}' where id = %L$q$, c)) r
+          from pairs where st = 'A') t;
+delete from public.admin_role_assignments where user_id = (select k from pairs where st = 'A') and admin_role = 'support';
 
 -- D4: a weekly review is never addressed to a coach who is not entitled to the subject
 --   C_A's old program (authored by K_E, its former coach: K_E coached C_A, C_A ended it) still

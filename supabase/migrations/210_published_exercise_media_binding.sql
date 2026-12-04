@@ -102,6 +102,18 @@
 
 BEGIN;
 
+DO $order$
+BEGIN
+  -- Phase 5 apply-order guard (integration review IR-6): migration 224 redefines exercise_storage_refs_ok() after this
+  -- file. Applied AFTER migration 224, this file would silently put back the older body (224's registered published/ copies would be refused).
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'public' AND p.proname = 'exercise_storage_refs_ok'
+                AND p.prosrc LIKE '%exercise-media/published/%') THEN
+    RAISE EXCEPTION 'migration 210 must not be applied after migration 224: public.exercise_storage_refs_ok() already carries 224''s rule';
+  END IF;
+END
+$order$;
+
 -- ── helpers ──────────────────────────────────────────────────────────────────
 -- The text a URL consumer actually resolves (review 4, RV4-2): Dart's Uri / a browser / the
 -- Storage server read "/storage/./v1/", "%73torage", "exercise%2Dmedia", "storage//v1",

@@ -40,6 +40,12 @@
 --      for one notice; ai-coaching-engine's accountability nudge uses it (one per user per day).
 --   4. ai_insights_one_per_day: UNIQUE (user_id, type, for_date), so the engine upserts and a
 --      concurrent or repeated run replaces today's insight instead of adding a second.
+--      DISCLOSED (integration review IR-10): one writer does NOT upsert -- ai_adjust_nutrition (124:123)
+--      does a plain INSERT of type 'nutrition_adjustment' with the default for_date. A SECOND nutrition
+--      adjustment on the same day now raises 23505 and that call's plan update rolls back (the
+--      ai-coaching-engine swallows the error). In effect at most one automatic calorie adjustment per
+--      member per day. Not changed here; making it explicit (day guard or ON CONFLICT DO NOTHING) is a
+--      follow-up.
 --   5. ai_cron_generate(text): the target set is server-evidenced activity only (workout_sessions,
 --      whose started_at 207 stamps server-side), daily_scores is dropped; users already served
 --      today (daily_insight) / in the last 6 days (weekly_review) are skipped; at most

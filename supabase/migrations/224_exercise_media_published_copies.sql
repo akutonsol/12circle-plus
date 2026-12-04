@@ -43,9 +43,20 @@
 --   content editor takes media down by changing the row.
 --
 -- Reversible: drop the three policies, the trigger-free helpers below and the table; recreate 210's
--- exercise_storage_refs_ok body (IMMUTABLE, exercises/ only).
+-- exercise_storage_refs_ok body (STABLE, exercises/ only, project-origin aware after R2-1) by running
+-- that CREATE OR REPLACE statement ALONE -- the 210 file refuses once this body is live (IR-6).
 
 BEGIN;
+
+DO $order$
+BEGIN
+  -- Phase 5 apply-order guard (integration review IR-6): this file redefines a function migration 210
+  -- (pending) defines or changes; applied before 210 it would restate rules on the wrong base.
+  IF NOT (to_regprocedure('public.exercise_media_origin()') IS NOT NULL AND to_regprocedure('public.exercise_storage_refs_ok(uuid,text)') IS NOT NULL) THEN
+    RAISE EXCEPTION 'migration 224 requires migration 210 (exercise_media_origin() and exercise_storage_refs_ok()) to be applied first';
+  END IF;
+END
+$order$;
 
 -- ── 1. published/ is server-only ─────────────────────────────────────────────
 -- TO public: anon and authenticated alike. service_role and the Storage superuser bypass RLS.
