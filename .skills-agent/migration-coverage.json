@@ -1,14 +1,14 @@
 {
   "summary": {
-    "authored": 221,
-    "range": "000–220",
+    "authored": 222,
+    "range": "000–221",
     "planAssignedRange": "123-131",
     "planFloor": 132,
     "qaRef": "eyqtldjqpgpljlqvpowh",
     "appliedThrough": 192,
     "preProgramme": 123,
     "preAssigned": 9,
-    "outsideByRule": 89,
+    "outsideByRule": 90,
     "unexplained": 0,
     "contiguous": true,
     "allDeclared": true
@@ -1558,6 +1558,13 @@
     {
       "migration": "220",
       "file": "supabase/migrations/220_coach_access_needs_a_coaching_relationship.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "221",
+      "file": "supabase/migrations/221_client_profile_declarations_are_the_clients.sql",
       "inManifest": true,
       "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
       "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"

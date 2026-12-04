@@ -296,7 +296,8 @@ select x.tbl, x.op, p.st, pg_temp.probe(p.k, format(x.stmt, p.c, p.k))
    ('goals', 'update-progress', $q$update public.goals set current_value = 1 where client_id = %L and coach_id = %L$q$),
    ('weekly_feedback', 'update-note', $q$update public.weekly_feedback set coach_note = 'x' where subject_id = %L and program_id in (select id from public.workout_programs where coach_id = %L)$q$),
    ('weekly_checkins', 'review', $q$update public.weekly_checkins set feedback_message = 'x' where user_id = %L and %L is not null$q$),
-   ('user_profiles', 'update-name', $q$update public.user_profiles set first_name = 'x' where id = %L and %L is not null$q$)
+   ('user_profiles', 'update-name', $q$update public.user_profiles set first_name = 'x' where id = %L and %L is not null$q$),
+   ('user_profiles', 'update-coaching-mode', $q$update public.user_profiles set coaching_mode = coaching_mode where id = %L and %L is not null$q$)
   ) x(tbl, op, stmt);
 
 -- Definer functions and RPCs (each undone)
@@ -329,6 +330,7 @@ select 'D2 '||m.tbl||' '||m.op||' by '||m.st, not pg_temp.wrote(m.r), m.r
   from mx m
  where m.st in ('S','E','W','P','Q','R','N')
    and (m.op in ('update','delete','insert','upsert','update-progress','update-note','review','update-name')
+        or m.op = 'update-coaching-mode'
         or (m.op = 'rpc' and m.tbl in ('create_weekly_review','update_communication','send_communication')))
    and m.tbl not in ('coach_notes', 'conversations', 'messages');  -- own notes, own chat: see INFO
 -- D2b: suspended and ended coaches read nothing through the active-coach gate (all OD-42 variants)
@@ -401,6 +403,22 @@ insert into res
 select 'G03 the active coach cannot re-key a client goal to another coach', not pg_temp.wrote(r), r
   from (select pg_temp.probe(k, format($q$update public.goals set coach_id = %L where client_id = %L$q$,
                                        (select k from pairs where st='N'), c)) r from pairs where st='A') t;
+
+-- PR (221): the active coach cannot rewrite what the client declares about itself
+insert into res
+select 'PR0'||x.n||' the active coach cannot rewrite the client''s '||x.what, not pg_temp.wrote(r), r
+  from pairs p cross join lateral (values
+    (1, 'PAR-Q answers',        $q$update public.user_profiles set parq_answers = '{"forged":true}' where id = %L$q$),
+    (2, 'medical conditions',   $q$update public.user_profiles set medical_conditions = 'none', has_injuries = false where id = %L$q$),
+    (3, 'consent',              $q$update public.user_profiles set consent_agreed = true, consent_date = now() where id = %L$q$),
+    (4, 'name and phone',       $q$update public.user_profiles set first_name = 'x', phone = '1' where id = %L$q$)
+  ) x(n, what, stmt)
+  cross join lateral (select pg_temp.probe(p.k, format(x.stmt, p.c)) r) t
+ where p.st = 'A';
+insert into res
+select 'PR05 the client still edits its own intake and name (positive control)', pg_temp.wrote(r), r
+  from (select pg_temp.probe(c, format($q$update public.user_profiles set parq_answers = '{"q1":true}', first_name = 'Me' where id = %L$q$, c)) r
+          from pairs where st = 'A') t;
 
 -- D4: a weekly review is never addressed to a coach who is not entitled to the subject
 --   C_A's old program (authored by K_E, its former coach: K_E coached C_A, C_A ended it) still
