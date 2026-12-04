@@ -64,7 +64,11 @@ export async function activatePaidRelationship(db, clientId, coachId, purchasedA
     p_coach: coachId,
     p_purchased_at: new Date(purchasedAtSeconds * 1000).toISOString(),
   });
-  if (error) throw new Error(`activate relationship failed: ${error.message ?? error}`);
+  if (error) {
+    // The SQLSTATE travels with the error (checkout_fulfilment.mjs tells a permanent 23503 from a
+    // transient failure; R1-4 / R2-5).
+    throw Object.assign(new Error(`activate relationship failed: ${error.message ?? error}`), { code: error.code });
+  }
   if (data === 'activated') return { activate: true, reason: 'activated' };
   if (typeof data === 'string' && data.startsWith('left:')) {
     log.warn('stripe-webhook: relationship left as it is:', data, { clientId, coachId });

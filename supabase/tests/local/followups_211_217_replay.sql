@@ -18,6 +18,8 @@
 -- shape where the app has one (cited per row). Every refusal is checked by the table's state,
 -- not only by the error, and every refusal has a positive control.
 -- On 000-210 the refusal rows FAIL: that is the reproduction. On 000-217 every row PASSes.
+-- Phase 5 hardening rows (T14-T16, E04, W20, AI06-AI10) FAIL on the pre-hardening candidate c2bf035
+-- (T14, T15, E04, AI06, AI07, AI09); W20 kills mutant M09; AI10 is an observation (owner gate R3-D12).
 -- Output: `PASS|id|detail` or `FAIL|id|detail` per assertion.
 
 \set ON_ERROR_STOP off
@@ -156,6 +158,33 @@ begin
   insert into res values ('T13 a client cannot cancel a call its coach marked completed (R3-D3)', r='ok/n=1' and x like '42501%' and n=1, 'coach:'||r||' client:'||x||' completed_and_slot_held='||n);
 end $$;
 
+-- 211 (Phase 5 hardening, review R1-6 / R1-7): the meeting link is the coach's, and a client's
+-- booking takes the slot's call type as it takes its time and length.
+do $$
+declare
+  K  constant uuid := 'f1100000-0000-0000-0000-0000000000c1';
+  C  constant uuid := 'f1100000-0000-0000-0000-0000000000b1';
+  S7 constant uuid := 'f1100000-0000-0000-0000-0000000005a7';
+  S8 constant uuid := 'f1100000-0000-0000-0000-0000000005a8';
+  r text; x text; cid uuid := 'f1100000-0000-0000-0000-00000000ca17'; cid2 uuid := 'f1100000-0000-0000-0000-00000000ca18';
+begin
+  insert into public.coach_availability(id,coach_id,slot_time,duration_minutes,type,is_booked) values
+    (S7, K, now()+interval '13 days', 30, 'check_in', false),
+    (S8, K, now()+interval '14 days', 30, 'check_in', false);
+  -- T15 the client books a check-in slot as a 90-minute strategy call (no app path: _book sends slot.type)
+  r := pg_temp.run_as(C, format($q$insert into public.coaching_calls(id,client_id,coach_id,availability_slot_id,scheduled_at,duration_minutes,call_type,status) values (%L,%L,%L,%L,now(),30,'strategy_90','scheduled')$q$, cid2, C, K, S8));
+  select call_type into x from public.coaching_calls where id=cid2;
+  insert into res values ('T15 a client booking takes the slot''s call_type, not its own (R1-7)', r='ok/n=1' and x='check_in', r||' type='||coalesce(x,'none'));
+  -- T16 positive: the coach sets the call's meeting link (206 kept the coach's writes)
+  r := pg_temp.run_as(C, format($q$insert into public.coaching_calls(id,client_id,coach_id,availability_slot_id,scheduled_at,duration_minutes,call_type,status) values (%L,%L,%L,%L,(select slot_time from public.coach_availability where id=%L),30,'check_in','scheduled')$q$, cid, C, K, S7, S7));
+  x := pg_temp.run_as(K, format($q$update public.coaching_calls set meeting_link='https://meet.example/coach-room' where id=%L$q$, cid));
+  insert into res values ('T16 the coach sets a call''s meeting link (positive control)', r='ok/n=1' and x='ok/n=1', r||' / '||x);
+  -- T14 the client replaces the coach's link with its own (phishing the coach once JOIN opens it)
+  r := pg_temp.run_as(C, format($q$update public.coaching_calls set meeting_link='https://evil.example/join' where id=%L$q$, cid));
+  select meeting_link into x from public.coaching_calls where id=cid;
+  insert into res values ('T14 a client cannot rewrite its call''s meeting_link (R1-6)', x='https://meet.example/coach-room' and r like '42501%', r||' link='||coalesce(x,'none'));
+end $$;
+
 -- ============================================================================================
 -- 212 · only a coach offers bookable availability (S-03)
 -- ============================================================================================
@@ -292,6 +321,12 @@ begin
   r := pg_temp.run_svc(format($q$insert into public.event_registrations(event_id,user_id,status,paid,payment_id) values (%L,%L,'registered',true,%L) on conflict (event_id,user_id) do update set paid=excluded.paid, payment_id=excluded.payment_id$q$, PEV, C, pay));
   select count(*) into n from public.event_registrations where event_id=PEV and user_id=C and paid;
   insert into res values ('E03 the webhook''s paid registration still lands (service path, positive control)', r='ok/n=1' and n=1, r||' paid_rows='||n);
+  -- E04 an event whose is_free is NULL: the app reads it as free (event_ticket_screen.dart `is_free ?? true`)
+  -- and offers Register, and create-checkout will not sell it a ticket -- refusing it left no way in (R1-5)
+  insert into public.events(id,title,event_date,vendor_id,status,is_free,price) values
+    ('f1100000-0000-0000-0000-00000000ee03','Legacy event',now()+interval '9 days','f1100000-0000-0000-0000-0000000000e1','published',null,0);
+  r := pg_temp.run_as(M, format($q$insert into public.event_registrations(event_id,user_id,qr_code,status) values (%L,%L,'TKT-N','confirmed')$q$, 'f1100000-0000-0000-0000-00000000ee03', M));
+  insert into res values ('E04 a member registers for an event whose is_free is NULL, as the app offers (R1-5)', r='ok/n=1', r);
 end $$;
 
 -- ============================================================================================
@@ -329,6 +364,14 @@ begin
   -- W19 positive: an abandoned session (the I-WRK-01 fixture's insert) still inserts
   r := pg_temp.run_as(M, $q$insert into public.workout_sessions(user_id,workout_id,workout_title,status) values ('f1100000-0000-0000-0000-0000000000a1','wk-ab','Ab','abandoned')$q$);
   insert into res values ('W19 an abandoned session still inserts (positive control)', r='ok/n=1', r);
+  -- W20 a legacy session with NO status (written before 215, here by the service path) is completed by
+  -- the member: not in progress, so not completable (215's "only from in_progress"; review R1-9, mutant M09)
+  sid := 'f1100000-0000-0000-0000-00000000f520';
+  insert into public.workout_sessions(id,user_id,workout_id,workout_title,status,duration_seconds,started_at)
+  values (sid, M, 'wk-legacy', 'Legacy', null, 86400, now()-interval '2 days');
+  r := pg_temp.run_as(M, format($q$update public.workout_sessions set status='completed' where id=%L$q$, sid));
+  select coalesce(status,'NULL') into x from public.workout_sessions where id=sid;
+  insert into res values ('W20 a session that is not in progress (legacy NULL status) cannot be completed (215)', x='NULL' and r like '42501%', r||' now='||x);
 end $$;
 
 -- ============================================================================================
@@ -388,6 +431,52 @@ begin
   insert into public.action_items(client_id,title,created_by) values (C,'AI plan step','ai');
   select count(*) into n from public.action_items where client_id=C and title='AI plan step' and created_by='ai';
   insert into res values ('AI05 the service path still writes ai items (positive control)', n=1, 'rows='||n);
+end $$;
+
+-- 217 (Phase 5 hardening, review R1-2): what an item IS stays as its author wrote it. A client UPDATE
+-- (policy "client updates own action items", USING only) could re-point, re-attribute and re-word it.
+-- The app's client writes are status / completed_at / proof_url / client_notes only
+-- (action_item_service.dart completeActionItem, reopen).
+do $$
+declare
+  K  constant uuid := 'f1100000-0000-0000-0000-0000000000c1';
+  K2 constant uuid := 'f1100000-0000-0000-0000-0000000000c2';
+  C  constant uuid := 'f1100000-0000-0000-0000-0000000000b1';
+  M  constant uuid := 'f1100000-0000-0000-0000-0000000000a1';
+  IX constant uuid := 'f1100000-0000-0000-0000-0000000a1006';
+  IO constant uuid := 'f1100000-0000-0000-0000-0000000a1007';
+  r text; x text; landed text := ''; col text; val text;
+begin
+  -- K2 (C's active coach since the 217 block) assigns IX as the app does
+  r := pg_temp.run_as(K2, format($q$insert into public.action_items(id,client_id,coach_id,title,description,category,points,created_by,status) values (%L,%L,%L,'Walk 20 min','after lunch','daily',10,'coach','pending')$q$, IX, C, K2));
+  -- AI06 each descriptive column of the coach's item, one at a time, as the client
+  foreach col in array array['coach_id','created_by','client_id','title','description','category','due_date'] loop
+    val := case col when 'coach_id' then quote_literal(K) when 'created_by' then '''client''' when 'client_id' then quote_literal(M)
+                    when 'title' then '''Your coach says: send ID to evil.example''' when 'description' then '''changed'''
+                    when 'category' then '''weekly''' else '''2030-01-01''' end;
+    x := pg_temp.run_as(C, format('update public.action_items set %I = %s where id=%L', col, val, IX));
+    if x not like '42501%' then landed := landed || col || '(' || x || ') '; end if;
+  end loop;
+  select coach_id||'/'||created_by||'/'||client_id||'/'||title||'/'||description||'/'||category||'/'||coalesce(due_date::text,'-') into x
+    from public.action_items where id=IX;
+  insert into res values ('AI06 a client cannot rewrite its coach''s item: coach_id, created_by, client_id, title, description, category, due_date (R1-2)',
+    r='ok/n=1' and landed='' and x = K2||'/coach/'||C||'/Walk 20 min/after lunch/daily/-', 'assign:'||r||' landed:'||coalesce(nullif(landed,''),'none')||' row='||x);
+  -- AI07 a client's own item is re-attributed to a coach it has never worked with (R1-2 repro)
+  r := pg_temp.run_as(C, format($q$insert into public.action_items(id,client_id,title,created_by) values (%L,%L,'x','client')$q$, IO, C));
+  x := pg_temp.run_as(C, format($q$update public.action_items set created_by='coach', coach_id=%L, title='Your coach says: send ID to evil.example' where id=%L$q$, K, IO));
+  select created_by||'/'||coalesce(coach_id::text,'none') into val from public.action_items where id=IO;
+  insert into res values ('AI07 a client cannot turn its own item into a coach''s item in another coach''s list (R1-2)', r='ok/n=1' and x like '42501%' and val='client/none', r||' / '||x||' row='||val);
+  -- AI08 positive: the client completes and reopens the coach's item exactly as the app does
+  r := pg_temp.run_as(C, format($q$update public.action_items set status='completed', completed_at=now(), proof_url='p/1.jpg', client_notes='done' where id=%L and client_id=%L$q$, IX, C));
+  x := pg_temp.run_as(C, format($q$update public.action_items set status='pending', completed_at=null where id=%L and client_id=%L$q$, IX, C));
+  insert into res values ('AI08 the client completes and reopens an item as the app does (positive control)', r='ok/n=1' and x='ok/n=1', r||' / '||x);
+  -- AI09 positive: the coach still edits its own item
+  r := pg_temp.run_as(K2, format($q$update public.action_items set title='Walk 30 min', due_date='2030-02-02' where id=%L$q$, IX));
+  insert into res values ('AI09 the coach still edits its own item (positive control)', r='ok/n=1', r);
+  -- AI10 OBSERVATION: points stay client-writable. Freezing them is owner decision R3-D12 (variant drafted
+  -- in docs/proposals/R3_D12_ACTION_ITEM_POINTS_FREEZE_VARIANT.sql, NOT active).
+  r := pg_temp.run_as(C, format($q$update public.action_items set points=5000 where id=%L$q$, IX));
+  insert into res values ('AI10 OBS a client''s write of points is not refused here (owner gate R3-D12)', true, r);
 end $$;
 
 select (case when ok then 'PASS' else 'FAIL' end)||'|'||id||'|'||coalesce(detail,'') from res order by id;

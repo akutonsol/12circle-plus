@@ -43,7 +43,23 @@
 --
 -- Reversible: re-run 138's CREATE OR REPLACE FUNCTION public.enforce_registration_integrity().
 
+-- APPLY ORDER (Phase 5 hardening, review R1-3): 214 redefines this function. This file REFUSES to run
+-- once 214's body is in place (re-applying it would put paid-event self-registration back), and 214
+-- refuses to run before this file.
+
 BEGIN;
+
+DO $order$
+BEGIN
+  -- Phase 5 apply-order guard (review R1-3): migration 214 redefines this function after this file. Applied
+  -- AFTER migration 214, this file would silently put back the older body and undo migration 214's fix.
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'public' AND p.proname = 'enforce_registration_integrity'
+                AND p.prosrc LIKE '%214 (R2-F1)%') THEN
+    RAISE EXCEPTION 'migration 205 must not be applied after migration 214: public.enforce_registration_integrity() already carries 214''s rule';
+  END IF;
+END
+$order$;
 
 CREATE OR REPLACE FUNCTION public.enforce_registration_integrity()
 RETURNS trigger

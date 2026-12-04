@@ -5,7 +5,7 @@
 -- environments.qa.pending["213"]. Replaces one trigger function body; no trigger, policy,
 -- grant or data change.
 --
--- THE DEFECT (supabase/tests/local/followups_211_213_replay.sql, rows R01-R02)
+-- THE DEFECT (supabase/tests/local/followups_211_217_replay.sql, rows R01-R02)
 --   151's audit_relationship_status_change() is the AFTER UPDATE trigger of BOTH
 --   coach_client_relationships (trg_audit_ccr_status) and coach_team_members
 --   (trg_audit_ctm_status). It picks the audit subject with one CASE expression:

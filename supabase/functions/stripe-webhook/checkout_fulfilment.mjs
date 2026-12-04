@@ -94,10 +94,26 @@ export function paymentGate(eventType, paymentStatus) {
   }
 }
 
+// R1-4 / R2-5 (Phase 5 hardening). A grant that can NEVER succeed: a foreign key refuses it (23503 --
+// the purchaser's or coach's profile, or the event, no longer exists) or Stripe no longer has the
+// subscription (resource_missing). Every redelivery fails the same way, so answering 500 only made
+// Stripe retry for three days and then give up -- with no ledger row, so money taken was never
+// flagged. Such a failure stops the grants and is recorded as an exception (needs_review) on a
+// 'fulfilled' ledger row, and the handler answers 200. Every OTHER failure still throws (500 ->
+// redelivery), which the retry contract above depends on.
+export class PermanentGrantFailure extends Error {}
+const PERMANENT_SQLSTATES = new Set(['23503']);
+
 // supabase-js reports a failed write as `{ error }`; every write here is checked (see index.ts).
 async function must(write, what) {
   const { error } = await write;
-  if (error) throw new Error(`${what} failed: ${error.message ?? error}`);
+  if (error) {
+    const msg = `${what} failed: ${error.message ?? error}`;
+    if (PERMANENT_SQLSTATES.has(error.code)) {
+      throw new PermanentGrantFailure(`${msg} (SQLSTATE ${error.code}: a row it names no longer exists)`);
+    }
+    throw new Error(msg);
+  }
 }
 
 const SUBSCRIPTION_KINDS = new Set(['coach', 'coach_plan', 'self_guided', 'ai_guided', 'package_monthly']);
@@ -181,22 +197,37 @@ export async function handleCheckoutEvent({ db, stripe, event, log = console }) 
     return await record('payment_failed');
   }
 
-  const granted = await fulfil(db, stripe, session, meta, kind);
+  const progress = { exceptions: [], relationshipOutcome: null };
+  let granted;
+  try {
+    granted = await fulfil(db, stripe, session, meta, kind, progress);
+  } catch (e) {
+    if (!(e instanceof PermanentGrantFailure)) throw e;      // transient: 500, Stripe redelivers
+    progress.exceptions.push(`paid, but not granted: ${e.message}; not retried, needs review`);
+    granted = { relationship_outcome: progress.relationshipOutcome, exception: progress.exceptions.join('; ') };
+  }
   return await record('fulfilled', granted);
 }
 
 // The grants. Unchanged from index.ts except: capacity follows the same "live subscription" rule
 // as the relationship, a coaching activation that is 'left' is reported, and credits are never
 // granted without the payment id that makes the grant idempotent.
-async function fulfil(db, stripe, session, meta, kind) {
-  const exceptions = [];
-  let relationshipOutcome = null;
+async function fulfil(db, stripe, session, meta, kind, progress = { exceptions: [], relationshipOutcome: null }) {
+  const exceptions = progress.exceptions;
 
   // Activates the coaching relationship a purchase pays for -- but never undoes a cancellation
   // that happened AFTER the purchase. Read, decide and write live in activation_gate.mjs / 204.
   async function activateRelationship(clientId, coachId, purchasedAt) {
-    const d = await activatePaidRelationship(db, clientId, coachId, purchasedAt);
-    relationshipOutcome = d.activate ? 'activated' : d.reason;
+    let d;
+    try {
+      d = await activatePaidRelationship(db, clientId, coachId, purchasedAt);
+    } catch (e) {
+      if (PERMANENT_SQLSTATES.has(e?.code)) {
+        throw new PermanentGrantFailure(`${e.message} (SQLSTATE ${e.code}: the client's or coach's account no longer exists)`);
+      }
+      throw e;
+    }
+    progress.relationshipOutcome = d.activate ? 'activated' : d.reason;
     if (!d.activate) exceptions.push(`paid, but the coaching relationship was not activated (${d.reason})`);
     return d;
   }
@@ -208,7 +239,15 @@ async function fulfil(db, stripe, session, meta, kind) {
     // Pull the subscription to capture status + period end.
     const subId = session.subscription;
     if (typeof subId !== 'string' || subId === '') throw new Error('subscription checkout without a subscription id');
-    const sub = await stripe.subscriptions.retrieve(subId);
+    let sub;
+    try {
+      sub = await stripe.subscriptions.retrieve(subId);
+    } catch (e) {
+      if (e?.code === 'resource_missing') {
+        throw new PermanentGrantFailure(`subscription ${subId} not found at Stripe (resource_missing)`);
+      }
+      throw e;
+    }
     const coachScoped = kind === 'coach' || kind === 'package_monthly';
     const subscriptionRow = {
       user_id: meta.user_id,
@@ -329,7 +368,7 @@ async function fulfil(db, stripe, session, meta, kind) {
   }
 
   return {
-    relationship_outcome: relationshipOutcome,
+    relationship_outcome: progress.relationshipOutcome,
     exception: exceptions.length ? exceptions.join('; ') : null,
   };
 }

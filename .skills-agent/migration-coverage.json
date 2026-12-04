@@ -1,14 +1,14 @@
 {
   "summary": {
-    "authored": 220,
-    "range": "000–219",
+    "authored": 224,
+    "range": "000–223",
     "planAssignedRange": "123-131",
     "planFloor": 132,
     "qaRef": "eyqtldjqpgpljlqvpowh",
     "appliedThrough": 192,
     "preProgramme": 123,
     "preAssigned": 9,
-    "outsideByRule": 88,
+    "outsideByRule": 92,
     "unexplained": 0,
     "contiguous": true,
     "allDeclared": true
@@ -1551,6 +1551,34 @@
     {
       "migration": "219",
       "file": "supabase/migrations/219_invitee_reads_invite_by_confirmed_email.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "220",
+      "file": "supabase/migrations/220_member_deletes_keep_evidence.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "221",
+      "file": "supabase/migrations/221_relationship_has_two_parties.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "222",
+      "file": "supabase/migrations/222_event_capacity_is_the_databases.sql",
+      "inManifest": true,
+      "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
+      "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"
+    },
+    {
+      "migration": "223",
+      "file": "supabase/migrations/223_conversation_preview_is_the_last_message.sql",
       "inManifest": true,
       "planCoverage": "OUTSIDE pre-assignment by rule (>= 132+, \"assigned at wave entry\")",
       "appliedStatus": "NOT ESTABLISHED HERE — expected_applied.json declares intent, not outcome"

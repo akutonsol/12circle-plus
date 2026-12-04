@@ -61,7 +61,23 @@
 -- Reversible: DROP TRIGGER trg_workout_sessions_server_lifecycle ON public.workout_sessions;
 --             DROP FUNCTION public.workout_sessions_server_lifecycle();
 
+-- APPLY ORDER (Phase 5 hardening, review R1-3): 215 redefines this trigger function. This file REFUSES
+-- to run once 215's body is in place (re-applying it would reopen the NULL-status bypass), and 215
+-- refuses to run before this file (it would leave a function no trigger calls).
+
 BEGIN;
+
+DO $order$
+BEGIN
+  -- Phase 5 apply-order guard (review R1-3): migration 215 redefines this function after this file. Applied
+  -- AFTER migration 215, this file would silently put back the older body and undo migration 215's fix.
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'public' AND p.proname = 'workout_sessions_server_lifecycle'
+                AND p.prosrc LIKE '%215: a session always has a status%') THEN
+    RAISE EXCEPTION 'migration 207 must not be applied after migration 215: public.workout_sessions_server_lifecycle() already carries 215''s rule';
+  END IF;
+END
+$order$;
 
 CREATE OR REPLACE FUNCTION public.workout_sessions_server_lifecycle()
 RETURNS trigger

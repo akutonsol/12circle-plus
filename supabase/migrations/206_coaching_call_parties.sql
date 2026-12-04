@@ -60,7 +60,23 @@
 -- backstop for the same parties rule (so 209 is safe without 206). With both present this trigger
 -- answers first. Rolling back 206 leaves 209's backstop in force for coach_id/client_id changes.
 
+-- APPLY ORDER (Phase 5 hardening, review R1-3): 211 redefines this trigger function. This file
+-- REFUSES to run once 211's body is in place (re-applying it would revert 211 without a word), and 211
+-- refuses to run before this file (it would leave a function no trigger calls).
+
 BEGIN;
+
+DO $order$
+BEGIN
+  -- Phase 5 apply-order guard (review R1-3): migration 211 redefines this function after this file. Applied
+  -- AFTER migration 211, this file would silently put back the older body and undo migration 211's fix.
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'public' AND p.proname = 'coaching_calls_parties'
+                AND p.prosrc LIKE '%211 (R3-D2%') THEN
+    RAISE EXCEPTION 'migration 206 must not be applied after migration 211: public.coaching_calls_parties() already carries 211''s rule';
+  END IF;
+END
+$order$;
 
 CREATE OR REPLACE FUNCTION public.coaching_calls_parties()
 RETURNS trigger

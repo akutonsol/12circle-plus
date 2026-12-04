@@ -4,7 +4,7 @@
 -- environments.qa.pending["212"]. Replaces two duplicate write policies with one; no trigger,
 -- no grant, no data change.
 --
--- THE DEFECT (supabase/tests/local/followups_211_213_replay.sql, rows A01-A03)
+-- THE DEFECT (supabase/tests/local/followups_211_217_replay.sql, rows A01-A03)
 --   coach_availability carries two identical write policies, "Coaches manage own availability"
 --   (002) and "coach_manage_availability" (011): FOR ALL TO authenticated USING (coach_id =
 --   auth.uid()), no WITH CHECK, so the USING expression doubles as the check. Neither has a role

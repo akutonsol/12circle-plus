@@ -34,9 +34,27 @@
 --   SELECT count(*) FROM workout_sessions WHERE status IS NULL
 --      OR status NOT IN ('in_progress','completed','abandoned');
 --
--- Reversible: re-run 207's CREATE OR REPLACE FUNCTION public.workout_sessions_server_lifecycle().
+-- APPLY ORDER (Phase 5 hardening, review R1-3): this file redefines 207's trigger function and adds
+-- no trigger, so on a database without 207 it would leave a function nothing calls. It REFUSES unless
+-- 207's trigger trg_workout_sessions_server_lifecycle is present and enabled; 207 refuses once this
+-- body is live (re-applying it would reopen the NULL-status bypass).
+--
+-- Reversible: re-run 207's CREATE OR REPLACE FUNCTION public.workout_sessions_server_lifecycle()
+-- (that statement alone: 207's order guard refuses while this body is live).
 
 BEGIN;
+
+DO $order$
+BEGIN
+  IF to_regprocedure('public.workout_sessions_server_lifecycle()') IS NULL
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger
+                     WHERE tgrelid = 'public.workout_sessions'::regclass
+                       AND tgname = 'trg_workout_sessions_server_lifecycle' AND NOT tgisinternal
+                       AND tgenabled IN ('O', 'A')) THEN
+    RAISE EXCEPTION 'migration 215 requires migration 207 (trg_workout_sessions_server_lifecycle) to be applied first';
+  END IF;
+END
+$order$;
 
 CREATE OR REPLACE FUNCTION public.workout_sessions_server_lifecycle()
 RETURNS trigger

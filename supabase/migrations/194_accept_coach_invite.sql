@@ -33,7 +33,24 @@
 -- invited and claim 0% commission. It now matches the verified auth.users email.
 -- The 192 rules are otherwise unchanged.
 
+-- APPLY ORDER (Phase 5 hardening, review R1-3): 218 redefines accept_coach_invite (inviter must be a
+-- coach, confirmed email). This file REFUSES to run once 218's body is in place (re-applying it would
+-- silently drop both checks: a client-planted invite would again make a client someone's coach), and
+-- 218 refuses to run before this file.
+
 BEGIN;
+
+DO $order$
+BEGIN
+  -- Phase 5 apply-order guard (review R1-3): migration 218 redefines this function after this file. Applied
+  -- AFTER migration 218, this file would silently put back the older body and undo migration 218's fix.
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'public' AND p.proname = 'accept_coach_invite'
+                AND p.prosrc LIKE '%NOT public.is_coach_profile(v_inv.coach_id)%') THEN
+    RAISE EXCEPTION 'migration 194 must not be applied after migration 218: public.accept_coach_invite() already carries 218''s rule';
+  END IF;
+END
+$order$;
 
 CREATE OR REPLACE FUNCTION public.set_relationship_client_source()
 RETURNS trigger

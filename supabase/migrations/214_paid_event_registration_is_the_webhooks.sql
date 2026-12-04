@@ -21,7 +21,7 @@
 --     checkout_fulfilment.mjs upserts the registration with paid = true on the SERVICE path
 --     (auth.uid() NULL), which this trigger has always let through -- unchanged.
 --
--- THE RULE: a signed-in INSERT for an event that is not free (is_free IS NOT TRUE) is refused
+-- THE RULE: a signed-in INSERT for an event that is not free (is_free IS FALSE; Phase 5, R1-5: NULL reads as free) is refused
 --   42501. is_free alone decides, exactly as the paid path decides it: create-checkout answers
 --   400 "Event is free -- no payment needed" for is_free = true whatever the price, and the app
 --   (event_ticket_screen.dart) offers "Register" on is_free. Refusing is_free = true with a
@@ -35,9 +35,38 @@
 --   SELECT count(*) FROM events WHERE is_free AND COALESCE(price,0) > 0;   -- inconsistent rows
 --   (existing unpaid registrations on paid events stay; what to do with them is the owner's.)
 --
--- Reversible: re-run 205's CREATE OR REPLACE FUNCTION public.enforce_registration_integrity().
+-- PHASE 5 HARDENING (2026-12-03, review R1-5 / R1-3; row E04 of the same harness):
+--   * the refusal is now `is_free IS FALSE`, not `IS NOT TRUE`. An event whose is_free is NULL is
+--     read as FREE by the app (event_ticket_screen.dart / events_screen.dart `is_free ?? true`,
+--     and the column DEFAULT is true), and create-checkout will not sell it a ticket either
+--     (`if (ev.is_free)` is false for NULL, but its price is then usually 0 -> 400 "Event has no
+--     price"); refusing it left such an event with no way in at all. Decision-free: the same
+--     reading as the app and the column default.
+--   * NOT DONE (owner): a CHECK (is_free OR price > 0) needs a read of live rows first
+--     (SELECT count(*) FROM events WHERE is_free IS NOT TRUE AND COALESCE(price,0) <= 0;) and
+--     the vendor form's blank price -> 0 is the app engineer's (vendor_portal_screen.dart).
+--   * APPLY ORDER (R1-3): REFUSES unless 138's trigger trg_registration_integrity is present and
+--     enabled and 205's body is in place (this file restates 205 in full; 205 refuses once this
+--     body is live, because re-applying it would put paid-event self-registration back).
+--
+-- Reversible: re-run 205's CREATE OR REPLACE FUNCTION public.enforce_registration_integrity()
+-- (that statement alone: 205's order guard refuses while this body is live).
 
 BEGIN;
+
+DO $order$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger
+                  WHERE tgrelid = 'public.event_registrations'::regclass
+                    AND tgname = 'trg_registration_integrity' AND NOT tgisinternal
+                    AND tgenabled IN ('O', 'A'))
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                     WHERE n.nspname = 'public' AND p.proname = 'enforce_registration_integrity'
+                       AND p.prosrc LIKE '%205: nor that it attended%') THEN
+    RAISE EXCEPTION 'migration 214 requires migration 205 (enforce_registration_integrity with 205''s rules, trg_registration_integrity) to be applied first';
+  END IF;
+END
+$order$;
 
 CREATE OR REPLACE FUNCTION public.enforce_registration_integrity()
 RETURNS trigger
@@ -56,7 +85,7 @@ BEGIN
     -- registration is the webhook's (service path, above) once Stripe confirms the payment.
     IF EXISTS (SELECT 1 FROM public.events e
                 WHERE e.id = NEW.event_id
-                  AND e.is_free IS NOT TRUE) THEN
+                  AND e.is_free IS FALSE) THEN   -- Phase 5 (R1-5): NULL reads as free, as in the app
       RAISE EXCEPTION
         'event_registrations: a paid event is registered through checkout, not directly'
         USING ERRCODE = '42501';

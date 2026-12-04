@@ -164,6 +164,22 @@
         "219": {
           "reason": "Review S4 / review 1: the invitee reads an invite only by its CONFIRMED auth email (case-insensitive), not by the sign-up copy in user_profiles.email. No shipped screen reads invites as the invitee. Part of 194-final under every B5-R option.",
           "gate": "Owner approval of the 194 batch; apply with 218. QA and production application NOT approved; credentials rotated first; no other live-qa job running."
+        },
+        "220": {
+          "reason": "Reviews R1-1 / R3-1 (P2): a member DELETE bypassed every lifecycle trigger -- a client deleted a call its coach marked completed (and 187 reopened the slot), a member deleted its completed workout session (set logs cascade) or a paid / checked-in registration. Three RESTRICTIVE FOR DELETE policies: a call's client never deletes it (the app never does); completed sessions and paid / checked-in / attended registrations are kept. Coach deletes, abandoned-session cleanup (I-WRK-01 fixture), unpaid registrations and FK cascades (RLS does not govern them) are unchanged. Whether a member may erase its own history is owner NEW-DELETE. Locally replay-verified: hardening_220_223_replay.sh D01-D10 (D01, D02, D05, D07, D08 FAIL on 000-219).",
+          "gate": "Owner approval of the Phase 5 hardening batch. Apply after 219 (and, for 222, BEFORE deploying the create-checkout build that calls event_seats_left: without it a ticket checkout answers 503, fail closed). QA and production application NOT approved; credentials rotated first; no other live-qa job running."
+        },
+        "221": {
+          "reason": "Review R1-8: no CHECK said a coaching relationship has two parties; every definer writer and the service path bypass 113's policy (R1's mutant M23 made a coach its own active coach unnoticed). Adds CHECK (coach_id <> client_id) NOT VALID: new and updated rows only. VALIDATE is a separate later step after the owner's read-only count (in the file header) is 0. Locally replay-verified: hardening_220_223_replay.sh X01-X03.",
+          "gate": "Owner approval of the Phase 5 hardening batch; run the header's read-only self-row count first (a legacy self-row could not be updated afterwards). VALIDATE not part of this migration. QA and production application NOT approved; credentials rotated first; no other live-qa job running."
+        },
+        "222": {
+          "reason": "Review R3-10 (P2): events.max_capacity was enforced nowhere and current_registered never maintained (cards never say Full; unlimited overbooking). Reuses 188's class-seat pattern: a signed-in member's registration that would hold a seat is refused 42501 'event is full' when the seats held (all registrations, under a lock on the event row) reach max_capacity; current_registered is maintained by trigger and recomputed once; event_seats_left() (service role) for create-checkout. The webhook's paid grant (service path) is NOT refused -- waitlist / refund for a paid ticket into a full event is owner NEW-EVENT-FULL. Locally replay-verified: hardening_220_223_replay.sh C01-C09 + RACE-222; functions event_capacity.test.mjs.",
+          "gate": "Owner approval of the Phase 5 hardening batch. Apply after 219 (and, for 222, BEFORE deploying the create-checkout build that calls event_seats_left: without it a ticket checkout answers 503, fail closed). QA and production application NOT approved; credentials rotated first; no other live-qa job running."
+        },
+        "223": {
+          "reason": "Review R3-17 (decision-free part): conversations.last_message / last_message_at were written by the app in a second request and writable by either participant (a forged inbox preview with no message behind it). An AFTER INSERT trigger on messages now sets the preview (content, server time); a participant's own INSERT/UPDATE of a conversation no longer sets it (silently kept, so the app's existing update still answers one row). NOTE: conversation_participants_201_replay.sql K1-K3 pinned the participant preview write as a positive control and are red by design on 000-223 (left unedited; see the Phase 5 F1 report). Locally replay-verified: hardening_220_223_replay.sh V01-V06.",
+          "gate": "Owner approval of the Phase 5 hardening batch; lead re-pins 201's K1-K3 first. QA and production application NOT approved; credentials rotated first; no other live-qa job running."
         }
       }
     }
