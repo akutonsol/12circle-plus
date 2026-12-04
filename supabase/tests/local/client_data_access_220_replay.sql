@@ -113,6 +113,12 @@ union all select id, 'p5rel-'||lower(n)||'@local' from who where n <> 'EV'
 on conflict (id) do nothing;
 update public.user_profiles set role = 'coach'  where id in (select k from pairs) or id = (select id from who where n='TL');
 update public.user_profiles set role = 'vendor' where id = (select id from who where n='V');
+-- Shape-adaptive: under B5-R option B/C (coach eligibility) the coaches are approved first, so the
+-- same rows run on the candidate and on the option branch. (No-op on the candidate.)
+do $e$ begin if to_regclass('public.coach_eligibility') is not null then
+  execute $u$update public.coach_eligibility set status = 'approved'
+              where coach_id in (select k from pairs) or coach_id = (select id from who where n='TL')$u$;
+end if; end $e$;
 update public.user_profiles set first_name = 'Client', parq_answers = '{"q1":false}'::jsonb,
        medical_conditions = 'asthma' where id in (select c from pairs);
 
