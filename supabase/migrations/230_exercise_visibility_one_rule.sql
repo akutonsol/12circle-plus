@@ -1,15 +1,15 @@
--- Migration 223. One readability rule for exercises: the base table, its children, the
+-- Migration 230. One readability rule for exercises: the base table, its children, the
 -- `exercises` view and the non-SEC-R3 engine readers all ask exercise_readable().
 -- (Review R3, findings R3-3 (P2), R3-16 (P3), R3-15 (P3, partly); QAX-SEC-06 view half.)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["223"]. Depends on 005 (custom_exercises policies), 058
+-- environments.qa.pending["230"]. Depends on 005 (custom_exercises policies), 058
 -- (exercise_readable(), the `exercises` view, the nine "read exercise child" policies), 083
 -- (`exercises` re-expanded, is_content_editor()), 085/087 (movement_graph, rank_exercises,
 -- validate_week), 112 (view grant sweep), 182 (exercise_certifications predicate, same shape).
 -- No data change.
 --
--- THE DEFECTS (supabase/tests/local/exercise_identity_220_223_replay.sql, rows VW*)
+-- THE DEFECTS (supabase/tests/local/exercise_identity_227_230_replay.sql, rows VW*)
 --   R3-3  `exercises` is `select * from custom_exercises` with no WHERE and no security_invoker,
 --         so it runs as its owner and custom_exercises RLS never applies: any signed-in member
 --         reads every coach's PRIVATE and draft exercises (name, description, notes) through it.
@@ -67,7 +67,7 @@ AS $$
       (ce.visibility = 'global' and ce.submission_status = 'approved')
       or ce.coach_id = auth.uid()
       or public.is_admin()
-      -- 223: 005's "team read team exercises" arm, verbatim
+      -- 230: 005's "team read team exercises" arm, verbatim
       or (ce.visibility = 'team' and ce.coach_id in (
             select ccr.coach_id from coach_client_relationships ccr
              where ccr.client_id = auth.uid() and ccr.status = 'active'))));
@@ -100,7 +100,7 @@ AS $function$
          public.score_exercise(e.id, p_context) as breakdown
   from custom_exercises e
   join exercise_intelligence ei on ei.exercise_id = e.id
-  -- 223: only what the caller may read (content editors and the service path: everything)
+  -- 230: only what the caller may read (content editors and the service path: everything)
   where public.exercise_readable(e.id) or public.is_content_editor() or auth.uid() is null
   order by (public.score_exercise(e.id, p_context)->>'final_score')::int desc nulls last
   limit greatest(1, least(p_limit, 50));
@@ -118,7 +118,7 @@ declare
   hinge boolean[]; fatigue boolean[];
   v_hinge boolean; v_fat int; v_spinal boolean;
   spinal_days int := 0; viol jsonb := '[]'::jsonb;
-  v_all boolean := public.is_content_editor() or auth.uid() is null;   -- 223
+  v_all boolean := public.is_content_editor() or auth.uid() is null;   -- 230
 begin
   if n = 0 then return jsonb_build_object('days', 0, 'violations', '[]'::jsonb, 'ok', true); end if;
   hinge := array_fill(false, array[n]);
@@ -126,7 +126,7 @@ begin
   for i in 0 .. n - 1 loop
     day := p_days->i; v_hinge := false; v_fat := 0; v_spinal := false;
     for xid in select (jsonb_array_elements_text(day))::uuid loop
-      -- 223: an exercise the caller cannot read contributes nothing
+      -- 230: an exercise the caller cannot read contributes nothing
       continue when not (v_all or public.exercise_readable(xid));
       if exists (select 1 from exercises e where e.id = xid
                    and lower(coalesce(e.movement_pattern,'')) like '%hinge%') then v_hinge := true; end if;
@@ -165,7 +165,7 @@ STABLE SECURITY DEFINER
 SET search_path TO 'public', 'pg_temp'
 AS $function$
   with v as (
-    -- 223: content editors and the service path see everything; others what they may read
+    -- 230: content editors and the service path see everything; others what they may read
     select public.is_content_editor() or auth.uid() is null as see_all),
   n as (
     select id, name from movement_nodes, v

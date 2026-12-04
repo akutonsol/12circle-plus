@@ -134,7 +134,7 @@ Deno.serve(async (req: Request) => {
         const confidence = Math.max(0, Math.min(100, Number(ai.confidence) || 0));
         // Editorial workflow: AI content is a review candidate, not live content.
         // It ALWAYS queues for a human editor (record_exercise_review, migration
-        // 221). It used to auto-approve above confidence 90 -- the model grading its
+        // 228). It used to auto-approve above confidence 90 -- the model grading its
         // own output; the database now refuses 'approved' from the service role.
         const contentStatus = 'under_review';
         const patch: Record<string, unknown> = {

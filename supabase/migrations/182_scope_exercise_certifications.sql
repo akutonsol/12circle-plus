@@ -15,7 +15,7 @@
 -- migration does not touch `exercises`. (Correction, review R3-3, 2026-12-03:
 -- no QAX-SEC-06 fix for `exercises` existed as a migration -- only the simulation
 -- supabase/tests/qa_exhaustion/fixsim/QAX-SEC-06.sql. The view half is closed by
--- migration 223_exercise_visibility_one_rule.sql.)
+-- migration 230_exercise_visibility_one_rule.sql.)
 --
 -- WHY THE PREDICATE LIVES IN THE VIEW BODY, NOT IN A GRANT:
 -- 112:35-51 sweeps EVERY view in public -- `REVOKE ALL ... FROM PUBLIC, anon,

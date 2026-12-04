@@ -299,7 +299,7 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     final workout = ref.read(selectedWorkoutProvider);
     if (workout == null) return;
     final svc = CustomExerciseService();
-    // One read per name; the prescription's library id (220) is preferred.
+    // One read per name; the prescription's library id (227) is preferred.
     final ids = <String, String?>{};
     for (final e in workout.exercises) {
       ids.putIfAbsent(e.exercise.name, () => e.exercise.id);

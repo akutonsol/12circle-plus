@@ -1,11 +1,11 @@
--- Migration 221. Exercise content: a recorded human review decision, no approval without one,
+-- Migration 228. Exercise content: a recorded human review decision, no approval without one,
 -- and a read-only readiness report. (OD-34 foundation, decision-independent part.)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["221"]. Depends on 083 (content_status / human_reviewed /
+-- environments.qa.pending["228"]. Depends on 083 (content_status / human_reviewed /
 -- last_reviewed_* columns, exercise_content_versions, snapshot_exercise_content,
 -- review_exercise_content, is_content_editor), 058 (exercise_media, exercise_modifications),
--- 087 (exercise_intelligence), 220 (nothing of it; numbered after it only).
+-- 087 (exercise_intelligence), 227 (nothing of it; numbered after it only).
 -- Adds one table, one trigger, three functions and replaces review_exercise_content with the
 -- same signature and the same effect plus an audit row. No data is changed.
 --
@@ -21,7 +21,7 @@
 --        client visibility of CONTENT is an owner decision (OD-34); this migration does not
 --        change who sees what.
 --
--- THE DEFECTS (supabase/tests/local/exercise_identity_220_223_replay.sql, rows RV*)
+-- THE DEFECTS (supabase/tests/local/exercise_identity_227_230_replay.sql, rows RV*)
 --   RV-1 enrich-exercise-content (service role) writes AI text with content_status 'approved'
 --        whenever the model reports confidence > 90 -- the model grades its own output and
 --        the row reads as approved with no human involved. (The function is fixed in this

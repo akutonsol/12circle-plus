@@ -1,16 +1,16 @@
 -- PROPOSAL / VARIANT (not a migration; nothing applies it). Deterministic ids for platform
 -- exercises -- OD-34 sub-decision "deterministic seed ids". Run on a LOOPBACK replay built
--- through 223:
+-- through 230:
 --   psql -h 127.0.0.1 -p 55433 -U postgres -X -tA -f docs/proposals/exercise_deterministic_ids_variant.sql <db>
 -- One transaction, always ROLLED BACK. It MEASURES what each variant would touch.
 --
 -- WHY A VARIANT. Seeds 063-073 insert platform rows with gen_random_uuid(), so each environment
--- has different ids for the same exercise. 220 keys references by custom_exercises.id within an
--- environment and 222 makes the platform SLUG the portable key -- that is enough for every
+-- has different ids for the same exercise. 227 keys references by custom_exercises.id within an
+-- environment and 229 makes the platform SLUG the portable key -- that is enough for every
 -- cross-environment use found (SQL generators and seeds resolve slug -> id at run time).
 -- Making the ids THEMSELVES equal everywhere means changing ids that data already points at:
 --   * 13 child tables reference custom_exercises(id) with no ON UPDATE CASCADE;
---   * workout_set_logs.library_exercise_id (220) and .exercise_id (text), program_workouts
+--   * workout_set_logs.library_exercise_id (227) and .exercise_id (text), program_workouts
 --     .exercises[*].exercise_id (jsonb text), notifications.data->>'exercise_id', the app's
 --     local snapshots (workout_sessions.workout_snapshot) all hold ids as values.
 -- That rewrite of live references is an owner decision.

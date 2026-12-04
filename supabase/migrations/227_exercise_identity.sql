@@ -1,14 +1,14 @@
--- Migration 220. A stable exercise key in set logs, personal records and prescriptions.
+-- Migration 227. A stable exercise key in set logs, personal records and prescriptions.
 -- (OD-34 foundation, decision-independent part; REPORT_APP §7 / D-APP-6.)
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under
--- environments.qa.pending["220"]. Depends on 063 (seed_exercise / custom_exercises library),
+-- environments.qa.pending["227"]. Depends on 063 (seed_exercise / custom_exercises library),
 -- 104 (workout_set_logs.completed), 119 (_plan_day_exercises, the canonical prescription
 -- contract and trg_program_workouts_canonicalize), 190 (detect_pr_on_set_log, confirmed sets
 -- only). Additive: one nullable column, functions, two triggers, two partial indexes, and a
 -- backfill that only fills NULLs. No existing value is rewritten; no id changes.
 --
--- THE DEFECT (supabase/tests/local/exercise_identity_220_223_replay.sql, rows ID*, PR*, PX*)
+-- THE DEFECT (supabase/tests/local/exercise_identity_227_230_replay.sql, rows ID*, PR*, PX*)
 --   Every reference to an exercise outside the library is its NAME:
 --   * workout_set_logs.exercise_id is untyped text holding a library uuid, a bundled Dart id
 --     ('ch1') or the prescription's instance id ('ex-bench-press-0') -- whatever the app's
@@ -24,7 +24,7 @@
 --   Within one environment the stable key is custom_exercises.id (uuid). It is what the new
 --   typed column workout_set_logs.library_exercise_id and the prescription field `exercise_id`
 --   carry. Across environments ids differ (gen_random_uuid() in the seeds); the portable key for
---   a platform row is its slug, made unique by migration 222 (separate, refuses on duplicates).
+--   a platform row is its slug, made unique by migration 229 (separate, refuses on duplicates).
 --   Deterministic seed ids are a VARIANT (docs/proposals/exercise_deterministic_ids_variant.sql)
 --   because they rewrite ids, which needs an owner decision (OD-34).
 --
@@ -201,7 +201,7 @@ CREATE TRIGGER trg_workout_set_logs_library_key
   FOR EACH ROW EXECUTE FUNCTION public.workout_set_logs_library_key();
 REVOKE ALL ON FUNCTION public.workout_set_logs_library_key() FROM PUBLIC, anon, authenticated;
 
--- ── 3. Personal records by key (190's body; changes marked 220) ─────────────────────────────
+-- ── 3. Personal records by key (190's body; changes marked 227) ─────────────────────────────
 
 CREATE OR REPLACE FUNCTION public.detect_pr_on_set_log()
 RETURNS trigger
@@ -215,13 +215,13 @@ begin
   if NEW.weight_kg is null or NEW.weight_kg <= 0 then return NEW; end if;
   -- Migration 190: an unconfirmed set is not a performance.
   if NEW.completed is false then return NEW; end if;
-  -- Migration 220: an update that changes neither the load nor the confirmation is not a new
+  -- Migration 227: an update that changes neither the load nor the confirmation is not a new
   -- performance (a re-save, a key backfill, an ON DELETE SET NULL cascade).
   if TG_OP = 'UPDATE' and NEW.weight_kg is not distinct from OLD.weight_kg
      and NEW.completed is not distinct from OLD.completed then
     return NEW;
   end if;
-  -- Respect the exercise's PR-tracking flag: the keyed library row (220), else an exact
+  -- Respect the exercise's PR-tracking flag: the keyed library row (227), else an exact
   -- library name match as before; only a flag set to false suppresses PR detection.
   if NEW.library_exercise_id is not null then
     select supports_pr_tracking into v_supports from custom_exercises
@@ -233,7 +233,7 @@ begin
   end if;
   if v_supports is false then return NEW; end if;
   if NEW.library_exercise_id is not null then
-    -- 220: the same exercise by key, plus legacy rows that only name it.
+    -- 227: the same exercise by key, plus legacy rows that only name it.
     select max(weight_kg) into v_prior from workout_set_logs
      where user_id = NEW.user_id and id <> NEW.id and completed is not false
        and (library_exercise_id = NEW.library_exercise_id
@@ -335,7 +335,7 @@ AS $$
              'ex-' || btrim(regexp_replace(lower(x.ex), '[^a-z0-9]+', '-', 'g'), '-')
                || '-' || (x.ord - 1),
            'name', x.ex,
-           -- 220: the library row when the name resolves; NULL for a name the library lacks.
+           -- 227: the library row when the name resolves; NULL for a name the library lacks.
            'exercise_id', public.resolve_library_exercise(x.ex)::text,
            'position', (x.ord - 1)::int,
            'sets', 3,
@@ -416,9 +416,9 @@ BEGIN
    WHERE public.exercise_prescriptions_with_keys(pw.exercises) IS DISTINCT FROM pw.exercises;
   GET DIAGNOSTICS v_pw = ROW_COUNT;
 
-  RAISE NOTICE '220 backfill: % set log rows keyed, % program_workouts rows given keys', v_logs, v_pw;
+  RAISE NOTICE '227 backfill: % set log rows keyed, % program_workouts rows given keys', v_logs, v_pw;
   FOR r IN SELECT * FROM public.exercise_identity_coverage() LOOP
-    RAISE NOTICE '220 coverage: % % = %', r.source, r.state, r.n;
+    RAISE NOTICE '227 coverage: % % = %', r.source, r.state, r.n;
   END LOOP;
 END
 $backfill$;

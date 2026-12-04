@@ -316,11 +316,11 @@ class WorkoutService {
     }
   }
 
-  // ── Exercise identity (OD-34 foundation, migration 220) ───────────────────
+  // ── Exercise identity (OD-34 foundation, migration 227) ───────────────────
   //
   // Records, progress and the logged-exercise list group sets by the library
   // key `library_exercise_id` where a row has one (exercise_identity.dart).
-  // The column exists from migration 220 on; against a database without it the
+  // The column exists from migration 227 on; against a database without it the
   // read is repeated without the column and every row groups by name, exactly
   // as before -- so this app works on either side of the migration.
 
@@ -359,7 +359,7 @@ class WorkoutService {
     if (uid == null) return [];
     try {
       // Every set, not the first 1000 (C-APP-04). The exercise is the name's
-      // identity (220): its keyed sets under any spelling, plus unkeyed sets
+      // identity (227): its keyed sets under any spelling, plus unkeyed sets
       // of a name logged under that key -- see exercise_identity.dart.
       const cols = 'id, exercise_name, weight_kg, reps, logged_at';
       // Explicit direction — the default is descending. The rows are
@@ -399,7 +399,7 @@ class WorkoutService {
           if (r['id'] == null || seen.add('${r['id']}')) all.add(r);
         }
       }
-      // No key among them: the name's own rows, exactly as before 220.
+      // No key among them: the name's own rows, exactly as before 227.
       final rows = keys.isEmpty ? byName : rowsOfExercise(all, exerciseName);
       final grouped = <String, Map<String, dynamic>>{};
       for (final row in rows) {
@@ -429,7 +429,7 @@ class WorkoutService {
     final uid = _uid;
     if (uid == null) return [];
     try {
-      // One entry per exercise (220): two spellings of one keyed exercise
+      // One entry per exercise (227): two spellings of one keyed exercise
       // are listed once, under the name used most.
       final rows = await _readWithKey('exercise_name', (c) => _supabase
           .from('workout_set_logs')
@@ -535,7 +535,7 @@ class WorkoutService {
     if (uid == null) return [];
     try {
       // Every confirmed set, not an arbitrary first 1000 (C-APP-04); one
-      // record per exercise by its library key where it has one (220).
+      // record per exercise by its library key where it has one (227).
       final rows = await _readWithKey('exercise_name, weight_kg, reps', (c) => _supabase
           .from('workout_set_logs')
           .select(c)

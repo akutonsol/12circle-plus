@@ -9,9 +9,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-// OD-34 foundation (migration 220). Records, the logged-exercise list and
+// OD-34 foundation (migration 227). Records, the logged-exercise list and
 // progress grouped sets BY NAME: "Push Up" and "Push-Up" -- the same library
-// exercise -- were two records and two progress lines. From 220 a set carries
+// exercise -- were two records and two progress lines. From 227 a set carries
 // `library_exercise_id`; the app groups by it where present, joins a legacy
 // unkeyed set to the key its exact name is logged under, and never counts a
 // set twice. Against a database without the column it reads as before.
@@ -76,7 +76,7 @@ List<String> _inList(String v) {
 }
 
 /// PostgREST enough for these reads: eq / in / is.null on the columns used.
-/// [oldDb] answers like a database before 220: selecting the key column is 42703.
+/// [oldDb] answers like a database before 227: selecting the key column is 42703.
 class _Server extends http.BaseClient {
   bool oldDb = false;
   final logs = <Map<String, Object?>>[
@@ -184,7 +184,7 @@ void main() {
     expect(points.map((p) => p['max_weight']), [90.0, 100.0, 110.0]);
   });
 
-  test('a database without migration 220 reads exactly as before (by name)', () async {
+  test('a database without migration 227 reads exactly as before (by name)', () async {
     _server.oldDb = true;
     final prs = await WorkoutService().getPersonalRecords();
     expect(prs.map((p) => p['exercise_name']).toSet(),
@@ -211,7 +211,7 @@ void main() {
       ]);
       expect(g, ['key:a', 'key:b', 'name:Twin']);
     });
-    test('rows with no key group by exact name, as before 220', () {
+    test('rows with no key group by exact name, as before 227', () {
       expect(exerciseGroupKeys([
         {'exercise_name': 'Squat'}, {'exercise_name': 'squat'}, {'exercise_name': 'Squat'},
       ]), ['name:Squat', 'name:squat', 'name:Squat']);

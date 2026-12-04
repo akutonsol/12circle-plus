@@ -76,8 +76,8 @@ class CustomExerciseService {
   /// Tracking flags for the exercise named [name] in the global library.
   /// Defaults to supporting both when there's no matching record.
   ///
-  /// OD-34 / 220: when the prescription carries the library row's id
-  /// ([libraryExerciseId], a uuid -- prescriptions get one from migration 220)
+  /// OD-34 / 227: when the prescription carries the library row's id
+  /// ([libraryExerciseId], a uuid -- prescriptions get one from migration 227)
   /// the flags are read from THAT row, whatever the name says; the name is the
   /// fallback for an id that is not a library row the member can read.
   Future<({bool rpe, bool pr})> metaForName(String name,

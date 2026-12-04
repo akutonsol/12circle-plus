@@ -1,8 +1,8 @@
 /// Which exercise a logged set is, for records, progress and the logged-exercise
-/// list (OD-34 foundation, migration 220).
+/// list (OD-34 foundation, migration 227).
 ///
 /// A `workout_set_logs` row names its exercise in free text (`exercise_name`)
-/// and, from migration 220 on, also carries `library_exercise_id` -- the
+/// and, from migration 227 on, also carries `library_exercise_id` -- the
 /// library row the database resolved it to (exact name, or the same
 /// normalisation as `normalizeExerciseName`; an ambiguous or unknown name gets
 /// none). Grouping by name alone split one exercise in two ("Push Up" and
@@ -11,7 +11,7 @@
 ///
 /// The rule, applied to the rows of ONE member:
 ///  * a row with a key belongs to that key;
-///  * a row without one (written before 220, or by a database without it)
+///  * a row without one (written before 227, or by a database without it)
 ///    joins the key its exact name is logged under elsewhere -- but only when
 ///    that name maps to exactly ONE key in these rows;
 ///  * otherwise it is grouped by its exact name, as before.

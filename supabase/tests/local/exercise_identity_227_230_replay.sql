@@ -1,21 +1,21 @@
--- Migrations 220-222 regression (OD-34 foundation: stable exercise identity, content review,
+-- Migrations 227-229 regression (OD-34 foundation: stable exercise identity, content review,
 -- platform slug). LOCAL REPLAY only (loopback scratch DB). One transaction, always ROLLED BACK.
 --
---   220  ID*  the resolver: exact, then the app's normalisation, ambiguous -> NULL, nothing fuzzy
+--   227  ID*  the resolver: exact, then the app's normalisation, ambiguous -> NULL, nothing fuzzy
 --        SL*  workout_set_logs.library_exercise_id is set on the app's own write shape
 --        PR*  personal records by key: one exercise across spellings, legacy rows counted once,
 --             no re-announcement on a re-save or a cascade, PR flag read from the keyed row
 --        PX*  prescriptions and the plan generator carry exercise_id; 10 generator names do not
---        BF*  the backfill of legacy rows (needs exercise_identity_220_223_legacy.sql loaded
---             BEFORE 220 -- the .sh --build does that; without it these rows are TOO-FEW)
---   221  RV*  no approval except a recorded human review; the decision audit; readiness
---   222  SG*  platform slugs unique (a missing slug is not refused)
---   223  VW*  one readability rule: the `exercises` view, team exercises' children, and the
+--        BF*  the backfill of legacy rows (needs exercise_identity_227_230_legacy.sql loaded
+--             BEFORE 227 -- the .sh --build does that; without it these rows are TOO-FEW)
+--   228  RV*  no approval except a recorded human review; the decision audit; readiness
+--   229  SG*  platform slugs unique (a missing slug is not refused)
+--   230  VW*  one readability rule: the `exercises` view, team exercises' children, and the
 --             non-SEC-R3 engine readers (rank_exercises, validate_week, movement_graph)
 --
 -- Client writes are issued as `authenticated` with JWT claims (RLS on); the service path as
 -- `service_role` with no JWT. Every refusal is checked by the table's state and has a positive
--- control. On 000-219 the 220-222 rows FAIL (the reproduction); on 000-222 every row PASSes.
+-- control. On 000-219 the 227-229 rows FAIL (the reproduction); on 000-229 every row PASSes.
 -- Output: `PASS|id|detail` or `FAIL|id|detail` per assertion.
 
 \set ON_ERROR_STOP off
@@ -83,13 +83,13 @@ $$;
 -- Fixtures ---------------------------------------------------------------------------------
 --   C client (K's)   K coach   E content_manager   A admin   G member (generator)
 insert into auth.users(id,email) values
-  ('e2200000-0000-0000-0000-0000000000b1','e220-client@local'),
-  ('e2200000-0000-0000-0000-0000000000c1','e220-coach@local'),
-  ('e2200000-0000-0000-0000-0000000000e1','e220-editor@local'),
-  ('e2200000-0000-0000-0000-0000000000a1','e220-admin@local'),
-  ('e2200000-0000-0000-0000-0000000000b3','e220-gen@local'),
-  ('e2200000-0000-0000-0000-0000000000c2','e220-coach2@local'),
-  ('e2200000-0000-0000-0000-0000000000b4','e220-member@local')
+  ('e2200000-0000-0000-0000-0000000000b1','e227-client@local'),
+  ('e2200000-0000-0000-0000-0000000000c1','e227-coach@local'),
+  ('e2200000-0000-0000-0000-0000000000e1','e227-editor@local'),
+  ('e2200000-0000-0000-0000-0000000000a1','e227-admin@local'),
+  ('e2200000-0000-0000-0000-0000000000b3','e227-gen@local'),
+  ('e2200000-0000-0000-0000-0000000000c2','e227-coach2@local'),
+  ('e2200000-0000-0000-0000-0000000000b4','e227-member@local')
 on conflict (id) do nothing;
 update public.user_profiles set role='coach' where id='e2200000-0000-0000-0000-0000000000c2';
 do $elig$ begin if to_regclass('public.coach_eligibility') is not null then
@@ -119,7 +119,7 @@ insert into public.custom_exercises(id,coach_id,name,slug,visibility,submission_
   ('e2200000-0000-0000-0000-00000000d008',null,'Zq-NoPR','zq-nopr','global','approved'),
   ('e2200000-0000-0000-0000-00000000d009','e2200000-0000-0000-0000-0000000000c1','Zq Coach Own','zq-coach-own','private',null);
 update public.custom_exercises set supports_pr_tracking=false where id='e2200000-0000-0000-0000-00000000d008';
--- visibility fixtures (223): K2's private draft, K's team exercise with children, graph nodes
+-- visibility fixtures (230): K2's private draft, K's team exercise with children, graph nodes
 insert into public.custom_exercises(id,coach_id,name,slug,visibility,submission_status,description,movement_pattern) values
   ('e2200000-0000-0000-0000-00000000d020','e2200000-0000-0000-0000-0000000000c2','Zq K2 Secret Draft','zq-k2-secret','private',null,'secret notes','hip hinge'),
   ('e2200000-0000-0000-0000-00000000d021','e2200000-0000-0000-0000-0000000000c1','Zq K Team Move','zq-k-team','team',null,'team notes',null);
@@ -299,8 +299,8 @@ begin
       and split_part(x,'/',1) not in ('', '0'),
     'generate_client_plan(): every resolvable day exercise carries its key (keyed/resolvable/total '||x||') '||r);
 
-  -- ── BF: the backfill of legacy rows (loaded before 220 by the .sh) ────────────────────
-  if exists (select 1 from information_schema.tables where table_schema='e220_fixture' and table_name='baseline') then
+  -- ── BF: the backfill of legacy rows (loaded before 227 by the .sh) ────────────────────
+  if exists (select 1 from information_schema.tables where table_schema='e227_fixture' and table_name='baseline') then
     x := pg_temp.v(format(key_of, 'ex-push-up-0:s1'));
     perform pg_temp.ok('BF01', x = PUSH::text, 'legacy "Push Up" + instance id -> push-up key: '||x);
     x := pg_temp.v(format(key_of, 'ex-bench-press-1:s1'));
@@ -312,7 +312,7 @@ begin
         and j->2->>'exercise_id' = 'ch-legacy',
       'legacy prescription: keyed / unresolved left / existing id untouched: '||coalesce(j::text,'<none>'));
     execute format(prs, L) into n;
-    perform pg_temp.ok('BF05', n::text = (select b.v from e220_fixture.baseline b where b.k='pr_notifications'),
+    perform pg_temp.ok('BF05', n::text = (select b.v from e227_fixture.baseline b where b.k='pr_notifications'),
       'the backfill announced no records ('||n||')');
     x := pg_temp.v($q$(select string_agg(source||':'||state||'='||n, ' ' order by source, state) from public.exercise_identity_coverage())$q$);
     perform pg_temp.ok('BF06', x like '%set_logs:keyed=%' and x like '%set_logs:none=%' and x like '%prescriptions:keyed=%',
@@ -381,7 +381,7 @@ begin
   x := pg_temp.val_as(E, '(select count(*)||''/''||count(*) filter (where total = reviewed + seeded + missing) from public.exercise_content_readiness_summary(false))');
   perform pg_temp.ok('RV16', x = '10/10', 'the summary has 10 fields and each adds up: '||x);
 
-  -- ── VW: one readability rule (223) ────────────────────────────────────────────────────
+  -- ── VW: one readability rule (230) ────────────────────────────────────────────────────
   x := pg_temp.val_as(C, '(select count(*)||''/''||coalesce(max(description),''-'') from public.exercises where id=''e2200000-0000-0000-0000-00000000d020'')');
   perform pg_temp.ok('VW01', x = '0/-', 'R3-3: another coach''s private draft is not readable through the exercises view: '||x);
   x := pg_temp.val_as(C, format('(select count(*) from public.exercises where id=%L)', PUSH));

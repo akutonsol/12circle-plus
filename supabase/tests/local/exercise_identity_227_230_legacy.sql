@@ -1,15 +1,15 @@
--- Legacy data for the 220 backfill rows (BF*) of exercise_identity_220_223_replay.sql.
--- LOCAL REPLAY only. Loaded by exercise_identity_220_223_replay.sh --build on a scratch replay
--- built through 219 (i.e. BEFORE 220-222 are applied), and COMMITTED there, so the backfill in
--- 220 meets rows written the way the app writes them today: a name, and an `exercise_id` that
+-- Legacy data for the 227 backfill rows (BF*) of exercise_identity_227_230_replay.sql.
+-- LOCAL REPLAY only. Loaded by exercise_identity_227_230_replay.sh --build on a scratch replay
+-- built through 219 (i.e. BEFORE 227-229 are applied), and COMMITTED there, so the backfill in
+-- 227 meets rows written the way the app writes them today: a name, and an `exercise_id` that
 -- is an instance id, a library uuid, or absent.
 \set ON_ERROR_STOP on
 begin;
-create schema if not exists e220_fixture;
-create table if not exists e220_fixture.baseline(k text primary key, v text);
+create schema if not exists e227_fixture;
+create table if not exists e227_fixture.baseline(k text primary key, v text);
 
 insert into auth.users(id,email) values
-  ('e2200000-0000-0000-0000-0000000000b2','e220-legacy@local')
+  ('e2200000-0000-0000-0000-0000000000b2','e227-legacy@local')
 on conflict (id) do nothing;
 
 insert into public.workout_sessions(id,user_id,workout_title,status) values
@@ -38,7 +38,7 @@ insert into public.program_workouts(id,program_id,week_number,day_of_week,title,
      {"name":"Lat Pulldown","sets":3,"reps":10,"exercise_id":"ch-legacy"}]'::jsonb)
 on conflict (id) do nothing;
 
-insert into e220_fixture.baseline values
+insert into e227_fixture.baseline values
   ('pr_notifications', (select count(*)::text from public.notifications
                          where recipient_id='e2200000-0000-0000-0000-0000000000b2' and type='pr_achieved'))
 on conflict (k) do update set v = excluded.v;

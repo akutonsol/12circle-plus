@@ -93,17 +93,17 @@ reused for the matching database entries once a reviewer confirms the match.
 
 Batches are content-only updates (no schema change) but are **QA writes** — each needs approval.
 
-## Phase 5 (2026-12-03): identity, review gate, readiness — measured on a loopback replay 000–223
+## Phase 5 (2026-12-03): identity, review gate, readiness — measured on a loopback replay 000–230
 
 Nothing below is content. It is the mechanism, measured on the seeded library (621 rows); no
 instruction, cue, contraindication, media or safety text was written anywhere.
 
-**Stable key (migration 220).** Within an environment the key is `custom_exercises.id`:
+**Stable key (migration 227).** Within an environment the key is `custom_exercises.id`:
 `workout_set_logs.library_exercise_id` (typed, set by the database from what the app already
 writes) and `exercise_id` in prescriptions. The resolver matches a name only when the match is
 exact (case/space) or exact after `normalizeExerciseName`, and unambiguous; anything else stays
 unkeyed and is counted (`exercise_identity_coverage()`, admin). Across environments the key is the
-platform slug, unique from migration 222. Deterministic ids are a variant
+platform slug, unique from migration 229. Deterministic ids are a variant
 (`docs/proposals/exercise_deterministic_ids_variant.sql`).
 
 **Content gaps the generator exposes** (`generator_content_gaps.csv`): 10 of the plan
@@ -116,7 +116,7 @@ row with the same name (all exact matches) and are listed twice today; 12 have n
 ch3, cr3, hg3, hg4, hg6, lg1, mb2, sh1, sh2, tr1). `library_merge.dart` holds the three
 behaviours as a variant; the default is today's (both listed).
 
-**Review gate (migration 221).** `content_status` approved/published, `human_reviewed` and the
+**Review gate (migration 228).** `content_status` approved/published, `human_reviewed` and the
 reviewer columns change only through `record_exercise_review()` (content editors), which writes an
 append-only `exercise_review_decisions` row. AI enrichment no longer auto-approves. Step 3 of the
 workflow above therefore needs a content editor (admin or content_manager), not a coach.
