@@ -38,12 +38,13 @@ AS $$
   -- OD43-A
   SELECT NOT EXISTS (
     SELECT 1 FROM unnest(public.exercise_storage_refs(p_text)) AS r(ref)
+         CROSS JOIN LATERAL (SELECT coalesce(public.exercise_storage_ref_path(r.ref), '') AS path) x
      WHERE p_exercise_id IS NULL
-        OR NOT (r.ref ~ ('^(/storage/v1/(object|render/image)/(public|sign|authenticated)/)?'
-                         || 'exercise-media/published/' || p_exercise_id::text
-                         || '/[A-Za-z0-9-]{1,64}/[A-Za-z0-9][A-Za-z0-9._-]{0,254}$')
+        OR NOT (x.path ~ ('^(/storage/v1/(object|render/image)/(public|sign|authenticated)/|/)?'
+                          || 'exercise-media/published/' || p_exercise_id::text
+                          || '/[A-Za-z0-9-]{1,64}/[A-Za-z0-9][A-Za-z0-9._-]{0,254}$')
                 AND public.exercise_media_copy_registered(
-                      p_exercise_id, substring(r.ref from 'exercise-media/(published/.*)$'))));
+                      p_exercise_id, substring(x.path from 'exercise-media/(published/.*)$'))));
 $$;
 
 CREATE OR REPLACE FUNCTION public.enforce_published_media_bound()

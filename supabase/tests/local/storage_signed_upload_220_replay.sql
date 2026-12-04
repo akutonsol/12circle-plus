@@ -119,6 +119,9 @@ create function pg_temp.ver(n text) returns text language sql as $$
   select version from storage.objects where bucket_id = 'exercise-media' and name = n and archived_at is null $$;
 
 insert into storage.buckets(id,name,public) values ('exercise-media','exercise-media',true) on conflict (id) do nothing;
+-- 210 (reviewer R2-1): the project's own origin, read by name from 076's vault secret.
+insert into vault.secrets(name, secret) values ('project_url', 'https://proj.supabase.co')
+on conflict (name) do update set secret = excluded.secret;
 
 -- A = author coach, B = other coach, M = admin, K = content manager, D = client.
 insert into auth.users(id,email) values

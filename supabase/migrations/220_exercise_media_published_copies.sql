@@ -175,7 +175,8 @@ REVOKE ALL ON FUNCTION public.register_exercise_media_copy(uuid, text, text, tex
 GRANT EXECUTE ON FUNCTION public.register_exercise_media_copy(uuid, text, text, text, uuid) TO service_role;
 
 -- ── 3. rule 1 accepts a registered copy of the exercise itself ─────────────────
--- 210's body, plus the published/ alternative. STABLE (it reads the registry), not IMMUTABLE.
+-- 210's body (own origin or relative, via exercise_storage_ref_path), plus the published/
+-- alternative. STABLE (it reads the registry and the origin).
 -- A reference that only the normalised copy shows still carries the "normalised-only:" prefix
 -- (exercise_storage_refs) and matches neither pattern.
 CREATE OR REPLACE FUNCTION public.exercise_storage_refs_ok(p_exercise_id uuid, p_text text)
@@ -186,16 +187,17 @@ SET search_path = public, pg_temp
 AS $$
   SELECT NOT EXISTS (
     SELECT 1 FROM unnest(public.exercise_storage_refs(p_text)) AS r(ref)
+         CROSS JOIN LATERAL (SELECT coalesce(public.exercise_storage_ref_path(r.ref), '') AS path) x
      WHERE p_exercise_id IS NULL
         OR NOT (
-             r.ref ~ ('^(/storage/v1/(object|render/image)/(public|sign|authenticated)/)?'
-                      || 'exercise-media/exercises/' || p_exercise_id::text
-                      || '/[A-Za-z0-9][A-Za-z0-9._-]{0,254}$')
-          OR (r.ref ~ ('^(/storage/v1/(object|render/image)/(public|sign|authenticated)/)?'
-                       || 'exercise-media/published/' || p_exercise_id::text
-                       || '/[A-Za-z0-9-]{1,64}/[A-Za-z0-9][A-Za-z0-9._-]{0,254}$')
+             x.path ~ ('^(/storage/v1/(object|render/image)/(public|sign|authenticated)/|/)?'
+                       || 'exercise-media/exercises/' || p_exercise_id::text
+                       || '/[A-Za-z0-9][A-Za-z0-9._-]{0,254}$')
+          OR (x.path ~ ('^(/storage/v1/(object|render/image)/(public|sign|authenticated)/|/)?'
+                        || 'exercise-media/published/' || p_exercise_id::text
+                        || '/[A-Za-z0-9-]{1,64}/[A-Za-z0-9][A-Za-z0-9._-]{0,254}$')
               AND public.exercise_media_copy_registered(
-                    p_exercise_id, substring(r.ref from 'exercise-media/(published/.*)$')))));
+                    p_exercise_id, substring(x.path from 'exercise-media/(published/.*)$')))));
 $$;
 
 COMMIT;

@@ -84,6 +84,10 @@ create function pg_temp.refused(r text) returns boolean language sql as $$ selec
 
 insert into storage.buckets(id,name,public) values ('exercise-media','exercise-media',true),('coach-media','coach-media',true)
 on conflict (id) do nothing;
+-- R2-1: the project's own storage origin is a config value read by name (076's vault secret
+-- 'project_url', public.project_base_url()); this replay's URLs are on https://proj.supabase.co.
+insert into vault.secrets(name, secret) values ('project_url', 'https://proj.supabase.co')
+on conflict (name) do update set secret = excluded.secret;
 
 -- A = author coach, B = other coach, M = admin, K = content manager, D = client (no coach).
 insert into auth.users(id,email) values
@@ -459,6 +463,109 @@ begin
   perform pg_temp.obs('OBS-RV4-5 the author deletes the media rows of its approved exercise (sync_exercise_relations does this on every save)',
                       case when r like 'ok:%' and r <> 'ok:0' then 'ALLOWED' else 'REFUSED' end, r);
 end $rv4$;
+
+-- ══ reviewer R2 (Phase 5): rows added with the in-place edit of 210 ══════════════════════════
+-- Fixtures: XR A's, global + approved, carries form_correction_videos, mobility_videos and
+-- image_assets URLs in its own folder · XI A's, private, image in its own folder (id change).
+insert into public.custom_exercises(id,coach_id,name,visibility,submission_status,image_url,form_correction_videos,mobility_videos,image_assets) values
+  ('a2200000-0000-0000-0000-0000000002f1','a2050000-0000-0000-0000-0000000000a1','r2 XR','global','approved',null,
+   '[{"url":"https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2200000-0000-0000-0000-0000000002f1/fc.mp4"}]',
+   '["https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2200000-0000-0000-0000-0000000002f1/mob.mp4"]',
+   '[{"url":"https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2200000-0000-0000-0000-0000000002f1/ia.jpg"}]'),
+  ('a2200000-0000-0000-0000-0000000002f2','a2050000-0000-0000-0000-0000000000a1','r2 XI','private',null,
+   'https://proj.supabase.co/storage/v1/object/public/exercise-media/exercises/a2200000-0000-0000-0000-0000000002f2/image.jpg',null,null,null);
+
+do $r2$
+declare
+  A constant uuid := 'a2050000-0000-0000-0000-0000000000a1';
+  M constant uuid := 'a2050000-0000-0000-0000-0000000000e9';
+  idX constant text := 'a2200000-0000-0000-0000-0000000002f2';   -- private
+  idR constant text := 'a2200000-0000-0000-0000-0000000002f1';   -- approved
+  idG constant text := 'a2050000-0000-0000-0000-00000000a0a9';
+  P constant text := '/storage/v1/object/public/exercise-media/exercises/';
+  setimg constant text := 'update public.custom_exercises set image_url=%L where id=%L';
+  addm constant text := 'insert into public.exercise_media(exercise_id,media_type,url) values (%L,''video'',%L)';
+  r text; t0 timestamptz; ms numeric; n int;
+begin
+  -- ── R2-1: a storage-looking reference must be relative or on the project's own origin ──────
+  r := pg_temp.probe(A, format(setimg, 'https://attacker-proj.supabase.co'||P||idX||'/image.jpg', idX));
+  perform pg_temp.inv('R2-1a another Supabase project''s URL with this exercise''s canonical path is refused (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, 'https://proj.supabase.co.evil.example'||P||idX||'/image.jpg', idX));
+  perform pg_temp.inv('R2-1b a lookalike host (proj.supabase.co.evil.example) is refused (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, 'https://proj.supabase.co@evil.example'||P||idX||'/image.jpg', idX));
+  perform pg_temp.inv('R2-1c a userinfo host (proj.supabase.co@evil.example) is refused (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, '//evil.example'||P||idX||'/image.jpg', idX));
+  perform pg_temp.inv('R2-1d a protocol-relative foreign host is refused (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, 'https://evil.example/sub'||P||idX||'/image.jpg', idX));
+  perform pg_temp.inv('R2-1k a foreign host with a path before /storage/v1/ is refused (the whole URL is judged, 23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, 'https://proj.supabase.co/sub'||P||idX||'/image.jpg', idX));
+  perform pg_temp.inv('R2-1l the project''s own host with an extra path before /storage/v1/ is refused (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, 'http://proj.supabase.co'||P||idX||'/image.jpg', idX));
+  perform pg_temp.inv('R2-1e another scheme on the right host (http) is refused (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, 'https://evil.example/exercise-media/exercises/'||idX||'/image.jpg', idX));
+  perform pg_temp.inv('R2-1f a foreign host serving an exercise-media/ path is refused (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(addm, idX, 'https://attacker-proj.supabase.co'||P||idX||'/v.mp4'));
+  perform pg_temp.inv('R2-1g a media row on another project''s storage is refused, even on a private exercise (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format('insert into public.custom_exercises(id,coach_id,name,visibility,image_url) values (%L,%L,''r2 new'',''private'',%L)',
+        'a2200000-0000-0000-0000-0000000002f8', A, 'https://attacker-proj.supabase.co'||P||'a2200000-0000-0000-0000-0000000002f8/image.jpg'));
+  perform pg_temp.inv('R2-1h nor can a new exercise be created with one (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, P||idX||'/image-2.jpg', idX));
+  perform pg_temp.inv('CTL-R2-1a a RELATIVE canonical reference is accepted', pg_temp.ok1(r), r);
+  r := pg_temp.probe(A, format(setimg, 'https://proj.supabase.co'||P||idX||'/image-2.jpg', idX));
+  perform pg_temp.inv('CTL-R2-1b a canonical reference on the project''s own origin is accepted', pg_temp.ok1(r), r);
+  r := pg_temp.probe(A, format(setimg, 'https://images.example.com/squat.jpg', idX));
+  perform pg_temp.inv('CTL-R2-1c an outside URL that does not look like storage is not judged by 210 (OD-S7)', pg_temp.ok1(r), r);
+  -- the origin unset (076's one-time setup not done): an absolute storage URL cannot be shown to
+  -- be the project's own -> refused (fail closed); relative references still work.
+  delete from vault.secrets where name = 'project_url';
+  r := pg_temp.probe(A, format(setimg, 'https://proj.supabase.co'||P||idX||'/image-2.jpg', idX));
+  perform pg_temp.inv('R2-1i with no project_url configured an absolute storage URL is refused (fail closed) (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, P||idX||'/image-2.jpg', idX));
+  perform pg_temp.inv('CTL-R2-1d with no project_url configured a relative reference is still accepted', pg_temp.ok1(r), r);
+  insert into vault.secrets(name, secret) values ('project_url', 'https://proj.supabase.co/sub');
+  r := pg_temp.probe(A, format(setimg, 'https://proj.supabase.co/sub'||P||idX||'/image-2.jpg', idX));
+  perform pg_temp.inv('R2-1j a project_url that is not a plain origin (it has a path) is ignored: fail closed (23514)', r = '23514', r);
+  delete from vault.secrets where name = 'project_url';
+  insert into vault.secrets(name, secret) values ('project_url', 'https://proj.supabase.co/');
+  r := pg_temp.probe(A, format(setimg, 'https://proj.supabase.co'||P||idX||'/image-2.jpg', idX));
+  perform pg_temp.inv('CTL-R2-1e a configured project_url with a trailing slash still matches its own URLs', pg_temp.ok1(r), r);
+
+  -- ── mutant-killing rows (reviewer R2 survivors) ───────────────────────────────────────────
+  r := pg_temp.probe(A, format(setimg, 'https://proj.supabase.co/STORAGE/V1/object/public/avatars/'||A||'/a.jpg', idX));
+  perform pg_temp.inv('R2-S10a an upper-case /STORAGE/V1/ spelling of another bucket is refused (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, 'https://proj.supabase.co/storage/v1/object/public/EXERCISE-MEDIA/exercises/'||idG||'/image.jpg', idX));
+  perform pg_temp.inv('R2-S10b an upper-case EXERCISE-MEDIA spelling pointing at another exercise is refused (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(setimg, 'https://proj.supabase.co/storage/v1/object/public/coach-media/exercises/'||idX||'/image.jpg', idX));
+  perform pg_temp.inv('R2-S12 the canonical folder in ANOTHER bucket (coach-media/exercises/<id>/) is refused (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format('update public.custom_exercises set id=%L where id=%L', 'a2200000-0000-0000-0000-0000000002f9', idX));
+  perform pg_temp.inv('R2-S27 changing a row''s id re-judges its references (now another exercise''s folder) (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format(addm, idR, 'https://proj.supabase.co'||P||idR||'/fc.mp4'));
+  perform pg_temp.inv('CTL-R2-S24a a media row equal to a form_correction_videos url of the published exercise is accepted', pg_temp.ok1(r), r);
+  r := pg_temp.probe(A, format(addm, idR, 'https://proj.supabase.co'||P||idR||'/mob.mp4'));
+  perform pg_temp.inv('CTL-R2-S24b a media row equal to a mobility_videos (string element) url is accepted', pg_temp.ok1(r), r);
+  r := pg_temp.probe(A, format(addm, idR, 'https://proj.supabase.co'||P||idR||'/ia.jpg'));
+  perform pg_temp.inv('CTL-R2-S24c a media row equal to an image_assets url is accepted', pg_temp.ok1(r), r);
+  r := pg_temp.probe(A, format(addm, idR, 'https://proj.supabase.co'||P||idR||'/not-carried.mp4'));
+  perform pg_temp.inv('R2-S24d control of the control: an own-folder URL the row does not carry is refused (42501)', r = '42501', r);
+
+  -- ── R2-4: cost, size cap and anon EXECUTE ─────────────────────────────────────────────────
+  t0 := clock_timestamp();
+  r := pg_temp.probe(A, format('update public.custom_exercises set description=%L where id=%L', repeat('a/../', 20000), idX));
+  ms := extract(epoch from clock_timestamp() - t0) * 1000;
+  perform pg_temp.inv('R2-4a a 100 KB description of 20 000 "a/../" segments is judged in under 1 s (was quadratic, ~2.5 s)', pg_temp.ok1(r) and ms < 1000,
+                      r || ' ' || round(ms) || ' ms');
+  r := pg_temp.probe(A, format('update public.custom_exercises set description=%L where id=%L', repeat('x', 300000), idX));
+  perform pg_temp.inv('R2-4b a row whose judged text exceeds the size cap is refused, not judged partially (23514)', r = '23514', r);
+  r := pg_temp.probe(A, format('update public.custom_exercises set description=%L where id=%L', repeat('x', 100000), idX));
+  perform pg_temp.inv('CTL-R2-4b a 100 KB description is still accepted', pg_temp.ok1(r), r);
+  select count(*) into n from pg_proc p
+   where p.pronamespace = 'public'::regnamespace
+     and p.proname in ('media_text_normalised','exercise_storage_refs','exercise_row_media_text','exercise_carried_media_urls',
+                       'exercise_storage_refs_ok','exercise_is_published','exercise_storage_ref_path','exercise_media_origin',
+                       'exercise_media_object_locked','storage_write_keeps_published_media')
+     and has_function_privilege('anon', p.oid, 'EXECUTE');
+  perform pg_temp.inv('R2-4c anon can EXECUTE none of 210''s helpers through /rpc', n = 0, n || ' executable');
+end $r2$;
 
 -- H: shim fidelity for what this harness relies on (Supabase Storage, see shim.sql)
 insert into res values ('H1 shim fidelity: (bucket_id, name) is unique for the current version, so upsert conflicts as on Supabase', 'INV',
