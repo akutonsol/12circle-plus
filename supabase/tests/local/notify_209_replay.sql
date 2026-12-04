@@ -347,6 +347,72 @@ begin
       insert into res values ('SW-F3b with stranger DMs off, a revoked team membership is no tie; an active one is', false, 'no notify_policy (pre-209)');
     end if;
 
+    -- ===== R2-2: coach-bound server texts carry no member free text =====
+    perform pg_temp.fresh(x) from unnest(array[K,K2,CL]) x;
+    r := pg_temp.run_as(CL, format($q$insert into public.coach_reviews(coach_id,client_id,rating,review_text) values (%L,%L,5,%L)$q$, K2, CL, evil_u)); j := pg_temp.fresh(K2);
+    insert into res values ('T15 a review notifies its coach without the reviewer''s text (R2-2)',
+      r='ok:1' and jsonb_array_length(j)=1 and strpos(j->0->>'body','evil')=0 and strpos(j->0->>'title','evil')=0, r||' '||coalesce(j->0->>'body','-'));
+    r2 := pg_temp.run_as(CL, format($q$insert into public.action_items(client_id,coach_id,title,created_by) values (%L,%L,%L,'client')$q$, CL, K2, evil_u));
+    r := pg_temp.run_as(CL, format($q$update public.action_items set status='completed' where client_id=%L and coach_id=%L and title=%L$q$, CL, K2, evil_u)); j := pg_temp.fresh(K2);
+    insert into res values ('T16 completing an action item tells its coach without the item''s member-written title (R2-2)',
+      r='ok:1' and jsonb_array_length(j)=1 and strpos(j->0->>'body','evil')=0 and j->0->>'body' like '% completed an action item.',
+      'item='||r2||' complete='||r||' '||coalesce(j->0->>'body','-'));
+    r := pg_temp.run_as(CL, format($q$insert into public.workout_sessions(user_id,workout_title,workout_name,status) values (%L,'n205 w2',%L,'in_progress')$q$, CL, evil_u));
+    r := r||'/'||pg_temp.run_as(CL, format($q$update public.workout_sessions set status='completed' where user_id=%L and workout_title='n205 w2'$q$, CL));
+    j := pg_temp.fresh(K) || pg_temp.fresh(K2); b := coalesce((select string_agg(e->>'body', ' | ') from jsonb_array_elements(pg_temp.fresh(CL)) e), '-');
+    insert into res values ('T17 a finished workout tells the coach without the member-chosen workout name; the member''s own notice keeps it (R2-2)',
+      jsonb_array_length(j)=1 and strpos(j->0->>'body','evil')=0 and strpos(b,'evil.example')>0, r||' coach='||coalesce(j->0->>'body','-')||' self='||b);
+    -- (no exercise name at all: a global 'approved' library name is not moderated text either -- any
+    -- member can insert one, the open G1/G2 global-publish question -- so the coach is told the weight)
+    insert into public.workout_set_logs(user_id,exercise_name,set_number,weight_kg,completed,set_id) values (CL, evil_u, 1, 50, true, 'n205-s1');
+    perform pg_temp.fresh(K); perform pg_temp.fresh(K2); perform pg_temp.fresh(CL);
+    insert into public.workout_set_logs(user_id,exercise_name,set_number,weight_kg,completed,set_id) values (CL, evil_u, 2, 60, true, 'n205-s2');
+    j := pg_temp.fresh(K) || pg_temp.fresh(K2); b := coalesce((select string_agg(e->>'body', ' | ') from jsonb_array_elements(pg_temp.fresh(CL)) e), '-');
+    insert into res values ('T18 a PR tells the coach the weight, never the member-typed exercise name; the member''s own notice is unchanged (R2-2)',
+      jsonb_array_length(j)=1 and j->0->>'body'=clname||' hit a new PR: 60.0 kg.' and b='You hit a new PR on '||evil_u||': 60.0 kg.',
+      'coach='||coalesce(j->0->>'body','-')||' self='||b);
+    insert into public.coaching_calls(coach_id,client_id,scheduled_at,call_type,status,created_at)
+      values (K, CL, now()+interval '12 days', evil_u, 'scheduled', now()+interval '1 minute');
+    r := pg_temp.ins(CL, K, 'session_booked','New session booked','x'); j := pg_temp.fresh(K);
+    insert into res values ('D24 "session booked" names only a call type the app offers, never a member-written one (R2-2)',
+      r='ok:1' and j->0->>'body'=clname||' booked a coaching session.', r||' '||coalesce(j->0->>'body','-'));
+    delete from public.coaching_calls where call_type=evil_u;
+    -- coaching_ended: only from a relationship that was active and has ended
+    r := pg_temp.run_as(PE, format($q$insert into public.coach_client_relationships(client_id,coach_id,status,initiated_by) values (%L,%L,'pending','client')$q$, PE, K2));
+    r := r||'/'||pg_temp.run_as(PE, format($q$update public.coach_client_relationships set status='cancelled' where client_id=%L and coach_id=%L$q$, PE, K2));
+    r2 := pg_temp.ins(PE, K2, 'coaching_ended','A client ended coaching','x') || '/' || pg_temp.ins(RQ, K, 'coaching_ended','A client ended coaching','x')
+          || '/' || pg_temp.ins(CL, K, 'coaching_ended','A client ended coaching','x');
+    j := pg_temp.fresh(K2) || pg_temp.fresh(K);
+    insert into res values ('D25 "coaching ended" needs a relationship that was active and has ended: not a withdrawn request, a rejected one, or one still active (R2-2)',
+      jsonb_array_length(j)=0, 'setup='||r||' pending/rejected/active='||r2);
+    r := pg_temp.run_as(RQ, format($q$update public.coach_client_relationships set was_active=true where client_id=%L and coach_id=%L$q$, RQ, K));
+    -- and the trigger itself pins it, whoever writes (here past every grant, as the table owner)
+    begin
+      execute format($q$update public.coach_client_relationships set was_active=true where client_id=%L and coach_id=%L$q$, RQ, K);
+    exception when others then r := r||' owner:'||sqlstate;
+    end;
+    r2 := pg_temp.ins(RQ, K, 'coaching_ended','A client ended coaching','x'); j := pg_temp.fresh(K);
+    insert into res values ('D26 a member cannot mark its own relationship as once active (was_active is the server''s)',
+      jsonb_array_length(j)=0 and (select to_jsonb(x)->>'was_active' from public.coach_client_relationships x where x.client_id=RQ and x.coach_id=K)='false',
+      'set='||r||' notify='||r2);
+    r := pg_temp.run_as(SA, format($q$insert into public.coach_client_relationships(client_id,coach_id,status,initiated_by) values (%L,%L,'active','client')$q$, SA, K2));
+    r := r||'/'||pg_temp.run_as(SA, format($q$update public.coach_client_relationships set status='cancelled' where client_id=%L and coach_id=%L$q$, SA, K2));
+    r2 := pg_temp.ins(SA, K2, 'coaching_ended','A client ended coaching','x'); j := pg_temp.fresh(K2);
+    insert into res values ('INFO-OD13 a client that activates a relationship itself (OD-13) and ends it may send "coaching ended" (fixed text, its display name)',
+      null, r||' notify='||r2||' body='||coalesce(j->0->>'body','-'));
+
+    -- ===== R2-3: a recipient changes only `read` =====
+    insert into public.notifications(recipient_id,type,title,body) values (V,'message','New message from n205-stranger Test','hi');
+    perform pg_temp.fresh(V);
+    r := pg_temp.run_as(V, format($q$update public.notifications set actor_id=%L, body='<abusive text>', type='security_alert', title='x', data='{"u":1}', created_at='2020-01-01' where recipient_id=%L and body='hi'$q$, ST, V));
+    r2 := pg_temp.run_as(V, format($q$update public.notifications set body='<abusive text>' where recipient_id=%L and body='hi'$q$, V));
+    insert into res values ('D27 a recipient cannot rewrite the text, type, data, sender or time of its notification (R2-3)',
+      r<>'ok:1' and r2<>'ok:1' and exists (select 1 from public.notifications x where x.recipient_id=V and x.body='hi' and x.type='message' and to_jsonb(x)->>'actor_id' is null and x.data is null),
+      r||'/'||r2);
+    insert into public.notifications(recipient_id,type,title,body) values (V,'message','New message from n205-stranger Test','to be read') returning id into cid;
+    r := pg_temp.run_as(V, format($q$update public.notifications set read=true where id=%L$q$, cid));
+    insert into res values ('D28 (positive) a recipient marks its notification read, the app''s one update (notification_service.dart)',
+      r='ok:1' and exists (select 1 from public.notifications where id=cid and read and body='to be read'), r);
   end;
 end $$;
 -- an INFO row is measured, never judged; any other row whose check came out NULL is a FAIL
