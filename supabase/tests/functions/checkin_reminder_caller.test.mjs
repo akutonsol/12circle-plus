@@ -178,12 +178,20 @@ test('wiring: index.ts checks the caller and returns on refusal before any clien
   const guard = /const\s+caller\s*=\s*await\s+authorizeServiceCaller\s*\(\s*req\s*,\s*SUPABASE_SERVICE_KEY\s*\)\s*;\s*if\s*\(\s*!\s*caller\.ok\s*\)\s*return\s+refusalResponse\s*\(\s*caller\s*\)\s*;/;
   assert.match(src, guard, 'index.ts must `if (!caller.ok) return refusalResponse(caller);` immediately after the check');
 
-  const firstDbFrom = src.indexOf('db.from(');
-  const firstDbCall = src.search(/\bdb\s*\.\s*from\s*\(/);
-  assert.ok(firstDbFrom >= 0 && firstDbCall >= 0, 'expected the function to read via db.from(');
-  assert.ok(call < firstDbFrom && call < firstDbCall, 'caller check must precede the first db.from(');
+  // R3-14 / migration 223 moved the sweep's reads and writes out of index.ts: it now hands the
+  // service client to runReminderSweep(), whose only database access is db.rpc(
+  // 'enqueue_weekly_checkin_reminders'). The pin follows that move -- the caller check must
+  // still precede EVERY database entry point that exists in index.ts (db.from(, db.rpc( and the
+  // sweep call), and at least one of them must exist.
+  const entries = [
+    src.search(/\bdb\s*\.\s*from\s*\(/),
+    src.search(/\bdb\s*\.\s*rpc\s*\(/),
+    src.search(/\brunReminderSweep\s*\(/),
+  ].filter((i) => i >= 0);
+  assert.ok(entries.length > 0, 'expected the function to reach the database via db.from(, db.rpc( or runReminderSweep(');
+  for (const at of entries) assert.ok(call < at, 'caller check must precede the first database access');
 
-  for (const sink of ['createClient(', 'fetch(', ".insert("]) {
+  for (const sink of ['createClient(', 'fetch(', ".insert(", 'runReminderSweep(']) {
     const at = src.indexOf(sink);
     if (at >= 0) assert.ok(call < at, `caller check must precede the first ${sink}`);
   }
