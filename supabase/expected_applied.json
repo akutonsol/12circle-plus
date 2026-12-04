@@ -176,6 +176,10 @@
         "222": {
           "reason": "Architecture review R3-11: eleven lifecycle value CHECKs (relationship status/activated_by/cancelled_by, call status, payment status/kind, subscription status/kind, assignment status, class booking status, exercise submission_status), all NOT VALID; sets derived from the code's writers (cited in the header). canceled/cancelled recorded, not normalised.",
           "gate": "Phase 5 hardening batch. BEFORE APPLY the owner/admin runs the header's READ-ONLY distinct-value query on QA; any value outside a set blocks the apply (NOT VALID still re-checks every later UPDATE of a legacy row). VALIDATE CONSTRAINT only after that. QA and production application NOT approved."
+        },
+        "223": {
+          "reason": "Architecture review R3-14: server-only notification dedup ledger; enqueue_weekly_checkin_reminders (one statement: no row cap, one reminder per client per week, idempotent, fails closed); notify_once; ai_insights unique (user_id, type, for_date); ai_cron_generate bounded (DRAFT 500/run) over server-evidenced activity (no client-written daily_scores), skipping users already served. Paired with send-checkin-reminder and ai-coaching-engine changes (deploy together).",
+          "gate": "Phase 5 hardening batch. BEFORE APPLY run the header's read-only ai_insights duplicate query (the migration stops if duplicates exist; dedupe is NEW-AI-INSIGHT-DEDUPE). Deploy the two Edge Functions in the same window. DRAFT values NEW-AI-CRON-BATCH. QA and production application NOT approved."
         }
       }
     }
