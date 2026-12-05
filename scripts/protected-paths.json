@@ -9,7 +9,18 @@
     "the same agent writes both, so relying on them would be circular.",
     "",
     "`exceptions` is normally empty. Adding an entry is a deliberate, reviewable",
-    "act that narrows the protection for one specific path."
+    "act that narrows the protection for one specific path.",
+    "",
+    "Both lists are REPOSITORY-RELATIVE. A protected root such as",
+    "`docs/decision-log.md` is protected in EVERY checkout of this repository —",
+    "the main checkout and each linked worktree, wherever it lives — not only in",
+    "the checkout where the guard happens to run. An exception likewise lifts its",
+    "path in every checkout of this repository. Files of other repositories",
+    "(unrelated clones, submodules) are not covered by these lists.",
+    "The guard is a Claude Code PreToolUse hook: it sees writes made through",
+    "Claude's file tools only, not Bash or other processes. The hook runs the",
+    "guard copy in the SESSION'S checkout, so a session started in a worktree",
+    "whose branch predates this rule still runs the older, per-checkout guard."
   ],
   "protected": [
     "supabase/migrations",
