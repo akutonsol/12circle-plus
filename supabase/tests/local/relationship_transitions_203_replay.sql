@@ -39,7 +39,8 @@ insert into auth.users(id,email,email_confirmed_at) values
   ('2b300000-0000-0000-0000-0000000000d1','r203-client@local',now()),
   ('2b300000-0000-0000-0000-0000000000d2','r203-rejected@local',now()),
   ('2b300000-0000-0000-0000-0000000000d3','r203-billing@local',now()),
-  ('2b300000-0000-0000-0000-0000000000d4','r203-invitee@local',now())
+  ('2b300000-0000-0000-0000-0000000000d4','r203-invitee@local',now()),
+  ('2b300000-0000-0000-0000-0000000000e9','r203-stranger@local',now())   -- a member party to no relationship (R27)
 on conflict (id) do nothing;
 update public.user_profiles set role='coach'
  where id in ('2b300000-0000-0000-0000-0000000000c1','2b300000-0000-0000-0000-0000000000c2');
@@ -178,6 +179,14 @@ begin
   r := r || '/' || pg_temp.run_as(K, format($q$update public.coach_client_relationships set cancel_reason='client was abusive' where coach_id=%L and client_id=%L$q$, K, SV));
   insert into res values ('R26 a coach cannot rewrite the client''s reason for ending (E8)',
     (select cancel_reason='privacy' from public.coach_client_relationships where coach_id=K and client_id=SV), r);
+  -- R27 (Phase 6 WP2 mutant A11): the third-party barrier is 113's UPDATE policy (parties only). An UNQUALIFIED
+  -- update reads no row, so SELECT policies do not filter it; only that UPDATE policy stops a stranger ending every
+  -- relationship at once (203's trigger lets a non-party through, for definer functions acting for someone else).
+  create temp table r27_before as select id, status from public.coach_client_relationships;
+  r := pg_temp.run_as('2b300000-0000-0000-0000-0000000000e9', $q$update public.coach_client_relationships set status = 'cancelled'$q$);
+  insert into res values ('R27 a stranger''s unqualified UPDATE ends no relationship (113''s parties-only UPDATE policy)',
+    r = 'ok:0' and not exists (select 1 from public.coach_client_relationships c join r27_before b using (id) where c.status is distinct from b.status),
+    r||' changed='||(select count(*) from public.coach_client_relationships c join r27_before b using (id) where c.status is distinct from b.status));
 end $$;
 
 select (case when ok then 'PASS' else 'FAIL' end)||'|'||id||'|'||coalesce(detail,'') from res order by id;

@@ -114,3 +114,35 @@ test('A16: a Stripe failure returns a generic message, never the raw exception t
   assert.ok(!JSON.stringify(json).includes('SECRETDETAIL'), 'the raw exception reached the caller');
   assert.ok(!JSON.stringify(json).includes('Stripe'), 'the raw exception reached the caller');
 });
+
+// ── WP3-A16 / RR4-5: every payment function's catch-all answers a generic body ─────────────────
+// The signed-in client's auth call throws an exception carrying a secret-looking detail; whatever the
+// function was doing, the caller must not see that text.
+const throwingSupabase = {
+  createClient() {
+    const boom = async () => { throw new Error('PGRST internal: SECRETDETAIL sk_test_leak'); };
+    const q = new Proxy({}, { get: () => () => q, apply: boom });
+    return { auth: { getUser: boom }, from: () => { throw new Error('SECRETDETAIL from()'); }, rpc: boom };
+  },
+};
+for (const fn of ['cancel-subscription', 'update-subscription', 'create-portal-session', 'stripe-connect', 'create-checkout']) {
+  test(`A16: ${fn} never returns raw exception text`, { skip: SKIP }, async () => {
+    const stripe = new Proxy({}, { get: () => new Proxy({}, { get: () => async () => { throw new Error('SECRETDETAIL stripe'); } }) });
+    const handler = await loadFunction(fn, {
+      remote: {
+        'https://esm.sh/@supabase/supabase-js@2': throwingSupabase,
+        'https://esm.sh/stripe@16.12.0?target=deno': fakeStripeModule(stripe),
+      },
+      env: { APP_URL: 'https://12circle.app', STRIPE_SECRET_KEY: 'sk_test_fake', STRIPE_AI_GUIDED_PRICE_ID: 'price_ai',
+             STRIPE_SELF_GUIDED_PRICE_ID: 'price_self' },
+      console: quietConsole(),
+    });
+    const res = await handler(new Request(`http://localhost/${fn}`, {
+      method: 'POST', headers: { Authorization: 'Bearer x', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'ai_guided', newKind: 'self_guided', subscriptionId: 's1' }),
+    }));
+    const text = await res.text();
+    assert.ok(res.status >= 400, `status ${res.status}`);
+    assert.ok(!/SECRETDETAIL|sk_test_leak|PGRST/.test(text), `raw exception text reached the caller: ${text.slice(0, 120)}`);
+  });
+}

@@ -1,7 +1,9 @@
 -- Migration 246. Phase 6 WP3 independent review: the decision-free fixes.
 --
 -- AUTHORED, NOT APPLIED. Declared in supabase/expected_applied.json under environments.qa.pending["246"].
--- Grant, trigger and one function-body change only; no data change, no table rewrite, no backfill.
+-- Grants, triggers, one CHECK (NOT VALID) and one function-body change; no data change, no table rewrite,
+-- no backfill. Ops step after apply (not in this file): read `select value from platform_settings where
+-- key = 'marketplace_commission_rate'` and only then VALIDATE CONSTRAINT platform_settings_commission_rate_246.
 -- Each fix is a NEW object (a separate trigger) or a REVOKE, never a redefinition of a PENDING
 -- migration's function, so no apply-order pair with a pending migration is created. Two earlier,
 -- already-applied migrations would undo part of it if someone re-applied them by hand (re-review

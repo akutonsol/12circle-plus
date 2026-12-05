@@ -206,6 +206,20 @@ begin
   perform pg_temp.inv('S1-F control: that broad policy really is in force elsewhere in the bucket', r = 'ok:1', r);
   execute 'drop policy "sp224 broad write (test only)" on storage.objects';
   execute 'drop policy "sp224 broad update (test only)" on storage.objects';
+  -- S1-D (Phase 6 WP2 mutants G09/G09b): a published copy is server-only for DELETE too, even under a
+  -- bucket-wide permissive delete policy. The copy is planted as the Storage superuser would hold it.
+  insert into storage.objects(name, bucket_id, owner, metadata, version)
+    values ('published/'||id2||'/vD/image-1.jpg', EM, null, '{}', 'vD');
+  execute 'create policy "sp224 broad delete (test only)" on storage.objects for delete to authenticated using (bucket_id = ''exercise-media'')';
+  for who in select * from (values ('A author', A), ('B other coach', B), ('D client', D)) t(lbl, u) loop
+    r := pg_temp.probe(who.u, pg_temp.s_del(EM, 'published/'||id2||'/vD/image-1.jpg'));
+    perform pg_temp.inv('S1-D '||who.lbl||' cannot delete a published copy, even under a broad delete policy', r <> 'ok:1', r);
+  end loop;
+  insert into storage.objects(name, bucket_id, owner, metadata, version)
+    values ('exercises/'||id3||'/del-control.jpg', EM, B, '{}', 'vC');
+  r := pg_temp.probe(B, pg_temp.s_del(EM, 'exercises/'||id3||'/del-control.jpg'));
+  perform pg_temp.inv('S1-D control: that broad delete policy really is in force elsewhere in the bucket', r = 'ok:1', r);
+  execute 'drop policy "sp224 broad delete (test only)" on storage.objects';
 
   -- ══ S2: the server copy and its registration (service role) ════════════════════════════════
   -- the copy: Storage's service-role copy route writes the destination as the superuser.

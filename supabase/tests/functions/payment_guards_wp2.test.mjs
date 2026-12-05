@@ -58,7 +58,7 @@ test('webhook: a verified event is processed (positive control)', { skip: SKIP }
 
 // ── create-checkout: no Stripe session for one's own coaching, or a second live subscription ───
 async function checkout(body, tables) {
-  const db = fakeDb(tables);
+  const db = fakeDb(tables, { rpc: { event_seats_left: () => null } });
   const seen = { sessions: 0 };
   const stripe = {
     customers: { create: async () => ({ id: 'cus_new' }) },
@@ -81,8 +81,14 @@ const base = () => ({ subscriptions: [], stripe_checkout_ledger: [], user_profil
   coach_client_relationships: [], coach_profiles: [] });
 
 test('create-checkout: a coach cannot buy its OWN coaching (400, no Stripe session) (R2-F10)', { skip: SKIP }, async () => {
-  const { res, seen } = await checkout({ kind: 'coach', coachId: USER.id }, base());
+  // Phase 6 WP2 (mutant J30 survived): the caller is a fully set-up coach -- priced, Connect enabled -- so
+  // without the guard a session WOULD open; the refusal must be the own-coaching one, not "no price".
+  const t = base();
+  Object.assign(t.user_profiles[0], { role: 'coach', pricing_monthly: 80, first_name: 'Self', last_name: 'Coach',
+    stripe_account_id: 'acct_self', stripe_charges_enabled: true });
+  const { res, seen } = await checkout({ kind: 'coach', coachId: USER.id }, t);
   assert.equal(res.status, 400);
+  assert.equal((await res.json()).error, 'You cannot subscribe to your own coaching.');
   assert.equal(seen.sessions, 0);
 });
 

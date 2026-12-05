@@ -41,7 +41,8 @@ function soldPricesFor(kind: string, tier: string | null): Set<string> {
   const pick = (xs: string[]) => new Set(xs.filter(Boolean));
   if (kind === 'self_guided') return pick([envPrice('STRIPE_SELF_GUIDED_PRICE_ID')]);
   if (kind === 'ai_guided') return pick([envPrice('STRIPE_AI_GUIDED_PRICE_ID')]);
-  if (kind === 'coach_plan') return tier && TIER_PRICE[tier] ? pick([TIER_PRICE[tier]]) : pick(Object.values(TIER_PRICE));
+  // WP3-A16 / RR4-5: own-key lookup only.
+  if (kind === 'coach_plan') return tier && Object.hasOwn(TIER_PRICE, tier) && TIER_PRICE[tier] ? pick([TIER_PRICE[tier]]) : pick(Object.values(TIER_PRICE));
   return new Set();          // coach / package_monthly: per-coach inline prices, not judged
 }
 const COACH_SCOPED = new Set(['coach', 'package_monthly']);

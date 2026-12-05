@@ -465,7 +465,7 @@ async function run() {
           p_action: probeAction, p_category: cat, p_outcome: 'success',
           p_actor_id: vUid, p_changed_columns: null } });
         check(`emitted one clearly-marked QA ${cat} row through audit_record_event()`,
-          r.status < 300, `status=${r.status} ${JSON.stringify(r.body).slice(0, 90)}`);
+          r.status < 300 && r.body === true, `status=${r.status} ${JSON.stringify(r.body).slice(0, 90)}`);   // RR4-6: it returns false with 200 on failure
       } else {
         check(`a clearly-marked QA ${cat} row is already present`, true, 'idempotent — not re-emitted');
       }

@@ -167,7 +167,10 @@
     "followups_211_217",
     "hardening_220_223"
    ],
-   "what": "214/205: a member inserts its own registration as paid"
+   "what": "214/205: a member inserts its own registration as paid",
+   "expect": [
+    "E05 a member's own registration is never stored as paid"
+   ]
   },
   {
    "id": "P14",
@@ -227,7 +230,10 @@
     "relationship_transitions_203",
     "client_data_access_231"
    ],
-   "what": "113: any member updates any relationship (the real third-party barrier; WP2 review MR-4)"
+   "what": "113: any member updates any relationship (the real third-party barrier; WP2 review MR-4)",
+   "expect": [
+    "R27 a stranger's unqualified UPDATE ends no relationship"
+   ]
   },
   {
    "id": "A12",
@@ -286,6 +292,22 @@
     "storage_signed_upload_224"
    ],
    "what": "224: members delete published copies"
+  },
+  {
+   "id": "G09b",
+   "domain": "10-storage-media",
+   "type": "sql",
+   "kind": "sql",
+   "sql": "drop policy \"exercise-media published copies are server-only (delete)\" on storage.objects; drop policy \"published exercise media is immutable (delete)\" on storage.objects",
+   "harness": [
+    "storage_signed_upload_224"
+   ],
+   "expect": [
+    "S1-D A author cannot delete a published copy",
+    "S1-D B other coach cannot delete a published copy",
+    "S1-D D client cannot delete a published copy"
+   ],
+   "what": "PAIR: both restrictive delete policies on published copies removed (G09 is masked by the immutable-delete twin)"
   },
   {
    "id": "G10",

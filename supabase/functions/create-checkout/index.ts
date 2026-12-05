@@ -417,7 +417,8 @@ Deno.serve(async (req: Request) => {
       // WP3-A12: a rate is used only when it is a number in [0, 1] (a negative one silently dropped
       // the fee; one above 1 broke every coaching checkout). Migration 246 also refuses such a
       // stored setting (NOT VALID CHECK); an out-of-range value falls back to 10%.
-      const validRate = (v: unknown) => { const x = Number(v); return v !== null && v !== '' && Number.isFinite(x) && x >= 0 && x <= 1; };
+      // RR4-7: exactly the shapes the CHECK accepts (a number, or a plain decimal string), so ' ', '0x1', '1e-1' are not rates.
+      const validRate = (v: unknown) => (typeof v === 'number' || (typeof v === 'string' && /^[0-9]+(\.[0-9]+)?$/.test(v))) && Number(v) >= 0 && Number(v) <= 1;
       let marketRate = validRate(cAcct?.marketplace_commission_rate) ? Number(cAcct?.marketplace_commission_rate) : 0.10;
       const { data: setting } = await db.from('platform_settings')
         .select('value').eq('key', 'marketplace_commission_rate').maybeSingle();

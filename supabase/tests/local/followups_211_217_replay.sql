@@ -330,6 +330,12 @@ begin
     ('f1100000-0000-0000-0000-00000000ee03','Legacy event',now()+interval '9 days','f1100000-0000-0000-0000-0000000000e1','published',null,0);
   r := pg_temp.run_as(M, format($q$insert into public.event_registrations(event_id,user_id,qr_code,status) values (%L,%L,'TKT-N','confirmed')$q$, 'f1100000-0000-0000-0000-00000000ee03', M));
   insert into res values ('E04 a member registers for an event whose is_free is NULL, as the app offers (R1-5)', r='ok/n=1', r);
+  -- E05 (Phase 6 WP2 mutant P13): on its own free registration a member cannot claim it is paid, nor attach a
+  -- payment (here the webhook's real payment row from E03) -- 205/214 reset paid and payment_id.
+  r := pg_temp.run_as(C, format($q$insert into public.event_registrations(event_id,user_id,qr_code,status,paid,payment_id) values (%L,%L,'TKT-P','confirmed',true,%L)$q$, FEV, C, pay));
+  insert into res values ('E05 a member''s own registration is never stored as paid or bound to a payment (K-04)',
+    r='ok/n=1' and (select not paid and payment_id is null from public.event_registrations where event_id=FEV and user_id=C),
+    r||(select ' paid='||paid||' payment='||coalesce(payment_id::text,'null') from public.event_registrations where event_id=FEV and user_id=C));
 end $$;
 
 -- ============================================================================================

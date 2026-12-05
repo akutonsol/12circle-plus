@@ -11,7 +11,7 @@
 --   AC01-AC04  WP3-A4  admin_role_capabilities changes (insert, delete, update) are audited
 --   PS01-PS05  WP3-A12 the commission rate is a number in [0, 1]
 --   NK01       WP3-A15 pin: exercise_name_key keeps member EXECUTE (revoking it broke publishing)
---   MJ01-MJ02  RR-2    the Edge .mjs RPC call sites are executable by their caller role, and only it
+--   MJ01-MJ03  RR-2 / RR4-1    the Edge .mjs RPC call sites are executable by their caller role, and only it
 --   RN01-RN07  WP3-A9 / RR-1  a support-holding coach renames another member only through the audited
 --                      RPC; the RPC's own checks and self-rename unchanged (controls)
 -- On 000-245 the AU01/AU02, RC01-RC03, EX01/EX02/EX04, AC01/AC02 and RN01 rows FAIL (the defects); on
@@ -239,17 +239,31 @@ begin
     'pin: members keep EXECUTE on the pure exercise_name_key -- a global+approved insert evaluates it under the member''s role (WP3-A15 not applied)');
 
   -- ── RR-2 (SQL side) · every Edge .mjs RPC call site is executable by the role that calls it ─
-  perform pg_temp.ok('MJ01', (select bool_and(fn_ok) from (select bool_or(has_function_privilege(c.rl, p.oid, 'EXECUTE')) fn_ok
-      from (values ('record_checkout_outcome','service_role'), ('activate_paid_relationship','service_role'),
-                   ('event_seats_left','service_role'), ('notify_once','service_role'),
-                   ('enqueue_weekly_checkin_reminders','service_role'), ('client_plan','authenticated')) c(fn, rl)
-      left join pg_proc p on p.proname = c.fn and p.pronamespace = 'public'::regnamespace
-      group by c.fn) t),
-    'the six RPCs called from .mjs modules (checkout_fulfilment, plan_gate, notify, reminders) are executable by their caller role');
-  perform pg_temp.ok('MJ02', not (select bool_or(has_function_privilege('authenticated', p.oid, 'EXECUTE'))
-      from pg_proc p where p.pronamespace = 'public'::regnamespace
-       and p.proname in ('record_checkout_outcome','activate_paid_relationship','notify_once','enqueue_weekly_checkin_reminders')),
-    'and the service-only ones are not executable by members');
+  -- RR4-1: each of the six must exist exactly once (no overload can mask a revoked one; a missing one FAILs).
+  perform pg_temp.ok('MJ01', (select count(*) = 6 and bool_and(fn_ok) from (
+      select c.fn, count(p.oid) = 1 and coalesce(bool_or(has_function_privilege(c.rl, p.oid, 'EXECUTE')), false) fn_ok
+        from (values ('record_checkout_outcome','service_role'), ('activate_paid_relationship','service_role'),
+                     ('event_seats_left','service_role'), ('notify_once','service_role'),
+                     ('enqueue_weekly_checkin_reminders','service_role'), ('client_plan','authenticated')) c(fn, rl)
+        left join pg_proc p on p.proname = c.fn and p.pronamespace = 'public'::regnamespace
+       group by c.fn) t),
+    'the six RPCs called from .mjs modules (checkout_fulfilment, plan_gate, notify, reminders) each exist once and are executable by their caller role');
+  perform pg_temp.ok('MJ02', not coalesce((select bool_or(has_function_privilege(rl, p.oid, 'EXECUTE'))
+      from pg_proc p cross join (values ('authenticated'), ('anon')) r(rl)
+      where p.pronamespace = 'public'::regnamespace
+       and p.proname in ('record_checkout_outcome','activate_paid_relationship','event_seats_left','notify_once','enqueue_weekly_checkin_reminders')), true),
+    'and the service-only ones (event_seats_left included) are executable by neither members nor anon');
+  -- RR4-1 negative: with one of the six renamed away the MJ01 predicate must be false.
+  alter function public.notify_once(text,uuid,text,text,text,jsonb) rename to notify_once_rr4;
+  perform pg_temp.ok('MJ03', not (select count(*) = 6 and bool_and(fn_ok) from (
+      select c.fn, count(p.oid) = 1 and coalesce(bool_or(has_function_privilege(c.rl, p.oid, 'EXECUTE')), false) fn_ok
+        from (values ('record_checkout_outcome','service_role'), ('activate_paid_relationship','service_role'),
+                     ('event_seats_left','service_role'), ('notify_once','service_role'),
+                     ('enqueue_weekly_checkin_reminders','service_role'), ('client_plan','authenticated')) c(fn, rl)
+        left join pg_proc p on p.proname = c.fn and p.pronamespace = 'public'::regnamespace
+       group by c.fn) t),
+    'negative control: MJ01''s predicate is false when one of the six is missing');
+  alter function public.notify_once_rr4(text,uuid,text,text,text,jsonb) rename to notify_once;
 
   -- ── WP3-A9 / RR-1 · a support-holding coach renames only through the audited RPC ─────────
   r := pg_temp.run_as(K, format($$update public.user_profiles set first_name = 'Hacked' where id = %L$$, C));
