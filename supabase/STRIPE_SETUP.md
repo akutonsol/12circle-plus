@@ -35,14 +35,20 @@ supabase functions deploy stripe-webhook --no-verify-jwt   # Stripe sends no Sup
 
 ## 4. Configure the webhook
 1. Copy the deployed URL of `stripe-webhook` (Supabase Dashboard → Edge Functions),
-   e.g. `https://nxdbooufqzkpslkcogxc.supabase.co/functions/v1/stripe-webhook`
+   e.g. `https://<project-ref>.supabase.co/functions/v1/stripe-webhook` -- use the ref of the environment
+   being configured (QA or production); never copy another environment's URL
 2. Stripe → Developers → Webhooks → Add endpoint → paste that URL.
 3. Select events:
    - `checkout.session.completed`
    - `checkout.session.async_payment_succeeded`
    - `checkout.session.async_payment_failed`
+   - `customer.subscription.created`
    - `customer.subscription.updated`
    - `customer.subscription.deleted`
+
+   `customer.subscription.created` is REQUIRED with migration 245's webhook build (Phase 6 WP1 W1-3): a
+   subscription made live outside Checkout (Dashboard / API) is otherwise never seen until its first
+   update, and an unknown one is not queued for review.
 
    The two `async_payment_*` events are REQUIRED once the webhook build that uses migration 208
    is deployed: a session that completes `unpaid` (ACH, SEPA and other delayed methods, if the

@@ -34,7 +34,7 @@
 --     pin the review fields but not these two. Interim, decision-free half: only a coach or a
 --     content editor may put an exercise into global or approved; the app opens the create screen
 --     only to coaches/admins (train_hub_screen.dart, exercise_database_screen.dart), so no app user
---     loses anything. WHETHER a coach's global exercise should bypass approval is OD-10 / OD-32 and
+--     loses anything. WHETHER a coach's global exercise should bypass approval is OD-32 (OD-10 superseded) and
 --     is NOT decided here (the app still auto-approves a coach's global exercise, as today).
 --   WP3-A4 (P3, pre-existing 153) admin_role_capabilities -- the matrix admin_can() reads -- is
 --     written by any admin with no audit row (241 audits assignments and platform_settings only).
