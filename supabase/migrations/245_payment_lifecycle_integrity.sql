@@ -7,7 +7,10 @@
 -- notifications), 153 (admin_can), 203 (relationship transitions; the service path may end a
 -- relationship), 209 (notifications authorization: these functions write as the server), 243
 -- (cancelled_by values 'client' / 'billing' are in the CHECK set). Additive: one table, one trigger,
--- three SECURITY DEFINER functions executable by service_role only. No existing row is rewritten.
+-- three SECURITY DEFINER functions executable by service_role only, one new column. ONE BACKFILL (re-review
+-- W2-1, below): existing subscriptions rows that already carry a period-end cancellation get
+-- coaching_end_noticed_for set, so a redelivery does not re-send a notice sent before 245 (WP5 found the
+-- earlier "no existing row is rewritten" line wrong; comment-only correction).
 --
 -- R2-8 THE DEFECT (supabase/functions/stripe-webhook/index.ts, customer.subscription.updated /
 --   .deleted). The handler updates `subscriptions WHERE stripe_subscription_id = <id>`. When no local
