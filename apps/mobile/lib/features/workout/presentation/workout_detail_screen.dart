@@ -7,6 +7,7 @@ import '../domain/exercise_brief.dart';
 import '../domain/load_format.dart';
 import '../domain/workout_provider.dart';
 import 'widgets/exercise_brief_sheet.dart';
+import 'zone_entry.dart';
 
 /// FIT-016 · Workout detail — `/workout-detail`, "review before committing".
 ///
@@ -133,7 +134,7 @@ class _NoWorkoutSelected extends StatelessWidget {
       );
 }
 
-class _Detail extends StatelessWidget {
+class _Detail extends ConsumerWidget {
   final Workout workout;
   const _Detail({required this.workout});
 
@@ -157,7 +158,7 @@ class _Detail extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final ctx = _context;
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 6, 20, 24), // `body` gutter
@@ -203,7 +204,18 @@ class _Detail extends StatelessWidget {
           Semantics(
             button: true,
             child: GestureDetector(
-              onTap: () => context.go('/active-workout'),
+              // A Zone entry point, so it binds an open session's own workout
+              // (zone_entry.dart). The row that opened this review selected
+              // the PROGRAM's day; going straight to the Zone with it lost an
+              // open session's swapped exercise and its logged sets (M15).
+              // Whose it is: the workout's own reader (a program day is stamped
+              // `readFor` its member), as Home's Begin asks — the row already
+              // checked the card it was tapped on.
+              onTap: () async {
+                final selected = await selectWorkoutForZone(ref, workout);
+                if (!context.mounted || !selected) return;
+                context.go('/active-workout');
+              },
               child: Container(
                 height: 52, // `fc-btn`
                 decoration: BoxDecoration(

@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/email_input.dart';
 
 /// P0-FL-59d · a relationship write (or one of its later steps) was refused:
 /// the account it was started by is no longer the one signed in. Thrown by
@@ -253,6 +254,11 @@ class CoachRelationshipService {
   // signed in, so a switch after the insert sent the prospect the next coach's
   // name and reply-to with this coach's token.
   Future<String> sendInvite(String coachId, String email) async {
+    // J3: nothing is written for an address that cannot be one -- a blank or
+    // mistyped address left a Pending invite that could never be accepted.
+    if (!isPlausibleEmail(email)) {
+      throw ArgumentError.value(email, 'email', 'not an email address');
+    }
     _requireAccount('sendInvite', 'Client invite', coachId);
     final result = await _db.from('coach_invites').insert({
       'coach_id': coachId,
@@ -291,8 +297,12 @@ class CoachRelationshipService {
   /// step re-checks the client it started for, so a switch between two steps
   /// never ends the next account's coaching or subscription. Both are
   /// [AccountChangedError]: see there for what a caller may do with it.
+  ///
+  /// M26 · FIXR6 · [onWrite] is called just before each request that can end
+  /// something. A caller that never heard it knows nothing was sent: what it
+  /// then caught changed nothing.
   Future<CoachingEnd> cancelCoach(String coachId, String? reason, String? customReason,
-      {String? expectedUid}) async {
+      {String? expectedUid, void Function()? onWrite}) async {
     final clientId = expectedUid ?? _requireSignedIn();
     _requireAccount('cancelCoach', 'Ending coaching', clientId);
     final paid = await _db
@@ -310,6 +320,7 @@ class CoachRelationshipService {
       var sent = false;
       for (final s in paid) {
         _requireAccount('cancelCoach', 'Ending coaching', clientId, sent: sent);
+        onWrite?.call();
         final res = await _db.functions
             .invoke('cancel-subscription', body: {'subscriptionId': s['id']});
         final d = res.data;
@@ -324,6 +335,7 @@ class CoachRelationshipService {
       return CoachingEnd.at((endsAt ?? DateTime.now()).toLocal());
     }
     _requireAccount('cancelCoach', 'Ending coaching', clientId);
+    onWrite?.call();
     final ended = await _db.from('coach_client_relationships').update({
       'status': 'cancelled',
       'cancelled_by': 'client',

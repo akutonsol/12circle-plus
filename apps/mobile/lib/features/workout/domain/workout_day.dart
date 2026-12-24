@@ -37,5 +37,34 @@ String? workoutDaysAgo(String timestamp, {DateTime? now}) {
   if (days <= 0) return 'Today';
   if (days == 1) return 'Yesterday';
   if (days < 7) return '$days days ago';
-  return '${(days / 7).round()} weeks ago';
+  final weeks = (days / 7).round();
+  return '$weeks ${weeks == 1 ? 'week' : 'weeks'} ago';
+}
+
+/// "Just started", "Started 12m ago" or "Started 1h 2m ago": how long ago an
+/// unfinished session was started, by the clock.
+///
+/// Mission 17 · WK-7 · moved here unchanged from the Train hub, so the Home
+/// banner names the same session in the same words. The banner said
+/// "62 min elapsed", which read as time trained (the Zone resumes at the
+/// trained time, here 12 minutes) and ran to "1440 min elapsed" for
+/// yesterday's session.
+String sessionStartedAgo(DateTime startedAt, {DateTime? now}) {
+  final d = (now ?? DateTime.now()).difference(startedAt);
+  final h = d.inHours;
+  final m = d.inMinutes % 60;
+  if (h > 0) return 'Started ${h}h ${m}m ago';
+  if (m > 0) return 'Started ${m}m ago';
+  return 'Just started';
+}
+
+/// Average workouts a week: [total] over the weeks since [oldest], a span
+/// shorter than a week counting as one.
+///
+/// Mission 17 · WK-8 · the span was `inDays / 7` with no floor, so 3 workouts
+/// whose first was yesterday averaged 21 a week, beside "Total Logged 3". An
+/// average a week can never be more than the workouts logged.
+double workoutsPerWeek(int total, DateTime oldest, {DateTime? now}) {
+  final weeks = (now ?? DateTime.now()).difference(oldest).inDays / 7;
+  return total / (weeks < 1 ? 1 : weeks);
 }

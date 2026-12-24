@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../challenges/domain/challenge_provider.dart';
 import '../domain/class_provider.dart';
@@ -144,12 +145,39 @@ class _SegmentRow extends StatelessWidget {
 }
 
 /// One row: title, the design's detail line, and its trailing affordance.
-class _Row extends StatelessWidget {
+///
+/// A class row opens that class (M18 BK-1): the tab drew a "Book" chip on rows
+/// that nothing could tap, so no class could be opened, booked or joined from
+/// it. It sets [selectedClassProvider] and pushes `/class-detail`, as the class
+/// card it replaced did. Events and challenges are unchanged.
+class _Row extends ConsumerWidget {
   final WhatsOnItem item;
   const _Row({required this.item});
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = item.fitnessClass;
+    if (c == null) return _body();
+    void open() {
+      ref.read(selectedClassProvider.notifier).state = c;
+      context.push('/class-detail');
+    }
+
+    return Semantics(
+      button: true,
+      label: [item.title, item.detail, if (item.action != null) item.action!]
+          .join(', '),
+      onTap: open,
+      excludeSemantics: true,
+      child: GestureDetector(
+        onTap: open,
+        behavior: HitTestBehavior.opaque,
+        child: _body(),
+      ),
+    );
+  }
+
+  Widget _body() => Container(
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(

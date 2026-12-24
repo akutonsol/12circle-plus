@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 
 const _bg   = Color(0xFF0E0E0F);
 const _pri  = Color(0xFFDDB7FF);
@@ -22,11 +23,15 @@ class TermsOfServiceScreen extends StatelessWidget {
           decoration: const BoxDecoration(
             color: Color(0x99201F20),
             border: Border(bottom: BorderSide(color: Color(0x1A4B444F)))),
-          child: SizedBox(height: 56, child: Row(children: [
+          // M17 · UX-51/53: at least 56 high, and taller when the title wraps
+          // at large text (a fixed 56 cut a wrapped title off).
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 56),
+            child: Row(children: [
             IconButton(
               icon: const Icon(Icons.arrow_back_ios_new, color: _pri, size: 20),
               tooltip: 'Back',
-              onPressed: () => Navigator.of(context).pop()),
+              onPressed: () => Navigator.of(context).canPop() ? Navigator.of(context).pop() : context.go('/settings')),
             const Expanded(child: Center(child: Text('TERMS OF SERVICE',
               style: TextStyle(color: _pri, fontSize: 16,
                 fontWeight: FontWeight.w800, letterSpacing: 2)))),

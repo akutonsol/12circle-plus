@@ -66,8 +66,12 @@ void main() {
       'lib/features/nutrition/presentation/meals_dashboard_screen.dart',
       'lib/features/nutrition/presentation/nutrition_screen.dart',
     ]) {
-      expect(File(p).readAsStringSync(), contains('refreshAfterMealLogged(ref.invalidate)'),
-          reason: p);
+      // M26 · W4 · M26-TRI-04: the refresh is the same list, through the
+      // container of the member who logged the meal (refreshForAccount), not
+      // the widget's own `ref`, which was gone after A -> B -> A.
+      final code = File(p).readAsStringSync();
+      expect(code, contains('refreshAfterMealLogged(live.invalidate)'), reason: p);
+      expect(code, contains('refreshForAccount(container, owner, (live) {'), reason: p);
     }
   });
 }

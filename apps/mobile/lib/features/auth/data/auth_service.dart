@@ -1,6 +1,15 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+/// Where a password-reset email's link returns to on web: the app's [origin]
+/// with `?recovery=1`, which lets the app tell a recovery return apart from an
+/// OAuth return (both come back with ?code= under the PKCE flow; main.dart
+/// binds the recovery only when the mark is there).
+///
+/// Every reset request goes through [AuthService.resetPassword] (RM-2: the
+/// Forgot Password screen sent its own, unmarked).
+String passwordResetRedirect(String origin) => '$origin/?recovery=1';
+
 class AuthService {
   final _supabase = Supabase.instance.client;
 
@@ -45,9 +54,8 @@ class AuthService {
   Future<void> resetPassword(String email) async {
     await _supabase.auth.resetPasswordForEmail(
       email,
-      // ?recovery=1 lets the app tell a recovery return apart from an OAuth
-      // return (both come back with ?code= under the PKCE flow).
-      redirectTo: kIsWeb ? '${Uri.base.origin}/?recovery=1' : null,
+      // Off the web Uri.base has no origin (it throws): read it only there.
+      redirectTo: kIsWeb ? passwordResetRedirect(Uri.base.origin) : null,
     );
   }
 

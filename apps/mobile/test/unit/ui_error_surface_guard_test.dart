@@ -126,15 +126,22 @@ void main() {
     // renders an error state with a retry, delete this test — the finding is
     // closed"): the arm now renders SectionLoadFailure with Try again.
 
-    test('DEFECT: the shared Resume banner collapses the error with '
-        '.valueOrNull', () {
+    // M18 · workout sweep A2 closed the banner's half. The pin was
+    // "DEFECT: the shared Resume banner collapses the error with
+    // .valueOrNull"; it is inverted rather than deleted, so the fix is held
+    // here: the banner reads the lookup as an AsyncValue and renders its
+    // failure with a retry (m18_resume_banner_failed_lookup_test.dart is the
+    // behaviour).
+    test('CLOSED (M18 A2): the shared Resume banner no longer collapses the '
+        'error with .valueOrNull', () {
       final body = _withoutLineComments(banner);
-      expect(body, contains('ref.watch(activeSessionProvider).valueOrNull'));
-      expect(body, contains('if (session == null) return const SizedBox.shrink()'),
-          reason: 'null-from-error and null-from-no-session take the same '
-              'branch, so the provider comment\'s promise — "surfaces here '
-              'become an error state with a retry" — is unfulfilled on every '
-              'surface that mounts this banner');
+      expect(body, isNot(contains('ref.watch(activeSessionProvider).valueOrNull')),
+          reason: 'null-from-error and null-from-no-session would take the '
+              'same branch again');
+      expect(body, contains('final lookup = ref.watch(activeSessionProvider);'));
+      expect(body, contains('lookup.hasError'));
+      expect(body, contains('SectionLoadFailure('));
+      expect(body, contains('onRetry: () => ref.invalidate(activeSessionProvider)'));
     });
 
     test('the one surface that DOES honour the contract keeps honouring it', () {
@@ -259,9 +266,9 @@ void main() {
     test('no NEW workout provider read collapses an error to null', () {
       // The workout domain is the one where the failure mode is reproduced and
       // costed, so it gets a named list rather than a bare count.
-      const recorded = {
-        'lib/features/workout/presentation/resume_workout_banner.dart',
-      };
+      // resume_workout_banner.dart closed by M18 A2 (it renders the failure
+      // with Try again).
+      const recorded = <String>{};
       final workoutSessionReads = <String>{};
       for (final f in _dartFilesUnder('lib/features/workout')) {
         final lines = _withoutLineComments(f.readAsStringSync()).split('\n');

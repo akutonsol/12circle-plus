@@ -44,8 +44,14 @@ void main() {
     // Source guard: proves the calls are made, not how the screen renders.
     final src = File('lib/features/exercise_database/presentation/create_exercise_screen.dart')
         .readAsStringSync();
-    expect('refreshExerciseLists(ref.invalidate)'.allMatches(src).length, 2,
+    // M26 · W1 · M26-TRI-04: re-pinned to the new text, at the same count:
+    // both refreshes now go through refreshForAccount (the container the
+    // coach's generation holds now), and none is left on the screen's `ref`.
+    expect('refreshExerciseLists(live.invalidate)'.allMatches(src).length, 2,
         reason: 'THE defect: nothing re-read the library after a save or a submission');
+    expect('refreshExerciseLists(ref.invalidate)'.allMatches(src).length, 0,
+        reason: 'M26-TRI-04: a refresh through the screen ref is skipped after '
+            'A -> B -> A');
     expect(src.contains('submitForGlobal(_savedId!).then((_)'), isFalse,
         reason: 'the submission result was ignored');
   });

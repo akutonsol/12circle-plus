@@ -167,4 +167,170 @@ void main() {
         reason: 'the detector matches loop variables again — it reported 59 '
             'sites for 38 real ones when it did');
   });
+
+
+  // ── M25 · W8 · EA-I4-18 (item4/REVIEW_I4_ERRORS_A11Y §2 I4-18): ERR-G2b ──
+  // ERR-G2 above sees only a BARE interpolation (`$e`, `${e}`). The same
+  // exception text reaches a person through `e.toString()` and through
+  // `e.message` with no `$` at all: QA Center's checks print `e.toString()`
+  // (qa_suites.dart). This second scan reads every `catch (x)` block in lib/
+  // (comments removed; the block by brace count, strings not parsed) and
+  // flags `x.toString()` and `x.message` in it.
+  //
+  // Not flagged, BY NAME (each listed, none by file):
+  //   * `on T catch (x)` and `x is T ? x.message` / `x is T && x.message`,
+  //     where T is a refusal type whose message the app writes for people:
+  //     [appWordedTypes];
+  //   * the exact fragments in [permittedB], each with its reason.
+  // Like `permitted`, both lists may shrink, never grow.
+
+  /// Exceptions whose `message` is written for the person reading it.
+  const appWordedTypes = <String>{
+    // payments: the server's refusal, said as the reason (checkout_launcher).
+    'CheckoutRefused',
+    // the app's own refusals (`throw StateError('…')`), e.g. PD8's "already
+    // reviewed" (daily_checkin_screen) and the price sheet's (client_detail).
+    'StateError',
+    // the profile form's own parse messages (personal_info_screen).
+    'FormatException',
+    // the nutrition assistant's own turn failures (ai_nutrition_provider).
+    'AiNutritionException',
+  };
+
+  /// `x.toString()` / `x.message` uses in a catch block that are not shown.
+  const permittedB = <String, List<String>>{
+    'lib/features/qa/domain/qa_suites.dart': [
+      // PARSES (does not exist / 42P01 / PGRST205); shows its own words.
+      'final msg = e.toString();',
+      // QA Center is debug-only (kDebugOnlyRoutePaths, app_router.dart;
+      // not registered in a release build): its checks show the raw text
+      // to the developer running them, on purpose.
+      "QaCheck('Exercise scan', QaStatus.fail, e.toString())",
+      "QaCheck('Program scan', QaStatus.warn, e.toString())",
+      "QaCheck('Coach scan', QaStatus.warn, e.toString())",
+      "QaCheck('Client scan', QaStatus.warn, e.toString())",
+      "QaCheck('Content scan', QaStatus.warn, e.toString())",
+      "QaCheck('journey step', QaStatus.warn, e.toString())",
+    ],
+    'lib/features/nutrition/data/nutrition_service.dart': [
+      // PARSES the constraint name; displays nothing.
+      "e.message.contains('nutrition_logs_pkey')",
+    ],
+  };
+
+  /// [src] without comments, line breaks kept.
+  String codeOf(String src) => src
+      .split('\n')
+      .map((l) => l.contains('//') ? l.substring(0, l.indexOf('//')) : l)
+      .join('\n');
+
+  /// Every `x.toString()` / `x.message` inside a catch block of [code], as
+  /// (line, the line's text, why it is not flagged or null).
+  List<(int, String, String?)> catchUses(String code, List<String> exempt) {
+    final out = <(int, String, String?)>[];
+    final lines = code.split('\n');
+    final catches =
+        RegExp(r'(?:\bon\s+([\w.]+)\s+)?\bcatch\s*\(\s*(\w+)').allMatches(code);
+    for (final c in catches) {
+      final type = c.group(1);
+      final x = c.group(2)!;
+      if (x == '_') continue;
+      final open = code.indexOf('{', c.end);
+      if (open < 0) continue;
+      var depth = 0, close = open;
+      for (; close < code.length; close++) {
+        if (code[close] == '{') depth++;
+        if (code[close] == '}' && --depth == 0) break;
+      }
+      final use = RegExp('\\b$x\\.(toString\\(\\)|message\\b)');
+      for (final m in use.allMatches(code.substring(open, close))) {
+        final at = open + m.start;
+        final n = '\n'.allMatches(code.substring(0, at)).length + 1;
+        final line = lines[n - 1];
+        final before = code.substring((at - 60).clamp(0, at), at);
+        final promoted = RegExp('\\b$x\\s+is\\s+(\\w+)\\s*(\\?|&&)')
+            .allMatches(before)
+            .map((p) => p.group(1));
+        String? why;
+        if (type != null && appWordedTypes.contains(type)) {
+          why = 'on $type';
+        } else if (promoted.any(appWordedTypes.contains)) {
+          why = 'is ${promoted.firstWhere(appWordedTypes.contains)}';
+        } else if (exempt.any(line.contains)) {
+          why = 'listed';
+        }
+        out.add((n, line.trim(), why));
+      }
+    }
+    return out;
+  }
+
+  test('ERR-G2b no exception text reaches a person by toString() or .message',
+      () {
+    final flagged = <String>[];
+    var seen = 0;
+    for (final f in Directory('lib').listSync(recursive: true).whereType<File>()) {
+      if (!f.path.endsWith('.dart')) continue;
+      final uses = catchUses(codeOf(f.readAsStringSync()),
+          permittedB[f.path] ?? const <String>[]);
+      seen += uses.length;
+      for (final (n, line, why) in uses) {
+        if (why == null) flagged.add('${f.path}:$n\n        $line');
+      }
+    }
+    expect(seen, greaterThan(0),
+        reason: 'the scan saw no catch-block use at all, which is false of '
+            'this codebase (QA Center, checkout) — the detector is broken');
+    expect(
+      flagged,
+      isEmpty,
+      reason: 'An exception\'s own text is shown to a person:\n  '
+          '${flagged.join('\n  ')}\n\n'
+          'toString() and .message carry what `\$e` carries (table, column, '
+          'constraint, the conflicting value). Say what failed in the '
+          "repository's own words (couldntMessage) and let reportError keep "
+          'the detail. A refusal type whose message the app writes goes in '
+          '`appWordedTypes`; a parse goes in `permittedB`, WITH a reason.',
+    );
+  });
+
+  test('ERR-G2b every exemption still exists and still applies', () {
+    for (final entry in permittedB.entries) {
+      final uses = catchUses(codeOf(File(entry.key).readAsStringSync()),
+          const <String>[]);
+      for (final fragment in entry.value) {
+        expect(uses.where((u) => u.$2.contains(fragment)), isNotEmpty,
+            reason: 'Exemption no longer matches a catch-block use in '
+                '${entry.key}:\n    $fragment\nDelete it in the same change.');
+      }
+    }
+    // And each named type still names a refusal that is caught somewhere.
+    final all = [
+      for (final f in Directory('lib').listSync(recursive: true).whereType<File>())
+        if (f.path.endsWith('.dart')) ...catchUses(codeOf(f.readAsStringSync()), const []),
+    ];
+    for (final t in appWordedTypes) {
+      expect(all.where((u) => u.$3 == 'on $t' || u.$3 == 'is $t'), isNotEmpty,
+          reason: '$t no longer exempts anything; drop it from appWordedTypes');
+    }
+  });
+
+  test('ERR-G2b the detector can still see a leak when there is one', () {
+    String one(String src) => catchUses(src, const []).map((u) => '${u.$3}').join(',');
+    expect(one('try { a(); } catch (e) { show(Text(e.toString())); }'), 'null',
+        reason: 'toString() in a catch block');
+    expect(one("try { a(); } on PostgrestException catch (err) { "
+            "say('\${err.message}'); }"),
+        'null',
+        reason: '.message of a server exception');
+    expect(one('try { a(); } on StateError catch (e) { say(e.message); }'),
+        'on StateError');
+    expect(
+        one('try { a(); } catch (e) { say(e is StateError ? e.message : x); }'),
+        'is StateError');
+    expect(one('try { a(); } catch (_) { say(x.toString()); }'), '',
+        reason: 'not the caught exception');
+    expect(one('xs.map((e) => e.toString());'), '',
+        reason: 'not in a catch block');
+  });
 }

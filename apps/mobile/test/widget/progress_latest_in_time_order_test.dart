@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:circle_fitness/core/data/storage_object_missing.dart';
 import 'package:circle_fitness/features/progress/presentation/progress_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -90,6 +91,30 @@ class _Server extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final path = request.url.path;
+    // M23 R2 · E-19: the baselines are signed in ONE request
+    // (`createSignedUrlsResult`): a POST to `sign/progress-photos` naming the
+    // paths, answered as the storage API answers it, one entry per path, by
+    // the same rule as one sign below.
+    if (path == '/storage/v1/object/sign/progress-photos') {
+      final paths =
+          ((jsonDecode((request as http.Request).body) as Map)['paths'] as List)
+              .cast<String>();
+      return _json([
+        for (final p in paths)
+          p.contains('gallery_')
+              ? {
+                  'path': p,
+                  'signedURL': '/object/sign/progress-photos/$p?token=t',
+                  'error': null,
+                }
+              : {
+                  'path': p,
+                  'signedURL': null,
+                  'error':
+                      storageObjectMissingError,
+                },
+      ], 200, request);
+    }
     if (path.contains('/storage/v1/object/sign/')) {
       // Only the gallery uploads exist; the onboarding front/side/back probes
       // find nothing, as for a client who skipped them.

@@ -3,15 +3,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'dart:math' as math;
+import '../../../core/utils/finite_number.dart';
 import '../../../core/utils/web_logout.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../../core/identity/account_scope.dart'
-    show signOutFailedText, signOutOfDevice, signedInUid;
+    show refreshForAccount, signOutFailedText, signOutOfDevice, signedInUid;
 import '../../../core/observability/app_failure.dart';
 import '../../coach/data/coach_relationship_service.dart';
 import '../../dashboard/domain/still_reading.dart' show OpenedByAccount;
 import '../../coach/domain/coach_provider.dart';
 import '../../coaching_mode/domain/coaching_mode_provider.dart';
+import '../../payments/data/payment_service.dart' show definitelyRefused;
 import '../../payments/domain/payment_provider.dart' show OwnedRead;
 import '../../payments/domain/entitlements.dart' show clientPlanProvider;
 import '../../payments/presentation/checkout_launcher.dart'
@@ -37,6 +39,16 @@ class _C {
   static const tertiary            = Color(0xFF6FFBBE);
   static const secondary           = Color(0xFFADC6FF);
   static const error               = Color(0xFFFFB4AB);
+}
+
+/// Opens Connected Apps and, back from it, reads the row's count again.
+///
+/// M18 · CH-3: `connectedAppsCountProvider` is kept alive and watches only
+/// the signed-in member, and nothing re-read it after a connect or
+/// disconnect there: the count stayed as it was until the app restarted.
+Future<void> _openConnectedApps(BuildContext context, WidgetRef ref) async {
+  await context.push('/integrations');
+  if (context.mounted) ref.invalidate(connectedAppsCountProvider);
 }
 
 class ProfileScreen extends ConsumerWidget {
@@ -83,12 +95,19 @@ class ProfileScreen extends ConsumerWidget {
     // when the read failed, never "Free" for a plan it could not read (P0-FL-17).
     reportPlanReadFailure(ref, 'ProfileScreen.clientPlan');
     final unitPref    = profile?['unit_preference'] as String? ?? 'imperial';
-    final coachingMode= ref.watch(coachingModeProvider);
+    // M18 AW-5: as read ('…' / '—' unknown), never Self Guided by default.
+    final coachingModeRead = ref.watch(coachingModeNotifierProvider);
+    final coachingMode = ref.watch(knownCoachingModeProvider);
 
     // Real fitness data
-    final weightKg     = (profile?['weight_kg']      as num?)?.toDouble();
-    final goalKg       = (profile?['weight_goal_kg']  as num?)?.toDouble();
-    final heightCm     = (profile?['height_cm']       as num?)?.toDouble();
+    // M23 · M22-N1: numeric columns; a NaN/±Infinity (sent as a string) threw
+    // and the profile never drew. Read as missing, shown as "—".
+    final weightKg =
+        finiteNumberOrNull(profile?['weight_kg'], 'user_profiles.weight_kg');
+    final goalKg = finiteNumberOrNull(
+        profile?['weight_goal_kg'], 'user_profiles.weight_goal_kg');
+    final heightCm =
+        finiteNumberOrNull(profile?['height_cm'], 'user_profiles.height_cm');
     final trainingDays = (profile?['training_days_per_week'] as num?)?.toInt() ?? 0;
     final fitnessGoal  = profile?['fitness_goal']     as String?;
     final activityLevel= profile?['activity_level']   as String?;
@@ -127,10 +146,19 @@ class ProfileScreen extends ConsumerWidget {
             color: _C.glassCard,
             border: const Border(bottom: BorderSide(color: Color(0x1A4B444F)))),
           child: SizedBox(height: 56, child: Row(children: [
-            const Expanded(child: Text('PROFILE',
-              style: TextStyle(color: _C.primary, fontSize: 18,
-                fontWeight: FontWeight.w800, letterSpacing: 2))),
+            // UX-60: one line, scaled down only when it does not fit, as
+            // Settings' title is (P0-FL-45b, UX F2) — it wrapped past the
+            // 56 dp bar at 2x–3x. Unchanged at normal sizes.
+            const Expanded(child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text('PROFILE',
+                maxLines: 1,
+                style: TextStyle(color: _C.primary, fontSize: 18,
+                  fontWeight: FontWeight.w800, letterSpacing: 2)))),
             IconButton(
+              // J12 · named, as the failed-read copy of this header already is.
+              tooltip: 'Settings',
               icon: const Icon(Icons.settings_outlined, color: _C.primary, size: 22),
               onPressed: () => context.push('/settings')),
           ]))),
@@ -215,11 +243,12 @@ class ProfileScreen extends ConsumerWidget {
                         _Chip(label: isCoach ? 'Coach' : 'Member', color: _C.primary),
                       if (fitnessGoal != null)
                         _Chip(label: _goalLabel(fitnessGoal), color: _C.tertiary),
-                      _Chip(label: coachingMode.displayName, color: _C.secondary),
+                      _Chip(label: coachingModeLabel(coachingModeRead), color: _C.secondary),
                     ],
                   ),
                   const SizedBox(height: 12),
-                  GestureDetector(
+                  // M18 · 5.2: a button to a screen reader, as it looks.
+                  MergeSemantics(child: Semantics(button: true, child: GestureDetector(
                     onTap: () => context.push('/personal-info'),
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
@@ -235,7 +264,7 @@ class ProfileScreen extends ConsumerWidget {
                           style: TextStyle(
                             color: _C.onSurfaceVar, fontSize: 13,
                             fontWeight: FontWeight.w500))),
-                      ]))),
+                      ]))))),
                 ],
               ),
             ),
@@ -273,6 +302,9 @@ class ProfileScreen extends ConsumerWidget {
                           fontWeight: FontWeight.w600, letterSpacing: 1.5)),
                       const SizedBox(height: 6),
                       RichText(
+                        // UX-60: a bare RichText is not text-scaled; this one is, as
+                        // the text around it is.
+                        textScaler: MediaQuery.textScalerOf(context),
                         text: TextSpan(children: [
                           TextSpan(text: _fmt(weightKg),
                             style: const TextStyle(color: _C.onSurface, fontSize: 20,
@@ -284,21 +316,44 @@ class ProfileScreen extends ConsumerWidget {
                     ],
                   )),
                   const SizedBox(width: 12),
-                  SizedBox(
-                    width: 56, height: 56,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        CustomPaint(
-                          size: const Size(56, 56),
-                          painter: _MiniRingPainter(progress: weightProgress, color: _C.tertiary),
-                        ),
-                        Text('${(weightProgress * 100).toStringAsFixed(0)}%',
-                          style: const TextStyle(color: _C.onSurface, fontSize: 10,
-                            fontWeight: FontWeight.w700)),
-                      ],
-                    ),
-                  ),
+                        // UX-60: above 1.3x the figure no longer fits inside its
+                        // 56 dp ring (it ran out of it): it goes under the ring,
+                        // as Insights' score does (UX-27).
+                        Builder(builder: (context) {
+                          final inside =
+                              MediaQuery.textScalerOf(context).scale(10) <= 13;
+                          final figure = Text(
+                              '${(weightProgress * 100).toStringAsFixed(0)}%',
+                              style: const TextStyle(
+                                  color: _C.onSurface,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700));
+                          final ring = SizedBox(
+                            width: 56,
+                            height: 56,
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                CustomPaint(
+                                  size: const Size(56, 56),
+                                  painter: _MiniRingPainter(
+                                      progress: weightProgress,
+                                      color: _C.tertiary),
+                                ),
+                                if (inside) figure,
+                              ],
+                            ),
+                          );
+                          return inside
+                              ? ring
+                              : Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                      ring,
+                                      const SizedBox(height: 6),
+                                      figure,
+                                    ]);
+                        }),
                 ],
               ),
             ),
@@ -317,6 +372,9 @@ class ProfileScreen extends ConsumerWidget {
                             fontWeight: FontWeight.w600, letterSpacing: 1.5)),
                         const SizedBox(height: 8),
                         RichText(
+                          // UX-60: a bare RichText is not text-scaled; this one is, as
+                          // the text around it is.
+                          textScaler: MediaQuery.textScalerOf(context),
                           text: TextSpan(children: [
                             TextSpan(text: '$trainingDays',
                               style: const TextStyle(color: _C.onSurface, fontSize: 20,
@@ -442,7 +500,7 @@ class ProfileScreen extends ConsumerWidget {
                                 color: _C.onSurfaceVar,
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600)),
-                    onTap: () => context.push('/integrations'),
+                    onTap: () => _openConnectedApps(context, ref),
                   );
                 }),
                 _ProfileRow(
@@ -525,7 +583,7 @@ class ProfileScreen extends ConsumerWidget {
                   label: 'Connected apps',
                   iconColor: _C.secondary,
                   hasBorder: true,
-                  onTap: () => context.push('/integrations'),
+                  onTap: () => _openConnectedApps(context, ref),
                 ),
                 // FIT-029 declares "Cycle & wellbeing" on this screen. It is a
                 // second entry point to a screen every client can already reach
@@ -603,9 +661,16 @@ class _ProfileUnavailable extends ConsumerWidget {
             color: _C.glassCard,
             border: Border(bottom: BorderSide(color: Color(0x1A4B444F)))),
           child: SizedBox(height: 56, child: Row(children: [
-            const Expanded(child: Text('PROFILE',
-              style: TextStyle(color: _C.primary, fontSize: 18,
-                fontWeight: FontWeight.w800, letterSpacing: 2))),
+            // UX-60: one line, scaled down only when it does not fit, as
+            // Settings' title is (P0-FL-45b, UX F2) — it wrapped past the
+            // 56 dp bar at 2x–3x. Unchanged at normal sizes.
+            const Expanded(child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text('PROFILE',
+                maxLines: 1,
+                style: TextStyle(color: _C.primary, fontSize: 18,
+                  fontWeight: FontWeight.w800, letterSpacing: 2)))),
             IconButton(
               icon: const Icon(Icons.settings_outlined, color: _C.primary, size: 22),
               tooltip: 'Settings',
@@ -959,9 +1024,35 @@ CoachSectionState coachSectionForOwned(OwnedRead<Map<String, dynamic>?> coach) {
 /// Public so the F-15 branch can be mounted in a widget test — the decision
 /// function below is testable on its own, but the WIRING (that `unavailable`
 /// actually hides the section) is only assertable against the real tree.
-class MyCoachSection extends ConsumerWidget {
+class MyCoachSection extends ConsumerStatefulWidget {
   final VoidCallback onCoachCancelled;
   const MyCoachSection({super.key, required this.onCoachCancelled});
+
+  @override
+  ConsumerState<MyCoachSection> createState() => _MyCoachSectionState();
+}
+
+class _MyCoachSectionState extends ConsumerState<MyCoachSection> {
+  /// J12 · the coaching being ended (member and coach). Its Cancel Coach is not
+  /// live from the sheet until the end has answered: it used to be, and a
+  /// second confirmation sent a second end, which said "No active coaching"
+  /// after the first had worked.
+  String? _ending;
+
+  Future<void> _cancelOnce(BuildContext context, WidgetRef ref, String coachId) async {
+    if (_ending != null) return;
+    final key = '${signedInUid()}|$coachId';
+    setState(() => _ending = key);
+    try {
+      await _showCancelDialog(context, ref, coachId);
+    } finally {
+      if (mounted && _ending == key) {
+        setState(() => _ending = null);
+      } else if (_ending == key) {
+        _ending = null;
+      }
+    }
+  }
 
   static const _cancelReasons = [
     'Not a good fit',
@@ -988,7 +1079,12 @@ class MyCoachSection extends ConsumerWidget {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       // P0-FL-62b: the sheet is [owner]'s, and goes when they do.
-      builder: (_) => OpenedByAccount(owner: owner, child: StatefulBuilder(builder: (ctx, set) => Container(
+      // J12 · the sheet sits above the keyboard (it was under it: the reason
+      // field and both buttons were covered while typing), and scrolls when
+      // what is left of the screen is shorter than it.
+      builder: (_) => OpenedByAccount(owner: owner, child: StatefulBuilder(builder: (ctx, set) => SingleChildScrollView(
+       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+       child: Container(
         padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.of(ctx).padding.bottom + 20),
         decoration: const BoxDecoration(
           color: Color(0xFF1C1B1C),
@@ -1005,7 +1101,9 @@ class MyCoachSection extends ConsumerWidget {
             textAlign: TextAlign.center,
             style: TextStyle(color: Color(0xFF968E99), fontSize: 13)),
           const SizedBox(height: 20),
-          ..._cancelReasons.map((r) => GestureDetector(
+          // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+          // of several); its name stays the drawn text.
+          ..._cancelReasons.map((r) => MergeSemantics(child: Semantics(button: true, selected: selectedReason == r, inMutuallyExclusiveGroup: true, child: GestureDetector(
             onTap: () => set(() => selectedReason = selectedReason == r ? null : r),
             child: Container(
               margin: const EdgeInsets.only(bottom: 8),
@@ -1026,7 +1124,7 @@ class MyCoachSection extends ConsumerWidget {
                     fontSize: 14, fontWeight: FontWeight.w500))),
                 if (selectedReason == r)
                   const Icon(Icons.check_circle, color: Color(0xFFDDB7FF), size: 18),
-              ])))),
+              ])))))),
           TextField(
             controller: customCtrl,
             style: const TextStyle(color: Colors.white, fontSize: 14),
@@ -1075,7 +1173,7 @@ class MyCoachSection extends ConsumerWidget {
             textAlign: TextAlign.center,
             style: TextStyle(color: Color(0xFF4B444F), fontSize: 11)),
         ]),
-      ))));
+      )))));
 
     if (confirmed == true && owner != null && signedInUid() != owner) {
       accountChanged();
@@ -1094,6 +1192,10 @@ class MyCoachSection extends ConsumerWidget {
       // stopped after a step had been sent). Its outcome, dropped because the
       // account changed, is then recorded once as not shown.
       var sent = false;
+      // M26 · FIXR5 · R4A-1: the end failed and is not known to have left
+      // things as they were.
+      var unconfirmed = false;
+      var wrote = false;
       try {
         // P0-FL-62b: every step for [owner], never for whoever is signed in
         // when a step runs.
@@ -1102,15 +1204,19 @@ class MyCoachSection extends ConsumerWidget {
           selectedReason,
           customCtrl.text.trim().isEmpty ? null : customCtrl.text.trim(),
           expectedUid: owner,
+          onWrite: () => wrote = true,
         );
         message = end.describe();
         // #162 · an active relationship is also a plan: `client_plan()`
         // answers coach_guided for one. Coaching that ended must not stay
         // unlocked (Messages, Bookings, Action Items) on the cached plan --
         // re-read it, and the coach list. A scheduled end re-reads the same
-        // answer. (Re-read for whoever is signed in: harmless after a switch.)
-        container.invalidate(clientPlanProvider);
-        container.invalidate(myCoachesProvider);
+        // answer. M25 · FIX5: re-read for [owner] only, in their generation's
+        // container now (A -> B -> A: not this one, disposed).
+        refreshForAccount(container, owner, (c) {
+          c.invalidate(clientPlanProvider);
+          c.invalidate(myCoachesProvider);
+        });
         sent = true;
       } on AccountChangedError catch (e) {
         recorded = true;
@@ -1121,8 +1227,18 @@ class MyCoachSection extends ConsumerWidget {
         // with this coach", "You are signed out"); say it, as the marketplace
         // does. Anything else is the generic failure. Never an
         // AccountChangedError's text (P0-RM-1: [refusalToSay] fails closed).
+        // M26 · FIXR5 · R4A-1: as Manage Subscription's Stop, with its two
+        // sentences. "Nothing was changed" only for a definite refusal, or
+        // (FIXR6) when nothing that ends anything was sent: otherwise the
+        // reply may be all that was lost.
+        final refused = !wrote || definitelyRefused(e);
+        unconfirmed = e is! StateError && !refused;
         message = refusalToSay(
-            e, 'Could not end coaching. Nothing was changed. Try again.');
+            e,
+            refused
+                ? 'Could not end coaching. Nothing was changed. Try again.'
+                : "Couldn't confirm that coaching ended — check your coaches "
+                    'before trying again.');
       }
       if (signedInUid() != owner) {
         if (sent) {
@@ -1131,17 +1247,33 @@ class MyCoachSection extends ConsumerWidget {
           accountChanged();
         }
       } else {
-        if (message != null) {
-          messenger?.showSnackBar(SnackBar(content: Text(message)));
+        // M26 · FOLLOW3 · REVIEW_FOLLOW1 F2: not through a messenger that went
+        // with its tree (A -> B -> A).
+        if (message != null && messenger != null && messenger.mounted) {
+          messenger.showSnackBar(SnackBar(content: Text(message)));
         }
-        onCoachCancelled();
+        // M26 · FOLLOW3 · F2: the coach Profile and Home name is read again in
+        // [owner]'s generation NOW. [widget.onCoachCancelled] reads through
+        // the ref of a page that may be gone: it threw, and the ended coach
+        // stayed. With the card gone, or the outcome unknown (R4A-1), the plan
+        // and coach list too: the end may have been stored though its answer
+        // was lost.
+        refreshForAccount(container, owner, (c) {
+          c.invalidate(assignedCoachProvider);
+          c.invalidate(clientRelationshipProvider);
+          if (!mounted || unconfirmed) {
+            c.invalidate(clientPlanProvider);
+            c.invalidate(myCoachesProvider);
+          }
+        });
+        if (mounted) widget.onCoachCancelled();
       }
     }
     customCtrl.dispose();
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     // P0-RM-1: only the coach read for the member signed in now is drawn — its
     // name, avatar and Cancel. It read `assignedCoachProvider.valueOrNull`,
     // which held the last member's coach through the next one's read.
@@ -1215,12 +1347,16 @@ class MyCoachSection extends ConsumerWidget {
               ])),
             const Divider(color: Color(0x1A4B444F), height: 1),
             GestureDetector(
-              onTap: () => _showCancelDialog(context, ref, coach['id'] as String),
-              child: const Padding(
-                padding: EdgeInsets.symmetric(vertical: 14),
-                child: Text('Cancel Coach',
-                  style: TextStyle(color: _C.error, fontSize: 14,
-                    fontWeight: FontWeight.w600)))),
+              onTap: _ending != null
+                  ? null
+                  : () => _cancelOnce(context, ref, coach['id'] as String),
+              child: Opacity(
+                opacity: _ending != null ? 0.4 : 1,
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 14),
+                  child: Text('Cancel Coach',
+                    style: TextStyle(color: _C.error, fontSize: 14,
+                      fontWeight: FontWeight.w600))))),
           ])),
     ]);
   }

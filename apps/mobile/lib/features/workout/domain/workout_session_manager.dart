@@ -19,7 +19,18 @@ import '../data/workout_snapshot.dart';
 /// logs, and completed history is untouched.
 class WorkoutSessionManager {
   final WorkoutSessionStore _store;
-  const WorkoutSessionManager(this._store);
+
+  /// Told when starting a workout (or the defensive clean-up in
+  /// [activeSession]) has abandoned another session. An abandoned session
+  /// counts in the Train hub's DONE RATE, which the app keeps and does not
+  /// re-read on its own (Mission 17 · review of WK-4: End and Discard re-read
+  /// it; a start that superseded a session did not).
+  ///
+  /// Given the member whose sessions they were (M25 · TIDY3, FIX5 R2): the
+  /// app re-reads for that member, in their account generation now.
+  final void Function(String userId)? onAbandoned;
+
+  const WorkoutSessionManager(this._store, {this.onAbandoned});
 
   /// Activates the session for [workout], resuming the existing one when the
   /// user is re-entering the same workout.
@@ -46,6 +57,7 @@ class WorkoutSessionManager {
         if (s.id != existing?.id) s.id,
     ];
     await _store.abandonSessions(supersededIds);
+    if (supersededIds.isNotEmpty) onAbandoned?.call(userId);
 
     if (existing != null) return existing;
 
@@ -68,6 +80,7 @@ class WorkoutSessionManager {
       await _store.abandonSessions([
         for (final s in open.skip(1)) s.id,
       ]);
+      onAbandoned?.call(userId);
     }
     return current;
   }
@@ -116,8 +129,9 @@ class WorkoutSessionManager {
   Future<void> abandonSession(String sessionId) =>
       _store.abandonSessions([sessionId]);
 
-  Future<void> saveElapsed(String sessionId, int elapsedSeconds) =>
-      _store.saveElapsed(sessionId, elapsedSeconds);
+  Future<void> saveElapsed(String sessionId, int elapsedSeconds,
+          {int? idleSeconds}) =>
+      _store.saveElapsed(sessionId, elapsedSeconds, idleSeconds: idleSeconds);
 
   /// Records the client's warm-up answer against the session, so restoring the
   /// session restores the answer with it.

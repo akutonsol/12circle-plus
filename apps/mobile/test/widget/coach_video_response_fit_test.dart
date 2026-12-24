@@ -97,6 +97,8 @@ void main() {
           await show(tester, width: w, scale: s);
           expect(seen, isEmpty, reason: seen.join('\n\n'));
           expectTextNotShrunk(tester, body(), s);
+          // M17 · UX-51: and no text cut off by a fixed-size box.
+          expectNoTextClipped(tester, body());
           for (final (t, size) in [('Record Now', 13.0), ('From Gallery', 13.0),
               ('Tap to select a video', 14.0), ('Up to 5 minutes', 12.0),
               ('Send to Client', 16.0)]) {

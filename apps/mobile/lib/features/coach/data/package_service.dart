@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/finite_number.dart';
 import 'coach_relationship_service.dart' show AccountChangedError;
 
 /// A package write that matched no row (P0-FL-56b): RLS filtered it, or the
@@ -39,6 +40,11 @@ class SessionTiersPartlySaved implements Exception {
       'SessionTiersPartlySaved(saved: $saved, notSaved: $notSaved): $cause';
 }
 
+/// M18 · VM-2: the package types billed as a monthly subscription — as
+/// `create-checkout` bills them (`monthly` and `hybrid`) and the coach's own
+/// Packages screen marks them. Members' surfaces price these "/mo".
+bool packageRecurs(String type) => type == 'monthly' || type == 'hybrid';
+
 /// Coach packages (per-session / bulk / monthly) + client workout schedules.
 class PackageService {
   final _db = Supabase.instance.client;
@@ -50,6 +56,16 @@ class PackageService {
     final uid = _uid;
     if (uid == null) throw StateError('Signed out — nothing was changed.');
     return uid;
+  }
+
+  /// M25 · P0-FL-59d · [owner] (captured by [_requireSignedIn] before an
+  /// await) is still the account signed in; otherwise nothing more is sent
+  /// and, like [_requireSignedIn]'s refusal, a StateError the caller records
+  /// is thrown.
+  void _requireStill(String owner, String what) {
+    if (_uid != owner) {
+      throw StateError('$what: the signed-in account changed');
+    }
   }
 
   // ── Coach packages ────────────────────────────────────────
@@ -86,8 +102,12 @@ class PackageService {
       final tb = b['type'] as String? ?? '';
       final g = groupRank(ta).compareTo(groupRank(tb));
       if (g != 0) return g;
-      final pa = (a['price'] as num?)?.toDouble() ?? 0;
-      final pb = (b['price'] as num?)?.toDouble() ?? 0;
+      // M24 · NUM-01: an unreadable price ('NaN', ±Infinity) orders as no
+      // price; cast, it failed the whole read.
+      final pa =
+          finiteNumberOrNull(a['price'], 'coach_packages.price ${a['id']}') ?? 0;
+      final pb =
+          finiteNumberOrNull(b['price'], 'coach_packages.price ${b['id']}') ?? 0;
       if (ta == 'bulk') {
         // Larger packs first (by sessions, then price) so smaller fall under them.
         final sa = (a['sessions'] as num?)?.toInt() ?? 0;
@@ -143,14 +163,16 @@ class PackageService {
   /// deactivation; and a delete or deactivation that matched no row read as
   /// done. Only the foreign-key refusal (23503) means "deactivate instead".
   Future<Object?> deletePackage(String id) async {
-    _requireSignedIn();
+    final uid = _requireSignedIn();
     final List<dynamic> deleted;
     try {
       deleted =
           await _db.from('coach_packages').delete().eq('id', id).select('id');
     } on PostgrestException catch (e) {
       if (e.code != '23503') rethrow;
-      // A client schedule references it (FK) — deactivate instead.
+      // A client schedule references it (FK) — deactivate instead, as the
+      // coach who asked or not at all (M25 · X-2).
+      _requireStill(uid, 'the package was not hidden');
       final hidden = await _db
           .from('coach_packages')
           .update({'active': false})
@@ -214,6 +236,9 @@ class PackageService {
     final saved = <int>[];
     for (final tier in todo) {
       try {
+        // M25 · X-1: every tier is written as the coach who saved, or none
+        // (the read, and each tier before it, is a wait).
+        _requireStill(uid, 'the tier was not saved');
         await _saveTier(uid, tier, tiers[tier], byTier[tier]);
       } catch (e, st) {
         if (saved.isEmpty) rethrow;

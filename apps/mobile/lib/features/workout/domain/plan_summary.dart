@@ -54,12 +54,17 @@ String workoutSummaryLine(Workout w, {bool metric = true}) {
 
 /// The largest weight prescribed anywhere in the workout, or null when it is
 /// bodyweight throughout. Null and zero are different answers and are kept so.
+///
+/// M25 · NUM-06: a load that is not a finite number is skipped, as a missing
+/// one. A `1e400` in a program's jsonb is decoded as Infinity and passes the
+/// contract (min 0); formatLoad then threw and the whole card failed.
 double? heaviestPrescribedLoad(Workout w) {
   double? heaviest;
   for (final e in w.exercises) {
     for (final s in e.sets) {
       final kg = s.weightKg;
-      if (kg != null && kg > 0 && (heaviest == null || kg > heaviest)) {
+      if (kg != null && kg.isFinite && kg > 0 &&
+          (heaviest == null || kg > heaviest)) {
         heaviest = kg;
       }
     }

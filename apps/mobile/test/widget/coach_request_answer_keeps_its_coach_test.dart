@@ -478,6 +478,35 @@ void main() {
         await unmount(tester);
       });
 
+      testWidgets('J5: while the answer is on its way, a second tap and the '
+          'other answer send nothing, and only the outcome is said',
+          (tester) async {
+        await pending(tester);
+        final other = label == 'Accept' ? 'Decline' : 'Accept';
+        final hold = server.holds['PATCH coach_client_relationships:$memberA'] =
+            Completer<void>();
+        await tester.tap(find.text(label));
+        await pumpUntil(tester, () => patches().isNotEmpty, what: 'sent');
+        await tester.tap(find.text(label), warnIfMissed: false);
+        await tester.tap(find.text(other), warnIfMissed: false);
+        await frames(tester);
+        expect(patches(), hasLength(1),
+            reason: 'THE defect: each tap sent its own answer');
+        for (final l in [label, other]) {
+          final d = tester.widget<GestureDetector>(find
+              .ancestor(of: find.text(l), matching: find.byType(GestureDetector))
+              .first);
+          expect(d.onTap, isNull, reason: '$l is not live while answering');
+        }
+        hold.complete();
+        await pumpUntil(tester, () => seen(find.text(done)), what: done);
+        await frames(tester);
+        expect(patches(), hasLength(1));
+        expect(find.textContaining("Couldn't"), findsNothing);
+        expect(find.textContaining('no longer pending'), findsNothing);
+        await unmount(tester);
+      });
+
       testWidgets('control: A stays and the answer matched no row: A is told',
           (tester) async {
         await pending(tester);

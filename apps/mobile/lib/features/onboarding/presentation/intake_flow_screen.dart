@@ -14,11 +14,19 @@ import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../domain/intake_data.dart';
 import '../../coach/domain/coach_provider.dart';
+import '../../../core/data/storage_object_missing.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
 import '../../coach/data/coach_relationship_service.dart';
 import '../../payments/presentation/checkout_launcher.dart'
     show recordOutcomeNotShown;
+import '../../../core/utils/count_label.dart';
+import '../../../core/utils/decimal_input.dart';
+import '../../../core/time/local_day.dart';
+import '../../../core/utils/photo_file_type.dart';
+import '../../../core/utils/storage_path_segment.dart' show signedUrlReSignAfter;
+import '../../progress/data/baseline_photo_replace.dart';
 
 // ── Design tokens ─────────────────────────────────────────────────────────────
 const _bg      = Color(0xFF0A0A0B);
@@ -230,6 +238,8 @@ class _IntakeFlowScreenState extends State<IntakeFlowScreen>
     if (uid == _owner) return;
     final left = _owner;
     _generation++;
+    // M25 · I4A-11: the next member's saves do not wait for the last one's.
+    _progressChain = Future<void>.value();
     if (left != null && !_loading && !_done && _resumeError == null) {
       _held = (
         uid: left, data: _data, challenges: {..._challenges}, step: _step,
@@ -489,7 +499,26 @@ class _IntakeFlowScreenState extends State<IntakeFlowScreen>
     unawaited(write.whenComplete(() => _progressWrites.remove(write)));
   }
 
-  void _saveProgress() => _track(_writeProgress());
+  /// M25 · I4A-11: the last progress save asked for. Saves were each started
+  /// at once, so the next step's could be in flight beside the previous
+  /// one's: two writes of the same row, applied in either order, and when the
+  /// earlier one's answers (which carry `onboarding_step`) landed last the
+  /// member resumed one step back. Each save now starts once the one before it
+  /// has answered (as `WorkoutService._setSaves`). Not carried across members:
+  /// see [_followAccount].
+  Future<void> _progressChain = Future<void>.value();
+
+  void _saveProgress() {
+    final generation = _generation;
+    final write = _progressChain.then((_) {
+      // Asked for by a member who has since left: not sent for the next one.
+      if (generation != _generation) return null;
+      return _writeProgress();
+    });
+    // A failure was recorded where it happened; it does not stop the next.
+    _progressChain = write.then((_) {}, onError: (Object _) {});
+    _track(write);
+  }
 
   Future<void> _writeProgress() async {
     // Never while the stored answers are unknown (loading, or the resume read
@@ -1194,17 +1223,30 @@ class _GlassCard extends StatelessWidget {
   final VoidCallback? onTap;
   final EdgeInsets? padding;
   final BorderRadius? radius;
+
+  /// M27 · B6 · D-14: a tapped card that is one choice of several (it was
+  /// said of every tapped card).
+  final bool oneOf;
   const _GlassCard({
     required this.child,
     this.selected = false,
     this.onTap,
     this.padding,
     this.radius,
+    this.oneOf = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    // M26 · W4 · EA-I4-08: a card that is tapped is a choice: it says it is a
+    // button, and whether it is chosen; its name stays the drawn text. A card
+    // with no tap (an info card, a highlighted summary) is not a choice and
+    // says nothing more. M27 · B6 · D-14: one of several only when [oneOf].
+    Widget choice(Widget card) => onTap == null
+        ? card
+        : MergeSemantics(child: Semantics(button: true, selected: selected,
+            inMutuallyExclusiveGroup: oneOf, child: card));
+    return choice(GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
@@ -1222,7 +1264,7 @@ class _GlassCard extends StatelessWidget {
         ),
         child: child,
       ),
-    );
+    ));
   }
 }
 
@@ -1232,12 +1274,18 @@ class _GradientButton extends StatelessWidget {
   final bool enabled;
   final IconData? icon;
   final double height;
+
+  /// M27 · B6 · D-15: whether a tap does anything, where the page draws that
+  /// itself (Consent dims the button): said, and tapped, by this; drawn by
+  /// [enabled]. Unset: [enabled].
+  final bool? active;
   const _GradientButton({
     required this.label,
     this.onTap,
     this.enabled = true,
     this.icon,
     this.height = 54,
+    this.active,
   });
 
   @override
@@ -1247,12 +1295,19 @@ class _GradientButton extends StatelessWidget {
     // already made once (see `auth_design.dart`). What is added is the ROLE and
     // the ENABLED state: the button is disabled until the page's fields are
     // filled, and a screen reader had no way to know that.
+    // M27 · B6b · B6-F8: one node of its own (container), its label merged
+    // into it; the tap below is said through this node only.
+    // M27 · B6d: named `usable`, not `on` — the EA-I4-08 ratchet's heuristic
+    // reads `on ?` as a selectable choice (a false positive, 25 > 24).
+    final usable = active ?? enabled;
     return Semantics(
+      container: true,
       button: true,
-      enabled: enabled,
-      onTap: enabled ? onTap : null,
+      enabled: usable,
+      onTap: usable ? onTap : null,
       child: GestureDetector(
-      onTap: enabled ? onTap : null,
+      excludeFromSemantics: true,
+      onTap: usable ? onTap : null,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         // P0-FL-48: [height] is a floor, not a fixed height. At 1x every label
@@ -1452,14 +1507,18 @@ class _SelectionCard extends StatelessWidget {
   final String subtitle;
   final bool selected;
   final VoidCallback onTap;
+  /// One choice of several (false: several may be chosen). M26 · W4.
+  final bool oneOf;
   const _SelectionCard({
     required this.icon, required this.title, required this.subtitle,
-    required this.selected, required this.onTap,
+    required this.selected, required this.onTap, this.oneOf = true,
   });
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen
+    // ([oneOf]: one of several); its name stays the drawn text.
+    return MergeSemantics(child: Semantics(button: true, selected: selected, inMutuallyExclusiveGroup: oneOf, child: GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
@@ -1529,7 +1588,7 @@ class _SelectionCard extends StatelessWidget {
           ],
         ),
       ),
-    );
+    )));
   }
 }
 
@@ -1934,7 +1993,9 @@ class _HeightUnitToggle extends StatelessWidget {
   }
 
   Widget _opt(String label, bool active, VoidCallback onTap) {
-    return GestureDetector(
+    // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+    // of several); its name stays the drawn text.
+    return MergeSemantics(child: Semantics(button: true, selected: active, inMutuallyExclusiveGroup: true, child: GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 250),
@@ -1952,7 +2013,7 @@ class _HeightUnitToggle extends StatelessWidget {
             color: active ? Colors.white : _onSurfV,
             fontSize: 14, fontWeight: FontWeight.w700)),
       ),
-    );
+    )));
   }
 }
 
@@ -2072,6 +2133,7 @@ class _ActivitiesPage extends StatelessWidget {
                   subtitle: a.$4,
                   selected: selected.contains(a.$1),
                   onTap: () => onToggle(a.$1),
+                  oneOf: false,
                 ),
               )),
             ],
@@ -2347,7 +2409,9 @@ class _WeightUnitToggle extends StatelessWidget {
   }
 
   Widget _opt(BuildContext context, String label, bool active, VoidCallback onTap) {
-    return GestureDetector(
+    // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+    // of several); its name stays the drawn text.
+    return MergeSemantics(child: Semantics(button: true, selected: active, inMutuallyExclusiveGroup: true, child: GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
@@ -2361,7 +2425,7 @@ class _WeightUnitToggle extends StatelessWidget {
             color: active ? Colors.white : _onSurfV,
             fontSize: 15, fontWeight: FontWeight.w700)),
       ),
-    );
+    )));
   }
 }
 
@@ -2709,7 +2773,7 @@ class _TargetWeightPageState extends State<_TargetWeightPage> {
 // Friendly duration label: weeks for short spans, months up to a year, then
 // years + months. Keeps the projection readable once it exceeds ~12 weeks.
 String _formatTimeframe(int weeks) {
-  if (weeks < 9) return '~$weeks weeks';
+  if (weeks < 9) return '~${countLabel(weeks, 'week')}';
   if (weeks < 52) return '~${(weeks / 4.345).round()} months';
   final years = weeks ~/ 52;
   final months = ((weeks % 52) / 4.345).round();
@@ -3263,6 +3327,7 @@ class _Step2Page extends StatelessWidget {
                   child: _GlassCard(
                     selected: isSelected,
                     onTap: () => onSelect(l.$1),
+                    oneOf: true,
                     padding: const EdgeInsets.all(16),
                     child: Row(
                       children: [
@@ -3347,7 +3412,9 @@ class _Step3Page extends StatelessWidget {
                   children: _days.map((d) {
                     final isSelected = selected == d;
                     return Expanded(
-                      child: GestureDetector(
+                      // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+                      // of several); its name stays the drawn text.
+                      child: MergeSemantics(child: Semantics(button: true, selected: isSelected, inMutuallyExclusiveGroup: true, child: GestureDetector(
                         onTap: () => onSelect(d),
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 200),
@@ -3384,7 +3451,7 @@ class _Step3Page extends StatelessWidget {
                             ],
                           ),
                         ),
-                      ),
+                      ))),
                     );
                   }).toList(),
                 ),
@@ -3602,7 +3669,9 @@ class _LocationCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+    // of several); its name stays the drawn text.
+    return MergeSemantics(child: Semantics(button: true, selected: selected, inMutuallyExclusiveGroup: true, child: GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
@@ -3670,7 +3739,7 @@ class _LocationCard extends StatelessWidget {
           ],
         ),
       ),
-    );
+    )));
   }
 }
 
@@ -3717,6 +3786,7 @@ class _Step5PageState extends State<_Step5Page> {
                   child: _GlassCard(
                     selected: isSelected,
                     onTap: () => widget.onSelect(o.$1),
+                    oneOf: true,
                     padding: const EdgeInsets.all(16),
                     child: Row(
                       children: [
@@ -3869,6 +3939,7 @@ class _Step6Page extends StatelessWidget {
                   child: _GlassCard(
                     selected: isSelected,
                     onTap: () => onSelect(l.$1),
+                    oneOf: true,
                     padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
                     radius: BorderRadius.circular(20),
                     child: Row(
@@ -3957,7 +4028,9 @@ class _Step7Page extends StatelessWidget {
                   childAspectRatio: 1.1,
                   children: _items.map((item) {
                     final isSelected = selected.contains(item.$1);
-                    return GestureDetector(
+                    // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen
+                    // (several may be); its name stays the drawn text.
+                    return MergeSemantics(child: Semantics(button: true, selected: isSelected, child: GestureDetector(
                       onTap: () => onToggle(item.$1),
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 200),
@@ -3996,7 +4069,7 @@ class _Step7Page extends StatelessWidget {
                           ],
                         ),
                       ),
-                    );
+                    )));
                   }).toList(),
                 ),
               ],
@@ -4032,7 +4105,7 @@ class _Step8Page extends StatefulWidget {
   State<_Step8Page> createState() => _Step8PageState();
 }
 
-class _Step8PageState extends State<_Step8Page> {
+class _Step8PageState extends State<_Step8Page> with WidgetsBindingObserver {
   // Newly picked local files (this session)
   XFile? _front, _side, _back;
   // Signed URLs for photos already uploaded in a previous session
@@ -4040,9 +4113,36 @@ class _Step8PageState extends State<_Step8Page> {
   bool _uploading = false;
   bool _loadingExisting = true;
 
+  /// M25 · PS-I4-14: when the stored photos were last looked for. Their URLs
+  /// live 3600 s and were kept for the step's life, so after an hour in the
+  /// background a photo not in the image cache failed to load. Back in the
+  /// foreground from [_lookAgainAfter] on (or with the clock set back before
+  /// it), the step looks again, as it does when it opens (as the chat
+  /// re-signs its photos, M23 · D-09).
+  DateTime? _lookedAt;
+  // M26 · W4 (REVIEW_W3 F6): the one shared age, not a copy of it.
+  static const _lookAgainAfter = signedUrlReSignAfter;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _loadExistingPhotos();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || _loadingExisting) return;
+    final lookedAt = _lookedAt;
+    if (lookedAt == null) return;
+    final age = localNow().difference(lookedAt);
+    if (!age.isNegative && age < _lookAgainAfter) return;
     _loadExistingPhotos();
   }
 
@@ -4082,12 +4182,16 @@ class _Step8PageState extends State<_Step8Page> {
       if (mounted) setState(() => _loadingExisting = false);
       return;
     }
-    // Do NOT use storage.list() — it requires a SELECT bucket policy that
-    // many setups don't grant. Instead probe each side directly with
-    // createSignedUrl; it throws when the file doesn't exist, so the first
-    // successful call tells us exactly which extension was uploaded.
+    _lookedAt = localNow();
+    // Each side is probed directly with createSignedUrl; it throws when the
+    // file doesn't exist, so the first successful call tells us exactly
+    // which extension was uploaded. (REVIEW_W2 F5: this said storage.list()
+    // must not be used, for want of a SELECT policy. Migration 029 grants
+    // the owner SELECT on their own folder, which signing needs as well, and
+    // the upload's cleanup check below does list it.)
     const sides = ['front', 'side', 'back'];
     const exts  = ['jpg', 'jpeg', 'png', 'heic', 'webp'];
+    var recorded = false;
     for (final side in sides) {
       for (final ext in exts) {
         if (Supabase.instance.client.auth.currentUser?.id != uid) return;
@@ -4104,29 +4208,36 @@ class _Step8PageState extends State<_Step8Page> {
             });
           }
           break; // found this side — stop trying extensions
-        } catch (_) {
-          // file doesn't exist at this extension, try next
+        } catch (e, st) {
+          // "Not found" (missing = isMissingStorageObject (404 / not_found),
+          // below): not at this extension, try the next.
+          // M18 · OA-6: anything else (an outage, a refused connection) was
+          // taken the same way: a failed read looked like no photo, and
+          // nothing was recorded. It is recorded now, once per load. (What
+          // the slot then says is copy: OD-M18-06.)
+          // review_post PL-7: the account first, as after a probe that
+          // answered: one that failed after the member left is not an outage.
+          if (Supabase.instance.client.auth.currentUser?.id != uid) return;
+          // M24 · REVIEW_P P-5: "not found" is the shared definition (404 /
+          // not_found, from the body). A bare 400 is not it: storage sends
+          // "not found" as a 400 whose body says 404, and a refused token is
+          // a 400 too. Only what is recorded changes: the probe goes on to
+          // the next extension either way.
+          final missing = isMissingStorageObject(e);
+          if (!missing && !recorded) {
+            recorded = true;
+            reportError('intake.photos.loadExisting', e, st);
+          }
         }
       }
     }
     if (mounted) setState(() => _loadingExisting = false);
   }
 
-  // Picks a normalized extension from the file name or mime type. Falls back to
-  // jpg so the stored path always matches one the reload probes.
-  String _photoExt(XFile f) {
-    const known = ['jpg', 'jpeg', 'png', 'heic', 'webp'];
-    final name = f.name.toLowerCase();
-    if (name.contains('.')) {
-      final e = name.split('.').last;
-      if (known.contains(e)) return e;
-    }
-    final m = (f.mimeType ?? '').toLowerCase();
-    if (m.contains('png')) return 'png';
-    if (m.contains('webp')) return 'webp';
-    if (m.contains('heic')) return 'heic';
-    return 'jpg';
-  }
+  // The picked photo's extension and MIME type are the shared rule
+  // (`pickedPhotoExt`, `photoMimeOf`, core/utils/photo_file_type.dart), as on
+  // Body Progress and in chat: this step kept its own copy (`_photoExt` and an
+  // inline map), the same rule, which could drift (M25 · BACKLOG_ADD#10).
 
   /// P0-FL-19 · the file each slot last uploaded successfully this session. A
   /// slot whose current pick is in here is saved and is never sent again.
@@ -4184,18 +4295,50 @@ class _Step8PageState extends State<_Step8Page> {
         if (!_stillOwner('photo upload')) return;
         // On web file.path is a blob: URL with no extension — derive from the
         // file name / mime instead so the stored path matches the reload probe.
-        final ext = _photoExt(file);
-        final mime = ext == 'heic' ? 'image/heic'
-            : ext == 'png' ? 'image/png'
-            : ext == 'webp' ? 'image/webp'
-            : 'image/jpeg';
-        await Supabase.instance.client.storage
-            .from('progress-photos')
-            .uploadBinary(
-              '$uid/$slot.$ext',
-              bytes,
-              fileOptions: FileOptions(contentType: mime, upsert: true),
-            );
+        final ext = pickedPhotoExt(file);
+        final mime = photoMimeOf(ext);
+        // M24 · PS-I4-01: stored as Body Progress stores a baseline photo
+        // (QAX-COR-07) — the new file first, then the other extensions are
+        // cleared. Every reader takes the first extension that exists, so a
+        // PNG picked over a stored front.jpg was never shown. The cleanup is
+        // asked only as this member; a failed one is recorded, not a failed
+        // upload (a stale extra copy, never a lost photo).
+        final storage = Supabase.instance.client.storage.from('progress-photos');
+        await replaceBaselinePhoto(
+          uid: uid,
+          side: slot,
+          ext: ext,
+          upload: (path) => storage.uploadBinary(
+            path,
+            bytes,
+            fileOptions: FileOptions(contentType: mime, upsert: true),
+          ),
+          remove: (paths) async {
+            void requireUploader(String what) {
+              if (Supabase.instance.client.auth.currentUser?.id != uid) {
+                throw StateError('the signed-in account changed; not $what');
+              }
+            }
+
+            requireUploader('removed');
+            await storage.remove(paths);
+            // M25 · X3b-N8: `remove` does not throw for a copy it may not
+            // delete (row-level security answers 200 with nothing removed),
+            // and an empty answer is normal too (no other copy). Look, as
+            // Body Progress does (P0-FL-56a) and as `clearCoachVoice`
+            // (P0-FL-57a): a copy still there is the one every reader shows
+            // first. Asked as this member only; nothing more is deleted.
+            requireUploader('checked');
+            final left = await storage.list(
+                path: uid, searchOptions: SearchOptions(search: '$slot.'));
+            requireUploader('checked');
+            if (left.any((o) => paths.contains('$uid/${o.name}'))) {
+              throw StateError('an earlier baseline photo is still in storage');
+            }
+          },
+          onCleanupError: (e, st) =>
+              reportError('intake.photos.cleanup.$slot', e, st),
+        );
         _uploadedFiles[slot] = file;
       } catch (e, st) {
         reportError('intake.photos.upload.$slot', e, st);
@@ -5034,6 +5177,10 @@ class _Step9PageState extends ConsumerState<_Step9Page> {
   Future<void> _selectCoach(Map<String, dynamic> coach) async {
     if (!_stillOwner('coach choice')) return;
     final owner = widget.owner;
+    // M26 · W4 · M26-TRI-04: taken before the first wait. The coach re-read
+    // below follows the account (refreshForAccount): after A -> B -> A this
+    // step is gone, and `if (mounted)` skipped A's new generation.
+    final container = ProviderScope.containerOf(context, listen: false);
     setState(() => _selecting = true);
     // "Meet Coach …" only for a coach who IS linked. One `catch (_) {}` around
     // the whole chain welcomed a client to a coach whose link had failed.
@@ -5045,18 +5192,47 @@ class _Step9PageState extends ConsumerState<_Step9Page> {
     try {
       final uid = owner;
       if (uid != null) {
-        await Supabase.instance.client
-            .from('coach_client_relationships')
-            .upsert({
-              'coach_id':      coach['id'],
-              'client_id':     uid,
-              'status':        'active',
-              'initiated_by':  'client',
-              'activated_at':  DateTime.now().toUtc().toIso8601String(),
-            }, onConflict: 'coach_id,client_id');
+        // Mission 15, coach–client D1: a client already ACTIVE with this coach
+        // is linked; nothing is written. A client who arrived through this
+        // coach's invite has such a row (accept_coach_invite, migration 218,
+        // initiated_by 'coach'), and the upsert below rewrote initiated_by,
+        // which the relationship trigger refuses (42501): they could not pick
+        // the coach who had invited them. Any other row is written exactly as
+        // before, so the server still decides everything else. It refuses to
+        // reopen a COACH-initiated row (the initiated_by rewrite, 42501); a
+        // CLIENT-initiated row the coach declined or ended IS reopened, as it
+        // was before this change (decision 1; whether that should stand is the
+        // owner's G-1 question, OD-M15-02). A failed read is not "no row": the
+        // write below is made, as before, and the server answers it.
+        var alreadyActive = false;
+        try {
+          final existing = await Supabase.instance.client
+              .from('coach_client_relationships')
+              .select('status')
+              .eq('client_id', uid)
+              .eq('coach_id', coach['id'] as String)
+              .limit(1);
+          alreadyActive = (existing as List).isNotEmpty &&
+              existing.first['status'] == 'active';
+        } catch (e) {
+          reportError('IntakeFlow.selectCoach.existing', e);
+        }
+        if (!_stillOwner('coach choice')) return;
+        if (!alreadyActive) {
+          await Supabase.instance.client
+              .from('coach_client_relationships')
+              .upsert({
+                'coach_id':      coach['id'],
+                'client_id':     uid,
+                'status':        'active',
+                'initiated_by':  'client',
+                'activated_at':  DateTime.now().toUtc().toIso8601String(),
+              }, onConflict: 'coach_id,client_id');
+        }
         linked = true;
         if (!_stillOwner('coach choice')) return;
-        if (mounted) ref.invalidate(assignedCoachProvider);
+        refreshForAccount(
+            container, owner, (live) => live.invalidate(assignedCoachProvider));
         // Intake yields a single coach: cancel any other active relationship
         // (e.g. a coach picked earlier then changed) so re-selecting replaces
         // rather than accumulates. Multi-coach is added later via marketplace.
@@ -5106,17 +5282,22 @@ class _Step9PageState extends ConsumerState<_Step9Page> {
         // Notify coach. Best-effort, and reported: the link above is saved, and
         // a failed notification must not read as a failed link (N3).
         if (!_stillOwner('coach notification')) return;
-        try {
-          await Supabase.instance.client.from('notifications').insert({
-            'recipient_id': coach['id'],
-            'type': 'new_client',
-            'title': 'New Client Added',
-            'body': 'A new client has selected you as their coach.',
-            'data': {'client_id': uid},
-            'read': false,
-          });
-        } catch (e) {
-          reportError('IntakeFlow.selectCoach.notify', e);
+        // Nothing was written for a client already active with this coach: the
+        // coach has nothing new to hear (an invited client's coach was already
+        // told "Your invite was accepted" by accept_coach_invite).
+        if (!alreadyActive) {
+          try {
+            await Supabase.instance.client.from('notifications').insert({
+              'recipient_id': coach['id'],
+              'type': 'new_client',
+              'title': 'New Client Added',
+              'body': 'A new client has selected you as their coach.',
+              'data': {'client_id': uid},
+              'read': false,
+            });
+          } catch (e) {
+            reportError('IntakeFlow.selectCoach.notify', e);
+          }
         }
       }
     } catch (e) {
@@ -5247,7 +5428,7 @@ class _Step9PageState extends ConsumerState<_Step9Page> {
                                     Row(children: [
                                       Icon(Icons.people_outline, color: _onSurfV, size: 14),
                                       const SizedBox(width: 4),
-                                      Text('$count active clients',
+                                      Text(countLabel(count, 'active client'),
                                         style: const TextStyle(color: _onSurfV, fontSize: 12)),
                                       if (isFull) ...[
                                         const SizedBox(width: 8),
@@ -5287,7 +5468,7 @@ class _Step9PageState extends ConsumerState<_Step9Page> {
                                       const SizedBox(width: 4),
                                       Text(
                                         pricing > 0
-                                          ? 'From \$${pricing.toStringAsFixed(0)}/mo'
+                                          ? 'From ${dollarText(pricing)}/mo'
                                           : 'Flexible pricing',
                                         style: const TextStyle(color: _tertiary,
                                           fontSize: 12.5, fontWeight: FontWeight.w700)),
@@ -5979,7 +6160,9 @@ class _ProfileInfoPageState extends State<ProfileInfoPage> {
   Widget _genderChip(String label, IconData icon) {
     final selected = _gender == label;
     return Expanded(
-      child: GestureDetector(
+      // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+      // of several); its name stays the drawn text.
+      child: MergeSemantics(child: Semantics(button: true, selected: selected, inMutuallyExclusiveGroup: true, child: GestureDetector(
         onTap: () { setState(() => _gender = label); _notify(); },
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
@@ -5996,7 +6179,7 @@ class _ProfileInfoPageState extends State<ProfileInfoPage> {
             Text(label, style: TextStyle(
               color: selected ? _primary : _onSurfV,
               fontSize: 15, fontWeight: FontWeight.w600)),
-          ]))));
+          ]))))));
   }
 }
 
@@ -6134,7 +6317,13 @@ class _YesNoBtn extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = positive ? const Color(0xFF34D399) : const Color(0xFFF59E0B);
-    return GestureDetector(
+    // M24 · EA-I4-04: a button that says whether it is the chosen answer
+    // (flags only, as the bottom bar's _NavItem, M18-A11Y). Its 40 dp height
+    // is unchanged: 44 is an owner decision.
+    return MergeSemantics(child: Semantics(
+      button: true,
+      selected: selected,
+      child: GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
@@ -6148,7 +6337,7 @@ class _YesNoBtn extends StatelessWidget {
         alignment: Alignment.center,
         child: Text(label, style: TextStyle(
           color: selected ? c : _onSurfV.withValues(alpha: 0.6), fontSize: 13,
-          fontWeight: selected ? FontWeight.w700 : FontWeight.w500))));
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500))))));
   }
 }
 
@@ -6212,7 +6401,9 @@ class _MedicalHistoryPageState extends State<_MedicalHistoryPage> {
           Wrap(spacing: 8, runSpacing: 10, children: _conditions.map((c) {
             final sel = _selected.contains(c);
             final isNone = c == 'None';
-            return GestureDetector(
+            // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen
+            // (several may be); its name stays the drawn text.
+            return MergeSemantics(child: Semantics(button: true, selected: sel, child: GestureDetector(
               onTap: () => _toggle(c),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
@@ -6231,7 +6422,7 @@ class _MedicalHistoryPageState extends State<_MedicalHistoryPage> {
                   color: sel
                     ? (isNone ? const Color(0xFF34D399) : _priCont)
                     : _onSurfV.withValues(alpha: 0.7),
-                  fontSize: 13, fontWeight: sel ? FontWeight.w600 : FontWeight.w400))));
+                  fontSize: 13, fontWeight: sel ? FontWeight.w600 : FontWeight.w400))))));
           }).toList()),
         ]),
       )),
@@ -6320,7 +6511,9 @@ class _InjuriesPageState extends State<_InjuriesPage> {
             const SizedBox(height: 12),
             Wrap(spacing: 8, runSpacing: 8, children: _locs.map((loc) {
               final sel = _locations.contains(loc);
-              return GestureDetector(
+              // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen
+              // (several may be); its name stays the drawn text.
+              return MergeSemantics(child: Semantics(button: true, selected: sel, child: GestureDetector(
                 onTap: () => _toggleLocation(loc),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 180),
@@ -6333,7 +6526,7 @@ class _InjuriesPageState extends State<_InjuriesPage> {
                       width: sel ? 1.5 : 1)),
                   child: Text(loc, style: TextStyle(
                     color: sel ? const Color(0xFFF59E0B) : _onSurfV.withValues(alpha: 0.7),
-                    fontSize: 13, fontWeight: sel ? FontWeight.w600 : FontWeight.w400))));
+                    fontSize: 13, fontWeight: sel ? FontWeight.w600 : FontWeight.w400))))));
             }).toList()),
             const SizedBox(height: 20),
             Text('DESCRIBE THE INJURY (OPTIONAL)', style: TextStyle(color: _onSurfV.withValues(alpha: 0.6),
@@ -6571,7 +6764,9 @@ class _LifestylePageState extends State<_LifestylePage> {
           Wrap(spacing: 8, runSpacing: 8, children: _sleepOptions.map((s) {
             final (val, label) = s;
             final sel = _sleep == val;
-            return GestureDetector(
+            // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+            // of several); its name stays the drawn text.
+            return MergeSemantics(child: Semantics(button: true, selected: sel, inMutuallyExclusiveGroup: true, child: GestureDetector(
               onTap: () { setState(() => _sleep = val); _notify(); },
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
@@ -6584,7 +6779,7 @@ class _LifestylePageState extends State<_LifestylePage> {
                     width: sel ? 1.5 : 1)),
                 child: Text(label, style: TextStyle(
                   color: sel ? _priCont : _onSurfV.withValues(alpha: 0.7),
-                  fontSize: 13, fontWeight: sel ? FontWeight.w600 : FontWeight.w400))));
+                  fontSize: 13, fontWeight: sel ? FontWeight.w600 : FontWeight.w400))))));
           }).toList()),
           const SizedBox(height: 28),
           Text('STRESS LEVEL', style: TextStyle(color: _onSurfV.withValues(alpha: 0.6),
@@ -6604,6 +6799,10 @@ class _LifestylePageState extends State<_LifestylePage> {
                 value: _stress.toDouble(),
                 min: 0, max: 10, divisions: 10,
                 label: _stress == 0 ? 'Not set' : '$_stress/10',
+                // M26 · W4 · EA-I4-09: says its own label's text ("5/10",
+                // "Not set"), not a percentage of the track.
+                semanticFormatterCallback: (v) =>
+                    v.round() == 0 ? 'Not set' : '${v.round()}/10',
                 onChanged: (v) { setState(() => _stress = v.round()); _notify(); },
               ))),
             Text('High', style: TextStyle(color: _onSurfV.withValues(alpha: 0.5), fontSize: 12)),
@@ -6702,7 +6901,9 @@ class _DietaryRestrictionsPageState extends State<_DietaryRestrictionsPage> {
           const SizedBox(height: 24),
           Wrap(spacing: 8, runSpacing: 8, children: _restrictions.map((r) {
             final sel = _selected.contains(r);
-            return GestureDetector(
+            // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen
+            // (several may be); its name stays the drawn text.
+            return MergeSemantics(child: Semantics(button: true, selected: sel, child: GestureDetector(
               onTap: () => _toggle(r),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
@@ -6715,7 +6916,7 @@ class _DietaryRestrictionsPageState extends State<_DietaryRestrictionsPage> {
                     width: sel ? 1.5 : 1)),
                 child: Text(r, style: TextStyle(
                   color: sel ? _priCont : _onSurfV.withValues(alpha: 0.7),
-                  fontSize: 13, fontWeight: sel ? FontWeight.w600 : FontWeight.w400))));
+                  fontSize: 13, fontWeight: sel ? FontWeight.w600 : FontWeight.w400))))));
           }).toList()),
           const SizedBox(height: 28),
           Text('FOOD ALLERGIES (OPTIONAL)', style: TextStyle(color: _onSurfV.withValues(alpha: 0.6),
@@ -6818,7 +7019,8 @@ class _ConsentPageState extends State<_ConsentPage> {
           opacity: _allChecked ? 1.0 : 0.45,
           child: _GradientButton(
             label: 'I Agree — Start My Journey',
-            onTap: _allChecked ? widget.onContinue : () {}))),
+            active: _allChecked,
+            onTap: widget.onContinue))),
     ]);
   }
 }
@@ -6831,7 +7033,9 @@ class _ConsentItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    // M26 · W4 · EA-I4-08: a check box says whether it is checked; its name
+    // stays the drawn text.
+    return MergeSemantics(child: Semantics(checked: checked, child: GestureDetector(
       onTap: () => onChanged(!checked),
       child: Container(
         padding: const EdgeInsets.all(16),
@@ -6861,6 +7065,6 @@ class _ConsentItem extends StatelessWidget {
               fontSize: 13, height: 1.5))),
         ]),
       ),
-    );
+    )));
   }
 }

@@ -3,11 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/identity/account_scope.dart'
-    show signOutFailedText, signOutOfDevice, signedInUid;
+    show refreshForAccount, signOutFailedText, signOutOfDevice, signedInUid;
 import '../../../core/observability/app_failure.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../domain/admin_provider.dart';
 import '../data/platform_settings_service.dart';
+import '../../workout/presentation/widgets/section_load_failure.dart' show couldntMessage;
 
 const _bg       = Color(0xFF030303);
 const _card     = Color(0xFF0E0B16);
@@ -59,9 +60,16 @@ class AdminDashboardScreen extends ConsumerWidget {
                         fontSize: 16,
                         fontWeight: FontWeight.w800)),
                 const SizedBox(height: 12),
+                // M18 AW-14: the heading was drawn over nothing while
+                // loading and when the read failed (no notice, no retry);
+                // the stats beside it say their own failure.
                 usersAsync.when(
-                  loading: () => const SizedBox.shrink(),
-                  error: (e, _) => const SizedBox.shrink(),
+                  loading: () => const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Center(child: SizedBox(width: 20, height: 20,
+                          child: CircularProgressIndicator(
+                              color: _brand, strokeWidth: 2)))),
+                  error: (e, _) => _membersErrorCard(e),
                   data: (users) => users.isEmpty
                       ? const Text('No members yet.',
                           style: TextStyle(color: _muted))
@@ -235,6 +243,8 @@ class AdminDashboardScreen extends ConsumerWidget {
             ),
           ),
           IconButton(
+            // M17 · UX-41: it had no name. Settings' word for the same action.
+            tooltip: 'Sign out',
             onPressed: () async {
               // Drawn for another account, with no frame since: not this one's
               // sign-out.
@@ -257,6 +267,18 @@ class AdminDashboardScreen extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+
+  /// M18 AW-14: as [_errorCard], for the newest-members read.
+  Widget _membersErrorCard(Object e) {
+    final denied = '$e'.toLowerCase().contains('not authorized') ||
+        '$e'.contains('42501');
+    return Text(
+      denied
+          ? 'This account is not an admin. Admin tools are restricted.'
+          : "Couldn't load the newest members.",
+      style: const TextStyle(color: _muted, height: 1.4),
     );
   }
 
@@ -308,15 +330,32 @@ class _StatsGrid extends StatelessWidget {
       _Stat('Events', _v('total_events'), Icons.event_rounded, _blue),
       _Stat('Vendors', _v('vendors'), Icons.storefront_rounded, _mint),
     ];
-    return GridView.count(
-      crossAxisCount: crossAxisCount,
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      mainAxisSpacing: 12,
-      crossAxisSpacing: 12,
-      childAspectRatio: 1.55,
-      children: tiles.map((t) => _StatCard(stat: t)).toList(),
-    );
+    // M17 · UX-35: rows of [crossAxisCount] tiles, each row at least the
+    // tile's 1.55:1 height and as tall as its tallest tile when the text
+    // needs more — a fixed 1.55:1 grid overflowed at large text.
+    return LayoutBuilder(builder: (context, box) {
+      const gap = 12.0;
+      final side = (box.maxWidth - gap * (crossAxisCount - 1)) / crossAxisCount;
+      final rows = <Widget>[];
+      for (var i = 0; i < tiles.length; i += crossAxisCount) {
+        if (i > 0) rows.add(const SizedBox(height: gap));
+        rows.add(ConstrainedBox(
+          constraints: BoxConstraints(minHeight: side / 1.55),
+          child: IntrinsicHeight(
+            child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              for (var j = 0; j < crossAxisCount; j++) ...[
+                if (j > 0) const SizedBox(width: gap),
+                Expanded(
+                    child: i + j < tiles.length
+                        ? _StatCard(stat: tiles[i + j])
+                        : const SizedBox()),
+              ],
+            ]),
+          ),
+        ));
+      }
+      return Column(children: rows);
+    });
   }
 }
 
@@ -480,7 +519,11 @@ class _UserRow extends StatelessWidget {
 class _CommissionCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final rate = ref.watch(marketplaceCommissionProvider).valueOrNull ?? 0.10;
+    // M18 AW-9: the rate as READ. It was `valueOrNull ?? 0.10`: a stored 15%
+    // drew "10.0%" while loading and after a failed read, and Edit opened at
+    // 10% (saving it wrote 10% over 15%). Unknown is '—', with no Edit.
+    final read = ref.watch(marketplaceCommissionProvider);
+    final rate = read.hasError ? null : read.valueOrNull;
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -494,22 +537,37 @@ class _CommissionCard extends ConsumerWidget {
           const Text('MARKETPLACE COMMISSION',
               style: TextStyle(color: _muted, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1)),
           const SizedBox(height: 2),
-          Text('${(rate * 100).toStringAsFixed(1)}% on marketplace-acquired coaching sales',
+          Text('${rate == null ? '—' : '${(rate * 100).toStringAsFixed(1)}%'} on marketplace-acquired coaching sales',
               style: const TextStyle(color: _white, fontSize: 14, fontWeight: FontWeight.w700)),
+          if (read.hasError) ...[
+            const SizedBox(height: 2),
+            Text(couldntMessage('load the commission rate', read.error),
+                style: const TextStyle(color: _muted, fontSize: 11)),
+          ],
           const SizedBox(height: 2),
           const Text('Coach-invited clients are always 0%.',
               style: TextStyle(color: _muted, fontSize: 11)),
         ])),
-        TextButton(
-          onPressed: () => _editCommission(context, ref, rate),
-          child: const Text('Edit', style: TextStyle(color: _brand, fontWeight: FontWeight.w700)),
-        ),
+        if (read.hasError)
+          TextButton(
+            onPressed: () => ref.invalidate(marketplaceCommissionProvider),
+            child: const Text('Try again', style: TextStyle(color: _brand, fontWeight: FontWeight.w700)),
+          )
+        else
+          TextButton(
+            onPressed: rate == null ? null : () => _editCommission(context, ref, rate),
+            child: const Text('Edit', style: TextStyle(color: _brand, fontWeight: FontWeight.w700)),
+          ),
       ]),
     );
   }
 
   void _editCommission(BuildContext context, WidgetRef ref, double current) {
     double pct = (current * 100).clamp(0, 50);
+    // M18 AW-9: a failed save closed the dialog with nothing said, so it read
+    // as saved. It stays open and says so; Save is not live while saving.
+    var saving = false;
+    var notSaved = false;
     showDialog(
       context: context,
       builder: (dctx) => StatefulBuilder(builder: (dctx, setSt) => AlertDialog(
@@ -519,17 +577,50 @@ class _CommissionCard extends ConsumerWidget {
           Text('${pct.toStringAsFixed(1)}%',
               style: const TextStyle(color: _brand, fontSize: 32, fontWeight: FontWeight.w900)),
           Slider(value: pct, min: 0, max: 50, divisions: 100, activeColor: _brand,
-              label: '${pct.toStringAsFixed(1)}%', onChanged: (v) => setSt(() => pct = v)),
+              label: '${pct.toStringAsFixed(1)}%', onChanged: (v) => setSt(() => pct = v),
+              // M26 · FIXR8: spoken as drawn (it said the share of 0-50).
+              // M27 · B6 · D-27: a rate off the 0.5 steps (written outside the
+              // app) is drawn as read, but the slider speaks the step it
+              // snapped to (Flutter's own sum, below): that step is said as
+              // the rate drawn. Not at 0 or 50, where the next or previous
+              // value is that same step.
+              semanticFormatterCallback: (v) {
+                final step = (pct / 50 * 100).round() / 100 * 50;
+                final drawn = v == step && step > 0 && step < 50;
+                return '${(drawn ? pct : v).toStringAsFixed(1)}%';
+              }),
+          if (notSaved)
+            const Text(
+                'The rate was not updated. You may not have permission. Nothing '
+                'was saved.',
+                style: TextStyle(color: _muted, fontSize: 12)),
         ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dctx),
               child: const Text('Cancel', style: TextStyle(color: _muted))),
           TextButton(
-            onPressed: () async {
+            onPressed: saving ? null : () async {
+              setSt(() { saving = true; notSaved = false; });
+              // M26 · W2 · M26-TRI-04: taken before the await.
+              final container = ProviderScope.containerOf(context, listen: false);
+              final owner = signedInUid();
               final ok = await ref.read(platformSettingsServiceProvider)
                   .setMarketplaceCommission(pct / 100.0);
-              if (dctx.mounted) Navigator.pop(dctx);
-              if (ok) ref.invalidate(marketplaceCommissionProvider);
+              // review_final FL-3: re-read a saved rate even if the dialog
+              // was closed while saving (as before AW-9), or the card keeps
+              // the old rate and the next Edit can save it back.
+              // M26 · W2 · M26-TRI-04: in [owner]'s generation NOW, card open
+              // or not (`context.mounted` skipped it after A -> B -> A).
+              if (ok) {
+                refreshForAccount(container, owner,
+                    (live) => live.invalidate(marketplaceCommissionProvider));
+              }
+              if (!dctx.mounted) return;
+              if (!ok) {
+                setSt(() { saving = false; notSaved = true; });
+                return;
+              }
+              Navigator.pop(dctx);
             },
             child: const Text('Save', style: TextStyle(color: _brand, fontWeight: FontWeight.w700))),
         ],

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/count_label.dart';
 
 class StreakCard extends StatefulWidget {
   final int currentStreak;
@@ -94,7 +95,7 @@ class _StreakCardState extends State<StreakCard> with TickerProviderStateMixin {
                 ).animate().fadeIn(duration: 400.ms).slideX(begin: 0.2, end: 0),
                 const SizedBox(height: 4),
                 Text(
-                  'Longest: ${widget.longestStreak} days',
+                  'Longest: ${countLabel(widget.longestStreak, 'day')}',
                   style: TextStyle(
                     color: AppColors.white.withValues(alpha: 0.8),
                     fontSize: 13,

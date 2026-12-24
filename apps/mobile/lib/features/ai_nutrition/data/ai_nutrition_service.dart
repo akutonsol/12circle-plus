@@ -44,9 +44,27 @@ class AiNutritionService {
     Dio? dio,
     EnvConfig? env,
     String? Function()? accessToken,
-  })  : _dio = dio ?? Dio(),
+  })  : _dio = dio ??
+            Dio(BaseOptions(
+              connectTimeout: connectTimeout,
+              receiveTimeout: receiveTimeout,
+            )),
         _env = env ?? AppEnv.current,
         _accessToken = accessToken ?? _currentSupabaseAccessToken;
+
+  /// M23 · E-18: the default Dio had no timeouts, so a connection that never
+  /// opened, or an answer that never came, left the member waiting for ever.
+  /// Both end as "Couldn't reach the AI coach" ([_causeOf]). A Dio passed in
+  /// is used as given.
+  static const connectTimeout = Duration(seconds: 15);
+
+  /// The function answers with one JSON response (not streamed), and on
+  /// every plan the Supabase gateway answers 504 to a request whose function
+  /// has sent nothing for 150 s (its request idle timeout; the wall-clock
+  /// limits, 150 s Free / 400 s paid, are longer or equal). So no answer can
+  /// come after about 150 s: 180 s leaves room for a cold start and the
+  /// transfer, and bounds a dead connection that never brings the 504.
+  static const receiveTimeout = Duration(seconds: 180);
 
   static String? _currentSupabaseAccessToken() =>
       Supabase.instance.client.auth.currentSession?.accessToken;

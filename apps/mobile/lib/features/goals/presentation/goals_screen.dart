@@ -1,4 +1,6 @@
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/decimal_input.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show Supabase;
@@ -10,6 +12,7 @@ import '../data/goal_service.dart';
 import '../data/models/goal.dart';
 import '../domain/goal_provider.dart';
 import '../../../core/widgets/back_leading.dart';
+import '../../../core/widgets/spread_wrap.dart';
 
 /// Said when a goal action did not persist (QAX-COR-08); [couldntMessage] says
 /// the connection instead when the failure IS the connection.
@@ -34,6 +37,14 @@ bool _stillFor(ProviderContainer c, String? owner) {
     return false; // the container is disposed
   }
 }
+
+/// [owner]'s goals read again after a write that [c] was taken for: in the
+/// container [owner]'s generation holds NOW, under the same check as before
+/// (M25 · FIX5, [refreshForAccount]).
+void _refreshGoals(ProviderContainer c, String? owner) =>
+    refreshForAccount(c, owner, (live) {
+      if (_stillFor(live, owner)) live.invalidate(goalsOfProvider(owner));
+    });
 
 /// A failure said where the member is typing; announced when it appears.
 Widget _saidHere(String message) => Semantics(
@@ -196,7 +207,9 @@ class _GoalCard extends ConsumerWidget {
                   } else if (v == 'delete') {
                     await c.read(goalServiceProvider).deleteGoalFor(owner, goal.id);
                   }
-                  if (_stillFor(c, owner)) c.invalidate(goalsOfProvider(owner));
+                  // M25 · FIX5: the container [owner]'s generation holds now
+                  // (A -> B -> A: not this one, disposed).
+                  _refreshGoals(c, owner);
                 } catch (e, s) {
                   reportError('GoalsScreen.$v', e, s);
                   // Not to whoever signed in meanwhile.
@@ -226,18 +239,24 @@ class _GoalCard extends ConsumerWidget {
           ),
         ),
         const SizedBox(height: 8),
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text(
-              goal.targetValue != null
-                  ? '${goal.currentValue?.toStringAsFixed(goal.currentValue! % 1 == 0 ? 0 : 1) ?? '—'} / ${goal.targetValue!.toStringAsFixed(goal.targetValue! % 1 == 0 ? 0 : 1)} ${goal.unit}'
-                  : '${(pct * 100).round()}% complete',
-              style: const TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-          Text('${(pct * 100).round()}%',
-              style: TextStyle(
-                  color: goal.isCompleted ? AppColors.success : AppColors.purple,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700)),
-        ]),
+        // M17 · UX-27: the percentage goes under the figures when the two do
+        // not fit.
+        SpreadWrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+                goal.targetValue != null
+                    ? '${goal.currentValue?.toStringAsFixed(goal.currentValue! % 1 == 0 ? 0 : 1) ?? '—'} / ${goal.targetValue!.toStringAsFixed(goal.targetValue! % 1 == 0 ? 0 : 1)} ${goal.unit}'
+                    : '${(pct * 100).round()}% complete',
+                style: const TextStyle(color: AppColors.textSecondary, fontSize: 12)),
+            Text('${(pct * 100).round()}%',
+                style: TextStyle(
+                    color: goal.isCompleted ? AppColors.success : AppColors.purple,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700)),
+          ],
+        ),
         if (goal.targetDate != null && !goal.isCompleted) ...[
           const SizedBox(height: 6),
           Text('Target: ${goal.targetDate!.month}/${goal.targetDate!.day}/${goal.targetDate!.year}',
@@ -268,8 +287,15 @@ class _UpdateProgressDialog extends ConsumerStatefulWidget {
 }
 
 class _UpdateProgressDialogState extends ConsumerState<_UpdateProgressDialog> {
-  late final _ctrl = TextEditingController(
-      text: widget.goal.currentValue?.toString() ?? '');
+  // M15 (independent review): the current value as the shared decimal reader
+  // reads it back -- at most two decimals, no trailing zeros. `toString()`
+  // opened a stored 72.333333 as text that Save then refused.
+  late final String _shown = switch (widget.goal.currentValue) {
+    null => '',
+    final v when v == v.roundToDouble() => '${v.toInt()}',
+    final v => v.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), ''),
+  };
+  late final _ctrl = TextEditingController(text: _shown);
   bool _saving = false;
   String? _failure;
 
@@ -281,9 +307,21 @@ class _UpdateProgressDialogState extends ConsumerState<_UpdateProgressDialog> {
 
   Future<void> _save() async {
     if (_saving) return;
-    final val = double.tryParse(_ctrl.text.trim());
+    // M15 (independent review): read as New Goal reads Start and Target
+    // ([parseDecimalInput], seven whole digits). `double.tryParse` refused
+    // "72,5" from a comma-decimal keyboard and accepted "-5".
+    final text = _ctrl.text.trim();
+    // The prefill is the stored value rounded for display: left as it was,
+    // the stored value is what is saved (batch-3 review), not its rounding.
+    final current = widget.goal.currentValue;
+    final val = current != null && text.isNotEmpty && text == _shown
+        ? current
+        : parseDecimalInput(text, maxWhole: 7);
     if (val == null) {
-      setState(() => _failure = 'Enter a number, like 72.5.');
+      setState(() => _failure = text.isEmpty
+          ? 'Enter a number, like 72.5.'
+          : numberInputProblem(text, what: 'value', maxWhole: 7) ??
+              'Enter a number, like 72.5.');
       return;
     }
     final c = ProviderScope.containerOf(context, listen: false);
@@ -302,9 +340,11 @@ class _UpdateProgressDialogState extends ConsumerState<_UpdateProgressDialog> {
     } catch (e) {
       error = e; // recorded by the service
     }
+    // M25 · FIX5: read again in the container [owner]'s generation holds now
+    // (A -> B -> A: not this one, disposed).
+    _refreshGoals(c, owner);
     // Not to whoever signed in meanwhile.
     if (!_stillFor(c, owner)) return;
-    c.invalidate(goalsOfProvider(owner));
     if (saved) {
       if (mounted) Navigator.pop(context);
       return;
@@ -334,7 +374,7 @@ class _UpdateProgressDialogState extends ConsumerState<_UpdateProgressDialog> {
         children: [
           TextField(
             controller: _ctrl,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            keyboardType: decimalKeyboard,
             autofocus: true,
             style: const TextStyle(color: AppColors.white),
             decoration: InputDecoration(
@@ -456,8 +496,32 @@ class _AddGoalSheetState extends ConsumerState<_AddGoalSheet> {
     super.dispose();
   }
 
+  /// What [field] ("Start", "Target") holds: null when it is empty (they are
+  /// optional), the number typed, or a problem to say.
+  ///
+  /// M15: these were read with `double.tryParse`, so "70kg" or "72,5" (a
+  /// comma-decimal keyboard) was sent as no value and the goal created without
+  /// it, while Update progress on this screen refused the same text. Read as
+  /// the shared decimal fields are ([parseDecimalInput]); nothing typed is
+  /// rewritten. Seven whole digits, so a target such as 10000 steps still fits.
+  ({double? value, String? problem}) _number(TextEditingController c, String field) {
+    final text = c.text.trim();
+    if (text.isEmpty) return (value: null, problem: null);
+    final v = parseDecimalInput(text, maxWhole: 7);
+    return v == null
+        ? (value: null, problem: 'Check the $field. Enter a number, like 72.5.')
+        : (value: v, problem: null);
+  }
+
   Future<void> _save() async {
     if (_saving || _title.text.trim().isEmpty) return;
+    final start = _number(_start, 'Start');
+    final target = _number(_target, 'Target');
+    final problem = start.problem ?? target.problem;
+    if (problem != null) {
+      setState(() => _failure = problem);
+      return;
+    }
     final c = ProviderScope.containerOf(context, listen: false);
     final messenger = ScaffoldMessenger.maybeOf(context);
     setState(() {
@@ -472,18 +536,20 @@ class _AddGoalSheetState extends ConsumerState<_AddGoalSheet> {
             owner: _owner,
             title: _title.text.trim(),
             type: _type,
-            startValue: double.tryParse(_start.text.trim()),
-            targetValue: double.tryParse(_target.text.trim()),
+            startValue: start.value,
+            targetValue: target.value,
             unit: _unit.text.trim(),
             targetDate: _date,
           );
     } catch (e) {
       error = e; // recorded by the service
     }
+    // M25 · FIX5: read again in the container [_owner]'s generation holds now
+    // (A -> B -> A: not this one, disposed).
+    if (saved) _refreshGoals(c, _owner);
     // Not to whoever signed in meanwhile.
     if (!_stillFor(c, _owner)) return;
     if (saved) {
-      c.invalidate(goalsOfProvider(_owner));
       if (mounted) Navigator.pop(context);
       return;
     }
@@ -533,7 +599,9 @@ class _AddGoalSheetState extends ConsumerState<_AddGoalSheet> {
           runSpacing: 8,
           children: _types.map((tp) {
             final sel = _type == tp.$1;
-            return GestureDetector(
+            // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+            // of several); its name stays the drawn text.
+            return MergeSemantics(child: Semantics(button: true, selected: sel, inMutuallyExclusiveGroup: true, child: GestureDetector(
               onTap: () => setState(() => _type = tp.$1),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -549,7 +617,7 @@ class _AddGoalSheetState extends ConsumerState<_AddGoalSheet> {
                         fontSize: 12,
                         fontWeight: FontWeight.w600)),
               ),
-            );
+            )));
           }).toList(),
         ),
         const SizedBox(height: 12),

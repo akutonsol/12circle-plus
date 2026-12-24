@@ -1,11 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/identity/landed_writes.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/time/local_day.dart' show localWeekStart;
 import '../../../shared/widgets/app_scaffold.dart';
 import '../domain/checkin_hub.dart';
 import '../domain/checkin_provider.dart';
 import 'checkin_hub_sections.dart';
+import '../../../core/widgets/spread_wrap.dart';
 
 class _C {
   static const surfaceContainerHigh= Color(0xFF2A2A2B);
@@ -42,7 +47,9 @@ class _Appt {
     final status   = call['status']    as String? ?? 'scheduled';
     final coachFn  = call['coach_first_name'] as String? ?? '';
     final coachLn  = call['coach_last_name']  as String? ?? '';
-    final coachName= 'Coach ${('$coachFn $coachLn').trim()}';
+    final named    = ('$coachFn $coachLn').trim();
+    // M18 · CH-4: no name is "your coach" (the app's words), not "Coach ".
+    final coachName= named.isEmpty ? 'your coach' : 'Coach $named';
     final mins     = call['duration_minutes'] as int? ?? 30;
 
     final hour = dt.hour;
@@ -75,6 +82,20 @@ class _Appt {
   }
 }
 
+/// Which days of [now]'s week (Monday first) hold a call in [callTimes]
+/// (local times).
+///
+/// J9: days were matched by day-of-month alone, so a call on 8 January lit
+/// Tuesday 8 December, and any of the next ten calls in a later month put a
+/// dot on this week's day with the same number. Days are now compared as
+/// whole dates.
+List<bool> weekCallDots(DateTime now, Iterable<DateTime> callTimes) {
+  final monday = DateTime(now.year, now.month, now.day - (now.weekday - 1));
+  final days = {for (final t in callTimes) DateTime(t.year, t.month, t.day)};
+  return List.generate(
+      7, (i) => days.contains(DateTime(monday.year, monday.month, monday.day + i)));
+}
+
 class CheckinScreen extends ConsumerStatefulWidget {
   const CheckinScreen({super.key});
 
@@ -102,18 +123,36 @@ class _CheckinScreenState extends ConsumerState<CheckinScreen> {
   /// the same as having none.
   bool _signedOut = false;
 
+  /// M27 · B9 · REVIEW_CROSS_CUTTING XC-F1 (D-02): the upcoming sessions are
+  /// the member's `coaching_calls`, which the booking screen books and
+  /// cancels. A booking or cancel that lands while this screen is open (made
+  /// on a booking screen since closed, or before A -> B -> A) is read again.
+  late final StreamSubscription<void> _landed;
+
   @override
   void initState() {
     super.initState();
     _initWeek();
     _loadCalls();
+    _landed = onLanded(LandedData.booking, () {
+      if (mounted) _loadCalls();
+    }, self: this);
+  }
+
+  @override
+  void dispose() {
+    _landed.cancel();
+    super.dispose();
   }
 
   void _initWeek() {
     final now = DateTime.now();
     // Start from Monday of current week
-    final monday = now.subtract(Duration(days: now.weekday - 1));
-    _dates = List.generate(7, (i) => monday.add(Duration(days: i)).day);
+    // M18 · WEEK (CH-5): by the calendar; 24-hour steps across a clock change
+    // showed next Monday's date in the Sunday cell.
+    final monday = localWeekStart(now);
+    _dates = List.generate(
+        7, (i) => DateTime(monday.year, monday.month, monday.day + i).day);
     _currentMonth = now.month - 1; // 0-indexed for display
     _currentYear  = now.year;
     // Select today's day index (0 = Mon)
@@ -164,26 +203,61 @@ class _CheckinScreenState extends ConsumerState<CheckinScreen> {
           .order('scheduled_at', ascending: true)
           .limit(10);
 
-      final appts = <_Appt>[];
-      final dotDates = <int>{};
+      final flats = <Map<String, dynamic>>[];
       for (final r in (rows as List)) {
         final flat = Map<String, dynamic>.from(r as Map);
         final coachMap = flat['coach'] as Map<String, dynamic>? ?? {};
         flat['coach_first_name'] = coachMap['first_name'];
         flat['coach_last_name']  = coachMap['last_name'];
-        appts.add(_Appt.fromCall(flat));
-        final dt = DateTime.tryParse(r['scheduled_at'] as String? ?? '')?.toLocal();
-        if (dt != null) dotDates.add(dt.day);
+        flats.add(flat);
       }
-      // Mark week dots for days that have calls
-      final now2 = DateTime.now();
-      final monday = now2.subtract(Duration(days: now2.weekday - 1));
+      // M18 · CH-4: the embed reads `user_profiles`, which a client may not
+      // be allowed to read for their coach (OD-M18-56): it comes back null and
+      // the line said "with Coach ". Names it did not give are read from
+      // `public_profiles`, the projection a client reads a coach's name from
+      // (booking_screen, PD-A23(b)). Best-effort: a failed read leaves the
+      // calls listed, each "with your coach".
+      bool unnamed(Map<String, dynamic> f) =>
+          '${f['coach_first_name'] ?? ''}${f['coach_last_name'] ?? ''}'.trim().isEmpty;
+      final missing = {
+        for (final f in flats)
+          if (unnamed(f) && f['coach_id'] is String) f['coach_id'] as String,
+      };
+      if (missing.isNotEmpty) {
+        try {
+          final profiles = await Supabase.instance.client
+              .from('public_profiles')
+              .select('id, first_name, last_name')
+              .inFilter('id', missing.toList());
+          final byId = {
+            for (final p in (profiles as List))
+              (p as Map)['id']: Map<String, dynamic>.from(p),
+          };
+          for (final f in flats) {
+            final p = byId[f['coach_id']];
+            if (p == null || !unnamed(f)) continue;
+            f['coach_first_name'] = p['first_name'];
+            f['coach_last_name']  = p['last_name'];
+          }
+        } catch (e, st) {
+          reportError('CheckinScreen._loadCalls.coachNames', e, st);
+        }
+        if (!mounted) return;
+        if (left()) return _dropAndReload();
+      }
+
+      final appts = <_Appt>[];
+      final callTimes = <DateTime>[];
+      for (final flat in flats) {
+        appts.add(_Appt.fromCall(flat));
+        final dt = DateTime.tryParse(flat['scheduled_at'] as String? ?? '')?.toLocal();
+        if (dt != null) callTimes.add(dt);
+      }
       if (!mounted) return;
       if (left()) return _dropAndReload();
       setState(() {
         _appointments = appts;
-        _hasDot = List.generate(7, (i) =>
-            dotDates.contains(monday.add(Duration(days: i)).day));
+        _hasDot = weekCallDots(DateTime.now(), callTimes);
         _loading = false;
       });
     } catch (e, st) {
@@ -215,10 +289,13 @@ class _CheckinScreenState extends ConsumerState<CheckinScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(_monthYear,
-                      style: const TextStyle(
-                        color: _C.onSurface, fontSize: 24,
-                        fontWeight: FontWeight.w800, letterSpacing: -0.5)),
+                    Flexible(
+                      child: Text(_monthYear,
+                        style: const TextStyle(
+                          color: _C.onSurface, fontSize: 24,
+                          fontWeight: FontWeight.w800, letterSpacing: -0.5)),
+                    ),
+                    const SizedBox(width: 8),
                     Row(children: [
                       _NavBtn(icon: Icons.chevron_left,
                         onTap: () => setState(() {
@@ -255,7 +332,9 @@ class _CheckinScreenState extends ConsumerState<CheckinScreen> {
                   children: List.generate(_dates.length, (i) {
                     final active = i == _selectedDay;
                     return Expanded(
-                      child: GestureDetector(
+                      // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+                      // of several); its name stays the drawn text.
+                      child: MergeSemantics(child: Semantics(button: true, selected: active, inMutuallyExclusiveGroup: true, child: GestureDetector(
                         onTap: () => setState(() => _selectedDay = i),
                         child: Column(
                           children: [
@@ -287,7 +366,7 @@ class _CheckinScreenState extends ConsumerState<CheckinScreen> {
                             ),
                           ],
                         ),
-                      ),
+                      ))),
                     );
                   }),
                 ),
@@ -302,9 +381,14 @@ class _CheckinScreenState extends ConsumerState<CheckinScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text('Upcoming Sessions',
-                      style: TextStyle(color: _C.onSurface, fontSize: 22,
-                        fontWeight: FontWeight.w700)),
+                    const Flexible(
+                      child: Padding(
+                        padding: EdgeInsets.only(right: 8),
+                        child: Text('Upcoming Sessions',
+                          style: TextStyle(color: _C.onSurface, fontSize: 22,
+                            fontWeight: FontWeight.w700)),
+                      ),
+                    ),
                     if (_appointments.isNotEmpty)
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
@@ -481,12 +565,20 @@ class _ApptCard extends StatelessWidget {
                 Row(children: [
                   const Icon(Icons.schedule_outlined, color: _C.onSurfaceVar, size: 14),
                   const SizedBox(width: 4),
-                  Text('${appt.time} • ${appt.duration}',
-                    style: const TextStyle(color: _C.onSurfaceVar, fontSize: 13)),
+                  Flexible(
+                    child: Text('${appt.time} • ${appt.duration}',
+                      style: const TextStyle(color: _C.onSurfaceVar, fontSize: 13)),
+                  ),
                 ]),
                 const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                // J9 · 320 dp / large text: the pill goes under the coach's
+                // name when both do not fit on one line (a Row overflowed).
+                // M17 · UX-25: a SpreadWrap, so the pill is at the right edge
+                // (a bare Wrap here was only as wide as its items).
+                SpreadWrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
                   children: [
                     Text('with ${appt.coach}',
                       style: const TextStyle(color: _C.onSurfaceVar,

@@ -17,6 +17,7 @@ import '../domain/post_type_choice.dart';
 import 'widgets/community_safety_sheets.dart';
 import 'widgets/create_post_sheet.dart';
 import 'widgets/post_card.dart';
+import '../../../core/utils/count_label.dart';
 
 class CommunityScreen extends ConsumerStatefulWidget {
   const CommunityScreen({super.key});
@@ -350,7 +351,7 @@ class _CommunityScreenState extends ConsumerState<CommunityScreen>
                               const SizedBox(height: 2),
                               Text(group.description, style: const TextStyle(color: AppColors.textSecondary, fontSize: 12), maxLines: 1, overflow: TextOverflow.ellipsis),
                               const SizedBox(height: 4),
-                              Text('${group.memberCount} members', style: const TextStyle(color: AppColors.textTertiary, fontSize: 11)),
+                              Text(countLabel(group.memberCount, 'member'), style: const TextStyle(color: AppColors.textTertiary, fontSize: 11)),
                             ],
                           ),
                         ),
@@ -611,8 +612,18 @@ class _FeedList extends ConsumerWidget {
     return ListView.builder(
       padding: const EdgeInsets.symmetric(horizontal: 24),
       itemCount: posts.length + (more ? 1 : 0),
+      // COM-1 · a card that moved is found by its post, and keeps its state.
+      findChildIndexCallback: (key) {
+        if (key is! ValueKey<String>) return null;
+        final i = posts.indexWhere((p) => p.id == key.value);
+        return i < 0 ? null : i;
+      },
       itemBuilder: (context, index) => index < posts.length
-          ? PostCard(post: posts[index], index: index)
+          // Mission 16 · COM-1: keyed by the post. Matched by position, an
+          // open comment box and its text stayed at their place in the list
+          // when a post above left it — under ANOTHER post, and Send posted
+          // the comment there.
+          ? PostCard(key: ValueKey(posts[index].id), post: posts[index], index: index)
           : Center(
               child: feed.loadingMore
                   ? const Padding(

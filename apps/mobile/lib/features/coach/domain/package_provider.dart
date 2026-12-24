@@ -26,10 +26,28 @@ final myPackagesProvider = FutureProvider<List<Map<String, dynamic>>>((ref) asyn
   return _recorded('myPackagesProvider', () => svc.getMyPackages());
 });
 
-/// A coach's active packages, for clients browsing/selecting.
-final coachPackagesProvider =
-    FutureProvider.family<List<Map<String, dynamic>>, String>((ref, coachId) async {
+/// A coach's active packages, for clients browsing/selecting. Read on each
+/// visit (M18 · VM-9): kept for the app session, a price the coach changed
+/// was shown — and named on the pay button — while checkout charged the new
+/// one.
+final coachPackagesProvider = FutureProvider.autoDispose
+    .family<List<Map<String, dynamic>>, String>((ref, coachId) async {
   final svc = ref.watch(packageServiceProvider);
+  return _recorded('coachPackagesProvider', () => svc.getCoachPackages(coachId));
+});
+
+/// The same packages, for the price line on each marketplace card. Not
+/// autoDispose (review S11-3): a card scrolled out of view and back read them
+/// again and redrew at its loading height, so the list jumped. The marketplace
+/// reads them again on each visit instead (CoachMarketplaceScreen.initState).
+/// Separate from [coachPackagesProvider], so Choose a package — opened over
+/// the marketplace — still reads its own, fresh, on each visit.
+final marketplacePackagesProvider =
+    FutureProvider.family<List<Map<String, dynamic>>, String>(
+        (ref, coachId) async {
+  final svc = ref.watch(packageServiceProvider);
+  // Recorded under the origin of the read it is (the coach's packages), as
+  // the marketplace's failures always were.
   return _recorded('coachPackagesProvider', () => svc.getCoachPackages(coachId));
 });
 

@@ -87,8 +87,15 @@ class _Server extends http.BaseClient {
     }
     if (request.method == 'DELETE') {
       if (deleteFails) return _json({'message': 'offline'}, 500, request);
+      // M26 · FOLLOW2: as PostgREST answers: the removed rows when they are
+      // asked for (`select=`), else 204.
+      final removed = [
+        for (final n in notes) {'id': n['id']}
+      ];
       notes.clear();
-      return _json(null, 204, request);
+      return request.url.queryParameters.containsKey('select')
+          ? _json(removed, 200, request)
+          : _json(null, 204, request);
     }
     return _json([], 200, request);
   }

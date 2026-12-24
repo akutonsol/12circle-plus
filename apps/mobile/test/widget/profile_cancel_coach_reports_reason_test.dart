@@ -80,7 +80,10 @@ class _Server extends http.BaseClient {
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     if (request.method == 'PATCH' &&
         request.url.path.endsWith('/coach_client_relationships')) {
-      if (fails) return _json({'message': 'offline'}, 503, request);
+      if (fails) {
+        return _json(
+            {'code': '42501', 'message': 'permission denied'}, 403, request);
+      }
       return _json(
           matchesNoRow
               ? []
@@ -159,8 +162,10 @@ void main() {
     expect(find.text(_generic), findsNothing);
   });
 
-  testWidgets('any other failure keeps the generic text', (tester) async {
-    server.fails = true; // a 503: PostgrestException, not a StateError
+  // M27 · M26 D-20 (TIA-6): renamed from 'any other failure keeps the generic
+  // text' -- its fake is one definite refusal (403), not every other failure.
+  testWidgets('a refusal (403) keeps the generic text', (tester) async {
+    server.fails = true; // a 403 (42501): a definite refusal, not a StateError
     await cancelFromCard(tester);
 
     expect(find.text(_generic), findsOneWidget);

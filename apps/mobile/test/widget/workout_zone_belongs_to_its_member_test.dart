@@ -1524,4 +1524,647 @@ void main() {
       await close(t);
     });
   });
+
+  // ── The set correction: what cannot be read is never saved (owner
+  // instruction, 2026-12-06) ─────────────────────────────────────────────────
+  // The dialog keeps exactly what was typed or pasted, says why it cannot be
+  // saved, and Save Correction stays off until it is fixed; then exactly what is
+  // shown is saved. A's first set is recorded as 7 x 70 kg (the prescription is
+  // 8 x 60 kg) so a value kept or fallen back to is told apart from one typed.
+  group('the set correction refuses what it cannot read', () {
+    Finder dialog() => find.byType(AlertDialog);
+    Finder dlgField(int i) =>
+        find.descendant(of: dialog(), matching: find.byType(TextField)).at(i);
+    String dlgText(WidgetTester t, int i) =>
+        t.widget<TextField>(dlgField(i)).controller!.text;
+    TextButton save(WidgetTester t) => t.widget<TextButton>(
+        find.ancestor(of: find.text('Save Correction'), matching: find.byType(TextButton)));
+    List<Map> setWrites() => [
+          for (final w in server.writes(by: memberA, to: 'workout_set_logs'))
+            if (w.body.isNotEmpty) jsonDecode(w.body) as Map
+        ];
+
+    /// A logs set 1 as 7 x 70 kg, then opens its correction.
+    Future<void> openCorrection(WidgetTester t) async {
+      await aTrains(t);
+      await t.enterText(find.byType(TextField).at(0), '70');
+      await t.enterText(find.byType(TextField).at(1), '7');
+      await t.tap(logSet().first);
+      await settle(t);
+      final logged = setWrites().last;
+      expect([logged['reps'], logged['weight_kg']], [7, 70],
+          reason: 'premise: recorded as 7 x 70 kg');
+      await t.tap(find.text('Adjust weight or reps').first);
+      await settle(t, 5);
+      expect(find.text('Save Correction'), findsOneWidget, reason: 'premise: open');
+      expect(find.descendant(of: dialog(), matching: find.byType(TextField)), findsNWidgets(3),
+          reason: 'premise: weight, reps and RPE');
+    }
+
+    Future<void> enter(WidgetTester t, int i, String text, {required bool pasted}) async {
+      if (pasted) {
+        await t.enterText(dlgField(i), text);
+      } else {
+        for (var n = 1; n <= text.length; n++) {
+          await t.enterText(dlgField(i), text.substring(0, n));
+        }
+      }
+      await t.pump();
+    }
+
+    /// Saves, lets the dialog close, and checks nothing was thrown on the way.
+    Future<void> saveAndClose(WidgetTester t) async {
+      await t.tap(find.text('Save Correction'));
+      await settle(t, 10);
+      expect(t.takeException(), isNull,
+          reason: 'THE defect: the fields were disposed while the dialog was closing');
+      expect(find.text('Save Correction'), findsNothing, reason: 'the dialog closed');
+    }
+
+    // Mission 15 (round 2): the dialog shows the recorded weight to one
+    // decimal and re-applied that text on save, so correcting only the reps
+    // of a 41.25 kg set recorded 41.3 kg.
+    testWidgets('correcting only the reps keeps the recorded 41.25 kg', (t) async {
+      await aTrains(t);
+      await t.enterText(find.byType(TextField).at(0), '41.25');
+      await t.enterText(find.byType(TextField).at(1), '7');
+      await t.tap(logSet().first);
+      await settle(t);
+      expect(setWrites().last['weight_kg'], 41.25, reason: 'premise: recorded');
+      await t.tap(find.text('Adjust weight or reps').first);
+      await settle(t, 5);
+      expect(dlgText(t, 0), '41.3', reason: 'premise: shown to one decimal');
+      await t.enterText(dlgField(1), '6');
+      await t.pump();
+      await saveAndClose(t);
+      final fixed = setWrites().last;
+      expect(fixed['reps'], 6);
+      expect(fixed['weight_kg'], 41.25,
+          reason: 'THE defect: the rounded prefill was saved as the weight');
+      await close(t);
+    });
+
+    testWidgets('a weight edited and typed back to the shown text is saved as typed',
+        (t) async {
+      await aTrains(t);
+      await t.enterText(find.byType(TextField).at(0), '41.25');
+      await t.enterText(find.byType(TextField).at(1), '7');
+      await t.tap(logSet().first);
+      await settle(t);
+      await t.tap(find.text('Adjust weight or reps').first);
+      await settle(t, 5);
+      await t.enterText(dlgField(0), '41.');
+      await t.enterText(dlgField(0), '41.3');
+      await t.pump();
+      await saveAndClose(t);
+      expect(setWrites().last['weight_kg'], 41.3);
+      await close(t);
+    });
+
+    final cases = <({String name, int field, String text, String fixed, String key, Object saved})>[
+      (name: '"1,200" weight', field: 0, text: '1,200', fixed: '120,5', key: 'weight_kg', saved: 120.5),
+      (name: '"1.2" reps', field: 1, text: '1.2', fixed: '9', key: 'reps', saved: 9),
+      (name: '"-8" reps', field: 1, text: '-8', fixed: '8', key: 'reps', saved: 8),
+      (name: '"-8" weight', field: 0, text: '-8', fixed: '8', key: 'weight_kg', saved: 8),
+      (name: '"6a2" weight', field: 0, text: '6a2', fixed: '62', key: 'weight_kg', saved: 62),
+      (name: '"10.555" weight (three decimals)', field: 0, text: '10.555', fixed: '10.55',
+          key: 'weight_kg', saved: 10.55),
+      (name: '"12345" weight (five whole digits)', field: 0, text: '12345', fixed: '1234',
+          key: 'weight_kg', saved: 1234),
+      (name: '"62," weight (unfinished)', field: 0, text: '62,', fixed: '62,5',
+          key: 'weight_kg', saved: 62.5),
+    ];
+    for (final c in cases) {
+      for (final pasted in [false, true]) {
+        testWidgets('${c.name}, ${pasted ? 'pasted' : 'typed'}: kept, said, not saved; '
+            'once fixed, saved as shown', (t) async {
+          await openCorrection(t);
+          final sent = setWrites().length;
+          await enter(t, c.field, c.text, pasted: pasted);
+
+          expect(dlgText(t, c.field), c.text,
+              reason: 'THE defect: the field was rewritten into another number');
+          expect(find.descendant(of: dialog(), matching: find.textContaining('"${c.text}"')),
+              findsOneWidget, reason: 'the member is told what cannot be read');
+          expect(save(t).onPressed, isNull, reason: 'Save Correction cannot proceed');
+          await t.tap(find.text('Save Correction'), warnIfMissed: false);
+          await settle(t, 5);
+          expect(find.text('Save Correction'), findsOneWidget, reason: 'still open');
+          expect(setWrites(), hasLength(sent), reason: 'nothing was written');
+
+          await t.enterText(dlgField(c.field), c.fixed);
+          await t.pump();
+          expect(find.descendant(of: dialog(), matching: find.textContaining('Check the')),
+              findsNothing);
+          expect(save(t).onPressed, isNotNull);
+          final shown = [dlgText(t, 0), dlgText(t, 1)];
+          await saveAndClose(t);
+
+          final body = setWrites().last;
+          expect(setWrites(), hasLength(sent + 1));
+          expect(body[c.key], c.saved, reason: 'saved exactly as shown: $shown');
+          expect([body['reps'], body['weight_kg']], [
+            c.key == 'reps' ? c.saved : 7,
+            c.key == 'weight_kg' ? c.saved : 70,
+          ], reason: 'the other value is the recorded one, never the prescription');
+          await close(t);
+        });
+      }
+    }
+
+    testWidgets('control: an empty weight keeps the recorded value, not the prescription',
+        (t) async {
+      await openCorrection(t);
+      await t.enterText(dlgField(0), '');
+      await t.enterText(dlgField(1), '6');
+      await t.pump();
+      expect(find.descendant(of: dialog(), matching: find.textContaining('Check the')),
+          findsNothing);
+      expect(save(t).onPressed, isNotNull);
+      await saveAndClose(t);
+      final body = setWrites().last;
+      expect([body['reps'], body['weight_kg']], [6, 70]);
+    });
+
+    testWidgets('typed into, saved and closed: no disposed field, overlay, layout or '
+        'scheduler error', (t) async {
+      await openCorrection(t);
+      await t.tap(dlgField(0)); // focused, as a member's thumb leaves it
+      await enter(t, 0, '82,5', pasted: false);
+      await enter(t, 2, '8', pasted: false);
+      await saveAndClose(t);
+      await settle(t, 20); // past the dialog's exit and any cursor blink
+      expect(t.takeException(), isNull);
+      final body = setWrites().last;
+      expect([body['reps'], body['weight_kg'], body['rpe']], [7, 82.5, 8]);
+      expect(find.textContaining('corrected'), findsOneWidget);
+      await close(t);
+    });
+
+    testWidgets('control: Cancel after typing closes cleanly and writes nothing', (t) async {
+      await openCorrection(t);
+      final sent = setWrites().length;
+      await enter(t, 0, '1,200', pasted: false);
+      await t.tap(find.text('Cancel'));
+      await settle(t, 20);
+      expect(t.takeException(), isNull);
+      expect(find.text('Save Correction'), findsNothing);
+      expect(setWrites(), hasLength(sent));
+      await close(t);
+    });
+  });
+
+  // ── Finish or End while the Zone is still opening (mission 15) ────────────
+  // The session lookup was still in flight: Finish and End waited only on an
+  // activation, which had not begun, so they closed nothing; the session the
+  // lookup then opened stayed in_progress and was offered for resume.
+  group('Finish or End pressed while the session is still being looked up', () {
+    Future<Completer<void>> openingHeld(WidgetTester t) async {
+      final hold = server.holds['GET workout_sessions:$memberA'] = Completer<void>();
+      c.read(selectedWorkoutProvider.notifier).state = _aWorkout;
+      await mount(t);
+      expect(server.sessions, isEmpty, reason: 'premise: nothing opened yet');
+      return hold;
+    }
+
+    testWidgets('End: no session is left in progress', (t) async {
+      final hold = await openingHeld(t);
+      await t.tap(find.bySemanticsLabel('End session'));
+      await settle(t, 5);
+      await t.tap(find.text('End Workout'));
+      await settle(t, 3);
+      hold.complete();
+      await settle(t);
+      expect(server.sessions.where((s) => s['status'] == 'in_progress'), isEmpty,
+          reason: 'THE defect: the ended workout was left open and offered for resume');
+      expect(find.textContaining('Warmed Up'), findsNothing);
+      await close(t);
+    });
+
+    testWidgets('Finish: the session is filed as completed, once', (t) async {
+      final hold = await openingHeld(t);
+      await t.tap(find.textContaining('Finish Early'));
+      await settle(t, 3);
+      hold.complete();
+      await settle(t);
+      expect(server.sessions.map((s) => s['status']), ['completed'],
+          reason: 'THE defect: the finished workout was left in progress');
+      expect(find.byType(WorkoutCompleteDialog), findsOneWidget);
+      expect(find.textContaining('Warmed Up'), findsNothing,
+          reason: 'no warm-up question over the finish');
+      await close(t);
+    });
+  });
+
+  // ── A set logged while paused starts no rest (mission 15) ─────────────────
+  // Pausing suspends rest so a paused member is not charged overtime; a set
+  // logged while paused started a fresh wall-clock rest anyway, and its siren
+  // and -5 every 20 s ran while the session stood paused.
+  group('paused', () {
+    testWidgets('a set logged while paused starts no rest, and charges nothing', (t) async {
+      await aTrains(t);
+      await t.tap(find.bySemanticsLabel('Pause session'));
+      await settle(t, 3);
+      await t.tap(logSet().first);
+      await settle(t, 3);
+      expect(c.read(activeWorkoutProvider.notifier).completedSetCount, 1,
+          reason: 'premise: the set is logged');
+      expect(c.read(restTimerProvider), isNull,
+          reason: 'THE defect: a rest started while the session was paused');
+      expect(find.byType(RestTimerWidget), findsNothing);
+      await close(t);
+    });
+
+    testWidgets('control: resumed, the next set starts its rest', (t) async {
+      await aTrains(t);
+      await t.tap(find.bySemanticsLabel('Pause session'));
+      await settle(t, 3);
+      await t.tap(find.bySemanticsLabel('Resume'));
+      await settle(t, 3);
+      await t.tap(logSet().first);
+      await settle(t, 3);
+      expect(c.read(restTimerProvider), isNotNull);
+      await close(t);
+    });
+  });
+
+  // ── Logging a set ends the rest it interrupts (mission 15, round 2) ─────
+  // The rest is "dismissed by starting the next set", but only a field's focus
+  // (or STOP, Pause, Finish) dismissed it. A set logged with its fields left
+  // as prescribed kept an overtime rest running when it has no rest of its
+  // own (siren and -5 every 20 s while training), or replaced it silently,
+  // so its overrun never reached the session's idle time.
+  group('logging a set during an overtime rest', () {
+    Workout noRest() {
+      WorkoutExercise strip(WorkoutExercise e) => WorkoutExercise(
+          instanceId: e.instanceId, exercise: e.exercise,
+          sets: [
+            for (final s in e.sets)
+              WorkoutSet(id: s.id, setNumber: s.setNumber, reps: s.reps,
+                  weightKg: s.weightKg, rpe: s.rpe, tempo: s.tempo,
+                  durationSeconds: s.durationSeconds, notes: s.notes)
+          ]);
+      return Workout(
+          id: _aWorkout.id, title: _aWorkout.title, description: '',
+          estimatedDuration: 20, difficulty: 'x', category: 'Strength',
+          exercises: [for (final e in _aWorkout.exercises) strip(e)]);
+    }
+
+    testWidgets('a set with no rest of its own stops the overtime rest', (t) async {
+      c.read(selectedWorkoutProvider.notifier).state = noRest();
+      await mount(t);
+      await t.tap(find.textContaining('Warmed Up'));
+      await settle(t);
+      c.read(restTimerProvider.notifier).state =
+          RestTimerState(DateTime.now().subtract(const Duration(seconds: 30)), 60);
+      await t.pump();
+      expect(find.byType(RestTimerWidget), findsOneWidget, reason: 'premise');
+      await t.tap(logSet().first);
+      await settle(t, 3);
+      expect(c.read(activeWorkoutProvider.notifier).completedSetCount, 1,
+          reason: 'premise: the set is logged');
+      expect(c.read(restTimerProvider), isNull,
+          reason: 'THE defect: the overtime rest ran on while the member trained');
+      expect(find.byType(RestTimerWidget), findsNothing);
+      await close(t);
+    });
+
+    testWidgets("the interrupted rest's overrun is booked as idle time", (t) async {
+      await aTrains(t);
+      c.read(restTimerProvider.notifier).state =
+          RestTimerState(DateTime.now().subtract(const Duration(seconds: 30)), 60);
+      await t.pump();
+      await t.tap(logSet().first);
+      await settle(t, 3);
+      expect(c.read(restTimerProvider), isNotNull, reason: "the set's own rest starts");
+      await t.tap(find.textContaining('Finish Early'));
+      await settle(t);
+      final done = [
+        for (final w in server.writes(by: memberA, to: 'workout_sessions'))
+          if (w.body.isNotEmpty) jsonDecode(w.body) as Map
+      ].firstWhere((m) => m['status'] == 'completed');
+      expect(done['idle_seconds'], greaterThanOrEqualTo(30),
+          reason: 'THE defect: the overrun was replaced and never booked');
+      await close(t);
+    });
+
+    testWidgets('control: no rest running, logging books no idle time', (t) async {
+      await aTrains(t);
+      await t.tap(logSet().first);
+      await settle(t, 3);
+      await t.tap(find.textContaining('Finish Early'));
+      await settle(t);
+      final done = [
+        for (final w in server.writes(by: memberA, to: 'workout_sessions'))
+          if (w.body.isNotEmpty) jsonDecode(w.body) as Map
+      ].firstWhere((m) => m['status'] == 'completed');
+      expect(done['idle_seconds'], 0);
+      await close(t);
+    });
+  });
+
+  // ── WR-3 · a rest's overtime is the rest's, not the view's (mission 16) ──
+  // The rest is app-wide (it survives leaving the Zone), but what it had
+  // already cost lived in the view and in the banner: leaving the Zone by
+  // navigation and coming back during overtime charged the overrun's −5
+  // again, charged an interval already charged, and restarted the 8-charge
+  // cap; and the idle time banked before leaving, or before an app restart,
+  // was lost (only the elapsed clock was saved).
+  group('WR-3 · leaving the Zone during a rest keeps its accounting', () {
+    int charges() => server.writes(to: 'penalize_points').length;
+
+    /// The −5 notice sits over the Finish button; it is not what is tested.
+    Future<void> finish(WidgetTester t) async {
+      t.state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger)).clearSnackBars();
+      await settle(t, 3);
+      await t.tap(find.textContaining('Finish Early'));
+      await settle(t);
+    }
+
+    Future<void> away(WidgetTester t) async {
+      router.go('/home');
+      await settle(t);
+      expect(find.byType(RestTimerWidget), findsNothing, reason: 'premise: the Zone is gone');
+      router.go('/active-workout');
+      await settle(t);
+    }
+
+    Future<void> overrun(WidgetTester t) async {
+      c.read(restTimerProvider.notifier).state =
+          RestTimerState(DateTime.now().add(const Duration(milliseconds: 400)), 90);
+      await t.pump();
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 600)));
+      await t.pump(const Duration(milliseconds: 300));
+      await settle(t, 3);
+      expect(charges(), 1, reason: 'premise: A is in overtime, charged once');
+    }
+
+    void tick(WidgetTester t) =>
+        t.widget<RestTimerWidget>(find.byType(RestTimerWidget)).onOvertimePenaltyTick!();
+
+    Map<dynamic, dynamic> completion() => [
+          for (final w in server.writes(by: memberA, to: 'workout_sessions'))
+            if (w.body.isNotEmpty) jsonDecode(w.body) as Map
+        ].firstWhere((m) => m['status'] == 'completed');
+
+    /// A rest that ran 30 s over, stopped with STOP: 30 s of idle time banked.
+    Future<void> bankThirty(WidgetTester t) async {
+      c.read(restTimerProvider.notifier).state =
+          RestTimerState(DateTime.now().subtract(const Duration(seconds: 30)), 60);
+      await t.pump();
+      await settle(t, 3);
+      await t.tap(find.bySemanticsLabel('Skip rest, start set'));
+      await settle(t, 3);
+      expect(c.read(restTimerProvider), isNull, reason: 'premise: the rest was stopped');
+    }
+
+    testWidgets('returning during overtime does not charge the overrun again', (t) async {
+      await aTrains(t);
+      await overrun(t);
+      await away(t);
+      expect(find.byType(RestTimerWidget), findsOneWidget,
+          reason: 'premise: the same rest is still running over');
+      await settle(t, 5);
+      expect(charges(), 1, reason: 'THE defect: re-entering charged the overrun again');
+      await close(t);
+    });
+
+    testWidgets('an interval already charged is not charged again on return', (t) async {
+      await aTrains(t);
+      c.read(restTimerProvider.notifier).state =
+          RestTimerState(DateTime.now().subtract(const Duration(seconds: 45)), 60);
+      await t.pump();
+      await settle(t, 5);
+      expect(charges(), 2, reason: 'premise: the overrun, and one charge for its intervals');
+      await away(t);
+      await settle(t, 5);
+      expect(charges(), 2, reason: 'THE defect: the same overrun was charged twice more');
+      await close(t);
+    });
+
+    testWidgets('the 8-charge cap holds across leaving and returning', (t) async {
+      await aTrains(t);
+      await overrun(t);
+      for (var i = 0; i < 12; i++) {
+        tick(t);
+      }
+      await settle(t, 3);
+      expect(charges(), 8, reason: 'premise: capped at 8');
+      await away(t);
+      for (var i = 0; i < 12; i++) {
+        tick(t);
+      }
+      await settle(t, 3);
+      expect(charges(), 8, reason: 'THE defect: re-entering restarted the cap');
+      await close(t);
+    });
+
+    testWidgets('idle time banked before leaving is filed with the workout', (t) async {
+      await aTrains(t);
+      await bankThirty(t);
+      await away(t);
+      await finish(t);
+      expect(completion()['idle_seconds'], greaterThanOrEqualTo(30),
+          reason: 'THE defect: the idle time went with the view');
+      expect(completion()['idle_seconds'], lessThan(60), reason: 'and only once');
+      await close(t);
+    });
+
+    testWidgets('idle time is saved with the elapsed clock', (t) async {
+      await aTrains(t);
+      await bankThirty(t);
+      await t.tap(find.bySemanticsLabel('Pause session')); // saves the clock
+      await settle(t, 3);
+      final saved = [
+        for (final w in server.writes(by: memberA, to: 'workout_sessions'))
+          if (w.body.isNotEmpty && (jsonDecode(w.body) as Map).containsKey('elapsed_seconds'))
+            jsonDecode(w.body) as Map
+      ];
+      expect(saved, isNotEmpty, reason: 'premise: pausing saves the clock');
+      expect(saved.last['idle_seconds'], greaterThanOrEqualTo(30),
+          reason: 'THE defect: only elapsed_seconds was saved');
+      await close(t);
+    });
+
+    testWidgets('a resume from the server keeps the idle time', (t) async {
+      final sid = await aTrains(t);
+      await bankThirty(t);
+      await t.tap(find.bySemanticsLabel('Pause session'));
+      await settle(t, 3);
+      await signOutSeen(t);
+      await switchTo(t, memberA);
+      await settle(t);
+      expect(c.read(activeWorkoutProvider.notifier).sessionId, sid,
+          reason: 'premise: the same session resumed');
+      await finish(t);
+      expect(completion()['idle_seconds'], greaterThanOrEqualTo(30),
+          reason: 'THE defect: a resume started the idle total at 0');
+      expect(completion()['idle_seconds'], lessThan(60),
+          reason: 'the kept and the saved totals are one total, not two');
+      await close(t);
+    });
+
+    testWidgets('a set logged after returning ends the rest and books it once', (t) async {
+      await aTrains(t);
+      c.read(restTimerProvider.notifier).state =
+          RestTimerState(DateTime.now().subtract(const Duration(seconds: 30)), 60);
+      await t.pump();
+      await settle(t, 5);
+      final before = charges();
+      await away(t);
+      await t.tap(logSet().first);
+      await settle(t, 3);
+      final now = c.read(restTimerProvider);
+      expect(now, isNotNull, reason: "the set's own rest starts (WR-1)");
+      expect(now!.end.isAfter(DateTime.now()), isTrue, reason: 'a fresh rest, not the overrun');
+      expect(charges(), before, reason: 'THE defect: the return charged the overrun again');
+      await finish(t);
+      final idle = completion()['idle_seconds'] as int;
+      expect(idle, inInclusiveRange(30, 59), reason: 'the overrun is booked once');
+      await close(t);
+    });
+
+    // Review of WR-3 (P2-1): a Zone re-entered during overtime shows the rest
+    // at once; STOP tapped before the session lookup comes back banked into a
+    // view with no session yet, and binding then took the larger of the two
+    // totals instead of adding them.
+    testWidgets('idle banked before the session is known is added, not lost', (t) async {
+      await aTrains(t);
+      await bankThirty(t);
+      c.read(restTimerProvider.notifier).state =
+          RestTimerState(DateTime.now().subtract(const Duration(seconds: 20)), 60);
+      await t.pump();
+      router.go('/home');
+      await settle(t);
+      final hold = server.holds['GET workout_sessions:$memberA'] = Completer<void>();
+      router.go('/active-workout');
+      await settle(t, 5);
+      expect(find.byType(RestTimerWidget), findsOneWidget, reason: 'premise: the rest shows');
+      t.state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger)).clearSnackBars();
+      await settle(t, 3);
+      await t.tap(find.bySemanticsLabel('Skip rest, start set'));
+      await settle(t, 3);
+      hold.complete();
+      server.holds.remove('GET workout_sessions:$memberA');
+      await settle(t);
+      await finish(t);
+      final idle = completion()['idle_seconds'] as int;
+      expect(idle, greaterThanOrEqualTo(50),
+          reason: 'THE defect: the 20 s banked before the lookup replaced the 30 s');
+      expect(idle, lessThan(80));
+      await close(t);
+    });
+
+    // Review of WR-3 (P3-1): an interval is charged once per REST, whichever
+    // banner sees it — not once per banner.
+    testWidgets('an interval another banner already saw is not charged', (t) async {
+      await aTrains(t);
+      c.read(restTimerProvider.notifier).state =
+          RestTimerState(DateTime.now().subtract(const Duration(seconds: 45)), 60);
+      await t.pump();
+      await settle(t, 5);
+      expect(c.read(restTimerProvider)!.penalizedIntervals, 2, reason: 'premise');
+      final seen = t.widget<RestTimerWidget>(find.byType(RestTimerWidget)).onIntervalsSeen!;
+      expect(seen(2), isFalse, reason: 'already seen for this rest');
+      expect(seen(3), isTrue, reason: 'a new interval');
+      expect(seen(3), isFalse, reason: 'a second banner seeing it too');
+      expect(c.read(restTimerProvider)!.penalizedIntervals, 3);
+      await close(t);
+    });
+
+    testWidgets('control: a new rest after returning has its own charge', (t) async {
+      await aTrains(t);
+      await overrun(t);
+      await away(t);
+      await t.tap(find.bySemanticsLabel('Skip rest, start set'));
+      await settle(t, 3);
+      final before = charges();
+      c.read(restTimerProvider.notifier).state =
+          RestTimerState(DateTime.now().add(const Duration(milliseconds: 400)), 90);
+      await t.pump();
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 600)));
+      await t.pump(const Duration(milliseconds: 300));
+      await settle(t, 3);
+      expect(charges(), before + 1, reason: 'a different rest is charged on its own');
+      await close(t);
+    });
+
+    // Review of WR-3 (P3-3). End Workout notes the rest running when it is
+    // pressed and, if another workout is open by the time the session is
+    // closed, stops that rest only. A charge meanwhile makes the rest a new
+    // VALUE: a check by identity no longer knew it, and the ended workout's
+    // overrun kept running — and charging — over the next workout.
+    testWidgets('End, with another workout open by then: its rest charged meanwhile still stops',
+        (t) async {
+      await aTrains(t);
+      final rest = RestTimerState(DateTime.now().subtract(const Duration(seconds: 5)), 60);
+      c.read(restTimerProvider.notifier).state = rest;
+      await t.pump();
+      final hold = server.holds['PATCH workout_sessions:$memberA'] = Completer<void>();
+      await t.tap(find.bySemanticsLabel('End session'));
+      await settle(t, 5);
+      await t.tap(find.text('End Workout'));
+      await settle(t, 3);
+      // While the session is being closed: the rest is charged an interval
+      // (a new value of the same rest), and the member opens another workout.
+      final charged = chargeOvertimeInterval(
+          c.read(restTimerProvider) ?? rest).next;
+      c.read(restTimerProvider.notifier).state = charged;
+      expect(identical(c.read(restTimerProvider), rest), isFalse,
+          reason: 'premise: the rest is a new value now');
+      expect(c.read(restTimerProvider)!.isSameRest(rest), isTrue, reason: 'premise: the same rest');
+      router.go('/home');
+      await settle(t);
+      c.read(selectedWorkoutProvider.notifier).state = another('w2');
+      hold.complete();
+      await settle(t);
+      expect(server.sessions.single['status'], 'abandoned', reason: 'premise: A ended it');
+      expect(c.read(restTimerProvider), isNull,
+          reason: "THE defect: the ended workout's rest kept running over the next one");
+      await close(t);
+    });
+  });
+
+  // ── Superset and circuit cards: the RPE column follows the exercise
+  // (mission 15) ─────────────────────────────────────────────────────────────
+  // The solo card hid the RPE header for an exercise that does not track RPE,
+  // but the superset and circuit cards always drew it, over rows without one.
+  group('RPE column in grouped cards', () {
+    Workout grouped({required bool circuit}) {
+      final src = _aWorkout.exercises;
+      WorkoutExercise g(WorkoutExercise e) => WorkoutExercise(
+          instanceId: e.instanceId, exercise: e.exercise, sets: e.sets,
+          isSuperset: !circuit, supersetGroup: circuit ? null : 'A',
+          isCircuit: circuit, circuitGroup: circuit ? 'C' : null);
+      return Workout(
+          id: _aWorkout.id, title: _aWorkout.title, description: '', estimatedDuration: 20,
+          difficulty: 'x', category: 'Strength', exercises: [g(src[0]), g(src[1])]);
+    }
+
+    for (final circuit in [false, true]) {
+      final kind = circuit ? 'circuit' : 'superset';
+      testWidgets('$kind: no RPE header for exercises that do not track RPE', (t) async {
+        server.rows['custom_exercises:$memberA'] = [
+          {'supports_rpe_tracking': false, 'supports_pr_tracking': true}
+        ];
+        c.read(selectedWorkoutProvider.notifier).state = grouped(circuit: circuit);
+        await mount(t);
+        await t.tap(find.textContaining('Warmed Up'));
+        await settle(t);
+        expect(find.text('REPS'), findsWidgets, reason: 'premise: the $kind card is drawn');
+        expect(find.text('RPE'), findsNothing,
+            reason: 'THE defect: an RPE header over rows that have no RPE field');
+        await close(t);
+      });
+
+      testWidgets('$kind control: exercises that track RPE keep the header', (t) async {
+        c.read(selectedWorkoutProvider.notifier).state = grouped(circuit: circuit);
+        await mount(t);
+        await t.tap(find.textContaining('Warmed Up'));
+        await settle(t);
+        expect(find.text('RPE'), findsWidgets);
+        await close(t);
+      });
+    }
+  });
 }

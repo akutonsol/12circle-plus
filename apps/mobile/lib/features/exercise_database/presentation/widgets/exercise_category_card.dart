@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/count_label.dart';
 
 class ExerciseCategoryCard extends StatelessWidget {
   final String category;
@@ -54,7 +55,7 @@ class ExerciseCategoryCard extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             Text(
-              '$count exercises',
+              countLabel(count, 'exercise'),
               style: TextStyle(
                 color: isSelected ? AppColors.white.withValues(alpha: 0.8) : AppColors.textSecondary,
                 fontSize: 11,

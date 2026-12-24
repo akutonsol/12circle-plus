@@ -85,8 +85,29 @@ void main() {
         const ProviderScope(child: MaterialApp(home: ProgressScreen())));
     await settle(t);
     if (tab != null) {
-      await t.tap(find.text(tab));
+      // The tab bar scrolls sideways when its labels do not fit (Mission 17,
+      // UX-14): bring the tab into view, as a member would, then tap it.
+      // Mission 18 · R4-F11: the tab itself, not the first text that reads
+      // the same (`.first` would take a heading or a button of that name).
+      final inBar = find.descendant(
+          of: find.byWidgetPredicate((w) =>
+              w is Semantics &&
+              w.properties.button == true &&
+              w.properties.selected != null),
+          matching: find.text(tab));
+      expect(inBar, findsOneWidget, reason: 'premise: the $tab tab');
+      await t.ensureVisible(inBar);
+      await t.pump();
+      await t.tap(inBar);
       await settle(t);
+      final selected = t.widget<Semantics>(find
+          .ancestor(
+              of: inBar,
+              matching: find.byWidgetPredicate((w) =>
+                  w is Semantics && w.properties.selected != null))
+          .first);
+      expect(selected.properties.selected, isTrue,
+          reason: 'the $tab tab is the one shown');
     }
   }
 
@@ -113,15 +134,9 @@ void main() {
         reason: "A's body photos are on screen");
   }
 
-  Future<void> quiet(WidgetTester t) async {
-    final previous = FlutterError.onError;
-    FlutterError.onError = (d) {
-      // QAX-UI-01/02: recorded pre-existing overflows of the weight sheet.
-      if (d.exceptionAsString().contains('A RenderFlex overflowed')) return;
-      previous?.call(d);
-    };
-    addTearDown(() => FlutterError.onError = previous);
-  }
+  /// Filtered the weight sheet's QAX-UI-01/02 overflows; Mission 17 fixed
+  /// them (m17_weight_sheet_fit_test.dart), so nothing is filtered now.
+  Future<void> quiet(WidgetTester t) async {}
 
   /// The whole text is laid out, unshrunk, inside every box that clips it.
   void expectWhole(WidgetTester t, Finder text, double scale) {
@@ -725,6 +740,9 @@ void main() {
           await quiet(t);
           await open(t, tab: 'Photos', size: const Size(320, 9000));
           for (final where in ['Photos', 'Measurements']) {
+            // (UX-14: the tab bar may scroll; bring the tab into view.)
+            await t.ensureVisible(find.text(where).first);
+            await t.pump();
             await t.tap(find.text(where).first, warnIfMissed: false);
             await settle(t);
             final text = find.text(_gone);
@@ -746,6 +764,13 @@ void main() {
         addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
         await quiet(t);
         await open(t, tab: 'Photos', size: const Size(320, 9000));
+        // M24 · M23-R2-M4: the premise, checked. At 1.0x the checks below
+        // also passed with the front signed: a widget test cannot load an
+        // image, and the image's own error mark says "couldn't open" too.
+        expect(photos(t).where((u) => u.contains('$memberA/front.jpg')),
+            isEmpty, reason: 'premise: the front could not be signed');
+        expect(photos(t).where((u) => u.contains('$memberA/side.jpg')),
+            isNotEmpty, reason: 'premise: the side was signed');
         final slot = find.bySemanticsLabel("Front photo, couldn't open");
         expect(slot, findsOneWidget);
         final data = t.getSemantics(slot).getSemanticsData();

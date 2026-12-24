@@ -183,8 +183,13 @@ class InMemoryWorkoutSessionStore implements WorkoutSessionStore {
   }
 
   @override
-  Future<void> saveElapsed(String sessionId, int elapsedSeconds) async {
-    rowById(sessionId)?['elapsed_seconds'] = elapsedSeconds;
+  Future<void> saveElapsed(String sessionId, int elapsedSeconds,
+      {int? idleSeconds}) async {
+    final row = rowById(sessionId);
+    // As the production store: only while the session is in progress.
+    if (row == null || row['status'] != WorkoutSessionStatus.inProgress) return;
+    row['elapsed_seconds'] = elapsedSeconds;
+    if (idleSeconds != null) row['idle_seconds'] = idleSeconds;
   }
 
   @override

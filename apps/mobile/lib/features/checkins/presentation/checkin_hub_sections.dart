@@ -90,7 +90,8 @@ class CheckinHubSections extends ConsumerWidget {
             child: _HubAction(
               label: 'Measurements',
               primary: false,
-              onTap: () => context.go('/progress'),
+              // M17 · CN-5 · on the Measurements tab, not Weight.
+              onTap: () => context.go('/progress?tab=measurements'),
             ),
           ),
         ]),

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
 import '../../auth/domain/auth_provider.dart';
@@ -105,7 +107,12 @@ class _NotificationPreferencesScreenState
     if (!_loaded) return;
     _saving.add(field);
     final messenger = ScaffoldMessenger.of(context);
+    // M25 · I4A-02 (M19 SA-7 (b), as Personal Info): taken before the wait.
+    // [ref] is this screen's; refreshing the profile through it after Back
+    // threw, and a stored toggle was recorded as a failed save.
+    final container = ProviderScope.containerOf(context, listen: false);
     String? failure;
+    String? savedFor;
     try {
       final uid = Supabase.instance.client.auth.currentUser?.id;
       if (uid == null) throw StateError('signed out');
@@ -121,7 +128,7 @@ class _NotificationPreferencesScreenState
       if ((rows as List).isEmpty) {
         throw StateError('user_profiles update matched no row');
       }
-      ref.invalidate(currentUserProfileProvider);
+      savedFor = uid;
     } catch (e, st) {
       reportError('NotificationPreferencesScreen._saveToggle', e, st,
           {'field': field});
@@ -129,6 +136,14 @@ class _NotificationPreferencesScreenState
           '${isNetworkFailure(e) ? 'check your connection and try again.' : 'try again in a moment. If it keeps happening, contact support.'}';
     }
     _saving.remove(field);
+    // The toggle WAS stored: the profile is read again for the member who
+    // saved, open screen or not. An account change disposes this container
+    // and its tree: nothing of theirs is refreshed then. M25 · FIX5: back as
+    // the same member (A -> B -> A), their generation's container now.
+    if (savedFor != null) {
+      refreshForAccount(container, savedFor,
+          (c) => c.invalidate(currentUserProfileProvider));
+    }
     if (!mounted) return;
     if (failure == null) {
       setState(() {}); // the toggle takes taps again
@@ -186,11 +201,15 @@ class _NotificationPreferencesScreenState
           decoration: const BoxDecoration(
             color: Color(0x99201F20),
             border: Border(bottom: BorderSide(color: Color(0x1A4B444F)))),
-          child: SizedBox(height: 56, child: Row(children: [
+          // M17 · UX-51: at least 56 high, and taller when the title wraps at
+          // large text (a fixed 56 cut a wrapped title off).
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 56),
+            child: Row(children: [
             IconButton(
               icon: const Icon(Icons.arrow_back_ios_new, color: _pri, size: 20),
               tooltip: 'Back',
-              onPressed: () => Navigator.of(context).pop()),
+              onPressed: () => Navigator.of(context).canPop() ? Navigator.of(context).pop() : context.go('/settings')),
             const Expanded(child: Center(child: Text('NOTIFICATIONS',
               style: TextStyle(color: _pri, fontSize: 16,
                 fontWeight: FontWeight.w800, letterSpacing: 2)))),
@@ -224,8 +243,10 @@ class _NotificationPreferencesScreenState
                   SizedBox(width: 14, height: 14,
                     child: CircularProgressIndicator(color: _pri, strokeWidth: 2)),
                   SizedBox(width: 10),
-                  Text('Loading your notification settings…',
-                    style: TextStyle(color: _out, fontSize: 12)),
+                  // M17 · UX-19: wraps (unbounded, it overflowed).
+                  Flexible(
+                    child: Text('Loading your notification settings…',
+                      style: TextStyle(color: _out, fontSize: 12))),
                 ])),
               const SizedBox(height: 20),
             ],
@@ -396,7 +417,7 @@ class _NotificationPreferencesScreenState
       // while its own save is in flight (dimmed): one save per field.
       Opacity(
         opacity: _saving.contains(field) ? 0.5 : 1,
-        child: _PurpleToggle(value: value, onChanged: (v) {
+        child: _PurpleToggle(label: title, value: value, onChanged: (v) {
           if (!_loaded ||
               _loadedFor != Supabase.instance.client.auth.currentUser?.id ||
               _saving.contains(field)) {
@@ -408,14 +429,27 @@ class _NotificationPreferencesScreenState
 }
 
 class _PurpleToggle extends StatelessWidget {
+  final String label;
   final bool value;
   final ValueChanged<bool> onChanged;
-  const _PurpleToggle({required this.value, required this.onChanged});
+  const _PurpleToggle(
+      {required this.label, required this.value, required this.onChanged});
 
+  // M17 · UX-54: a bare GestureDetector was a nameless, stateless 48×26 tap
+  // target to a screen reader. Now a switch named by its setting's title
+  // (already on screen), with its state; `excludeSemantics` drops the
+  // child's tap, so the press is declared here. The tap area is 44 tall
+  // around the unchanged 48×26 track.
   @override
-  Widget build(BuildContext context) => GestureDetector(
+  Widget build(BuildContext context) => Semantics(
+    toggled: value,
+    label: label,
+    excludeSemantics: true,
     onTap: () => onChanged(!value),
-    child: AnimatedContainer(
+    child: GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTap: () => onChanged(!value),
+    child: SizedBox(height: 44, child: Center(child: AnimatedContainer(
       duration: const Duration(milliseconds: 250),
       width: 48, height: 26,
       decoration: BoxDecoration(
@@ -433,5 +467,5 @@ class _PurpleToggle extends StatelessWidget {
           width: 20, height: 20,
           decoration: const BoxDecoration(
             shape: BoxShape.circle, color: Colors.white,
-            boxShadow: [BoxShadow(color: Colors.black26, blurRadius: 4)])))));
+            boxShadow: [BoxShadow(color: Colors.black26, blurRadius: 4)]))))))));
 }

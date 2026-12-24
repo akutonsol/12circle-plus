@@ -97,7 +97,8 @@ class _Store extends Fake implements WorkoutSessionStore {
   @override
   Future<void> abandonSessions(Iterable<String> sessionIds) async {}
   @override
-  Future<void> saveElapsed(String sessionId, int elapsedSeconds) async => saved.add(elapsedSeconds);
+  Future<void> saveElapsed(String sessionId, int elapsedSeconds, {int? idleSeconds}) async =>
+      saved.add(elapsedSeconds);
   @override
   Future<void> acknowledgeWarmup(String sessionId) async {}
   @override

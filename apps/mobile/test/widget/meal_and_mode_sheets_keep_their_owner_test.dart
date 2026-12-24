@@ -178,13 +178,60 @@ void main() {
       final found =
           t.widget<BarcodeScanView>(find.byType(BarcodeScanView)).onFound;
       await switchTo(t, memberB);
-      found({'name': "A's bar", 'calories': 100.0});
+      // M18 · T-1 (review of R6-F3): the REAL parent answers "not taken", so
+      // the scanner scans again instead of waiting for ever.
+      expect(found({'name': "A's bar", 'calories': 100.0}), isFalse,
+          reason: 'ignored, so not taken: the scanner would freeze');
       await settle(t);
       expect(asB(), isEmpty);
       expect(server.writes(), isEmpty);
       expect(origins(), ['AddMealSheet.identity'],
           reason: 'it went on to the service');
       expect(find.byType(BarcodeScanView), findsNothing);
+      await close(t);
+    });
+
+    testWidgets(
+        'M18 · T-1: a barcode found while a meal is being saved is not '
+        'taken (the scanner scans again) and does not replace the meal',
+        (t) async {
+      await open(t, mode: 'barcode');
+      final found =
+          t.widget<BarcodeScanView>(find.byType(BarcodeScanView)).onFound;
+      final hold =
+          server.holds['POST nutrition_logs:$memberA'] = Completer<void>();
+      expect(
+          found({
+            'name': "A's curry",
+            'calories': 1.0,
+            'protein': 0.0,
+            'carbs': 0.0,
+            'fat': 0.0,
+          }),
+          isTrue,
+          reason: 'premise: a whole product is taken');
+      await settle(t, 2);
+      await t.tap(find.text("Log A's curry"));
+      await settle(t, 2);
+      expect(server.writes('nutrition_logs'), hasLength(1),
+          reason: 'premise: the save is in flight');
+      expect(
+          found({
+            'name': 'Second bar',
+            'calories': 2.0,
+            'protein': 0.0,
+            'carbs': 0.0,
+            'fat': 0.0,
+          }),
+          isFalse,
+          reason: 'ignored while saving, so not taken: the scanner would '
+              'freeze');
+      hold.complete();
+      await settle(t);
+      expect(server.writes('nutrition_logs'), hasLength(1),
+          reason: 'the second product was not logged');
+      expect(server.writes('nutrition_logs').single.body.toString(),
+          contains("A's curry"));
       await close(t);
     });
 
@@ -421,6 +468,10 @@ void main() {
               'name': "A's curry", 'calories': 1.0, 'protein': 0.0,
               'carbs': 0.0, 'fat': 0.0,
             });
+            // M15: per 100 g, it is picked as a search result is, and logged
+            // by Log — not on the scan.
+            await settle(t, 2);
+            await t.tap(find.text("Log A's curry"));
         }
         await settle(t, 2);
         return hold;

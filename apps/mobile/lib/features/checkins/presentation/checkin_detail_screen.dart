@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/widgets/named_icon_button.dart';
+import '../../../core/widgets/spread_wrap.dart';
 import '../data/models/checkin_model.dart';
 import '../domain/checkin_hub.dart';
 import '../domain/checkin_provider.dart';
@@ -144,17 +145,21 @@ class _Detail extends ConsumerWidget {
               for (var i = 0; i < answers.length; i++)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 13),
-                  child: Row(children: [
-                    Expanded(
-                      child: Text(answers[i].label,
+                  // M17 · UX-26: the value wraps under its label when the two
+                  // do not fit on one line.
+                  child: SpreadWrap(
+                    spacing: 12,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(answers[i].label,
                           style: const TextStyle(color: _onSurfV, fontSize: 14)),
-                    ),
-                    Text(answers[i].value,
-                        style: const TextStyle(
-                            color: _onSurf,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700)),
-                  ]),
+                      Text(answers[i].value,
+                          style: const TextStyle(
+                              color: _onSurf,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700)),
+                    ],
+                  ),
                 ),
             ]),
           ),
@@ -189,21 +194,26 @@ class _Detail extends ConsumerWidget {
               border: Border.all(color: _brand.withValues(alpha: 0.35)),
             ),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                Semantics(
-                  header: true,
-                  container: true,
-                  child: Text(named ? coach : 'Your coach',
-                      style: const TextStyle(
-                          color: _onSurf,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700)),
-                ),
-                const Spacer(),
-                Text(_repliedLine(feedback.reviewedAt),
-                    style: TextStyle(
-                        color: _onSurfV.withValues(alpha: 0.7), fontSize: 12)),
-              ]),
+              // M17 · UX-26: a long name, or large text, wraps instead of
+              // overflowing.
+              SpreadWrap(
+                spacing: 12,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Semantics(
+                    header: true,
+                    container: true,
+                    child: Text(named ? coach : 'Your coach',
+                        style: const TextStyle(
+                            color: _onSurf,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700)),
+                  ),
+                  Text(_repliedLine(feedback.reviewedAt),
+                      style: TextStyle(
+                          color: _onSurfV.withValues(alpha: 0.7), fontSize: 12)),
+                ],
+              ),
               const SizedBox(height: 10),
               Text(feedback.message,
                   style:

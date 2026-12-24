@@ -1,5 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/utils/read_all_rows.dart';
+
 /// Coach revenue analytics, computed from the recorded payout split on
 /// payments (one-time) + active subscriptions (recurring). Amounts in dollars.
 class CoachRevenueService {
@@ -12,21 +14,31 @@ class CoachRevenueService {
     // _empty; }` (every figure zero), so a coach on a bad connection read
     // "Lifetime 0" and "Active subscribers 0" as fact.
     {
-      final payments = List<Map<String, dynamic>>.from(await _db
+      // M24 · PS-I4-03 · every paid payment, page by page: one request is
+      // answered with at most `max_rows` (1000) rows, unordered, so past 1000
+      // Lifetime and the split were short and "This month" could lose the
+      // very payments it counts. `id` is read and ordered last (readAllRows).
+      final payments = await readAllRows(() => _db
           .from('payments')
-          .select('coach_payout, client_source, status, created_at')
+          .select('id, coach_payout, client_source, status, created_at')
           .eq('coach_id', coachId)
-          .eq('status', 'paid'));
-      final subs = List<Map<String, dynamic>>.from(await _db
+          .eq('status', 'paid')
+          .order('id', ascending: true));
+      // M25 · PS-X2-F2 · active subscriptions and session credits are paged
+      // the same way: one request stopped at 1000 rows, so "Active
+      // subscribers", MRR and "Active packages" counted an arbitrary 1000.
+      final subs = await readAllRows(() => _db
           .from('subscriptions')
-          .select('coach_payout, client_source, status')
+          .select('id, coach_payout, client_source, status')
           .eq('coach_id', coachId)
-          .inFilter('status', ['active', 'trialing']));
+          .inFilter('status', ['active', 'trialing'])
+          .order('id', ascending: true));
       // Active packages: session credits the coach is still drawing down.
-      final credits = List<Map<String, dynamic>>.from(await _db
+      final credits = await readAllRows(() => _db
           .from('client_session_credits')
-          .select('sessions_total, sessions_used')
-          .eq('coach_id', coachId));
+          .select('id, sessions_total, sessions_used')
+          .eq('coach_id', coachId)
+          .order('id', ascending: true));
       final activePackages = credits.where((c) =>
           ((c['sessions_used'] as num?)?.toInt() ?? 0) <
           ((c['sessions_total'] as num?)?.toInt() ?? 0)).length;

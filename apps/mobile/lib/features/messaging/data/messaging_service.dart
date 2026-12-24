@@ -83,6 +83,12 @@ class MessagingService {
   }
 
   /// For a CLIENT: finds or creates a conversation with the first available coach.
+  ///
+  /// Null means there is no conversation to have: nobody signed in, no active
+  /// coach (a coach's own account has none), or the account changed meanwhile.
+  /// A failed read or RPC is recorded and **propagates** (M23 · D-08): as null
+  /// it was "no coach", and /chat said a connection problem — with a Try again
+  /// that could never succeed — to a member who simply has no coach.
   Future<String?> getOrCreateClientCoachConversation() async {
     final userId = supabase.auth.currentUser?.id;
     if (userId == null) return null;
@@ -104,10 +110,19 @@ class MessagingService {
         // it would open a thread between the NEW account and this coach.
         throw StateError('conversation not opened: the signed-in account changed');
       }
-      return getOrCreateConversationWith(coachId);
+      // The arbiter itself, not [getOrCreateConversationWith]: that one
+      // answered a failed RPC with null (until M24-NF-GH-4), which here would
+      // read as "no coach", and it records under its own name.
+      final id = await _getOrCreateConversation(coachId);
+      if (!_stillSignedIn(userId)) {
+        throw StateError('conversation not handed over: the signed-in account changed');
+      }
+      return id;
     } catch (e) {
       reportError('MessagingService.getOrCreateClientCoachConversation', e);
-      return null;
+      // Another account is signed in now: nothing is this one's to show.
+      if (!_stillSignedIn(userId)) return null;
+      rethrow;
     }
   }
 
@@ -121,6 +136,13 @@ class MessagingService {
   /// and split the message history in half with no error anywhere (I-NOT-05).
   /// `get_or_create_conversation` (migration 131) does both under the unique
   /// participant-pair index, so a race resolves to one id instead of two rows.
+  ///
+  /// Null means nobody is signed in, or the account changed meanwhile. A
+  /// failed RPC is recorded and **propagates**, as in
+  /// [getOrCreateClientCoachConversation] (M23 · D-08). M24 · M24-NF-GH-4: as
+  /// null, ChatScreen read it as "no conversation" and recorded the same
+  /// failure a second time; it shows a thrown lookup as its failure state
+  /// without recording it again (MS-F10).
   Future<String?> getOrCreateConversationWith(String otherUserId) async {
     final userId = supabase.auth.currentUser?.id;
     if (userId == null) return null;
@@ -132,7 +154,9 @@ class MessagingService {
       return id;
     } catch (e) {
       reportError('MessagingService.getOrCreateConversationWith', e);
-      return null;
+      // Another account is signed in now: nothing is this one's to show.
+      if (!_stillSignedIn(userId)) return null;
+      rethrow;
     }
   }
 
@@ -299,11 +323,16 @@ class MessagingService {
     final userId = supabase.auth.currentUser?.id;
     if (userId == null) return;
     try {
+      // M22 · D-03: only what is still unread. Every one of the other
+      // person's messages was rewritten (read or not) on each open and each
+      // live emission with an unread message: same end state, up to a whole
+      // history of writes, each a realtime event back to both open chats.
       await supabase
           .from('messages')
           .update({'is_read': true})
           .eq('conversation_id', conversationId)
-          .neq('sender_id', userId);
+          .neq('sender_id', userId)
+          .eq('is_read', false);
     } catch (e) {
       reportError('MessagingService.markAsRead', e);
     }

@@ -80,9 +80,22 @@ class CoachNoteService {
     }
   }
 
+  /// Throws when no note was deleted: nobody signed in, or no row removed.
+  /// (M26 · FOLLOW2 · W1-R-1: a delete of none answers like a delete of one
+  /// unless the row is asked for, and was taken as done.)
   Future<void> deleteNote(String id) async {
     final coachId = _uid;
-    if (coachId == null) return;
-    await _db.from('coach_notes').delete().eq('id', id).eq('coach_id', coachId);
+    if (coachId == null) {
+      throw StateError('the note was not deleted: nobody is signed in');
+    }
+    final rows = await _db
+        .from('coach_notes')
+        .delete()
+        .eq('id', id)
+        .eq('coach_id', coachId)
+        .select('id');
+    if (rows.isEmpty) {
+      throw StateError('the note was not deleted: no row was removed');
+    }
   }
 }

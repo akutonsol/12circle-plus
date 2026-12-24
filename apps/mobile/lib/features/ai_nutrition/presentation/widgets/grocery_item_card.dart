@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/spread_wrap.dart';
 import '../../domain/grocery_list.dart';
 
 /// FIT-095 · one category of the built list.
@@ -68,18 +69,28 @@ class _GroceryItemCardState extends State<GroceryItemCard> {
                     color: AppColors.purple, size: 16),
               ),
               const SizedBox(width: 8),
-              Text(
-                widget.category,
-                style: const TextStyle(
-                    color: AppColors.white,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600),
-              ),
-              const Spacer(),
-              Text(
-                groceryProgress(_checkedCount, widget.items.length),
-                style: const TextStyle(
-                    color: AppColors.textTertiary, fontSize: 12),
+              // Mission 17 · UX-46: the name and a Spacer before the count
+              // overflowed for a long name; the count goes under it when both
+              // do not fit.
+              Expanded(
+                child: SpreadWrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  children: [
+                    Text(
+                      widget.category,
+                      style: const TextStyle(
+                          color: AppColors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      groceryProgress(_checkedCount, widget.items.length),
+                      style: const TextStyle(
+                          color: AppColors.textTertiary, fontSize: 12),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),

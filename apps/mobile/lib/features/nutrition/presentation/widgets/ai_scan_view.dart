@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show PlatformException;
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show Supabase;
 import '../../../../core/observability/app_failure.dart';
+import '../../../../core/utils/finite_number.dart';
 import '../../../workout/presentation/widgets/section_load_failure.dart';
 import '../../data/nutrition_service.dart';
 
@@ -195,20 +196,26 @@ class _AiScanViewState extends State<AiScanView> {
   }
 
   _Estimate _parse(Map<String, dynamic> r) {
-    double? d(dynamic v) => (v as num?)?.toDouble();
+    // M25 · NUM-08: the model's JSON is unchecked. A number sent as a string
+    // ("640") is that number; anything else ("high", "NaN") is that value
+    // missing (recorded), which the estimate already asks for. `as num?`
+    // threw, and the whole scan was lost.
+    double? d(dynamic v, String field) =>
+        finiteNumberOrNull(v, 'analyze-food-image.$field');
     final rawItems = (r['items'] as List?) ?? const [];
     final estimate = _Estimate(
       name: (r['name'] as String?)?.trim().isNotEmpty == true
           ? r['name'] as String : 'Scanned meal',
-      calories: d(r['calories']),
-      protein: d(r['protein_g']),
-      carbs: d(r['carbs_g']),
-      fat: d(r['fat_g']),
-      confidence: (r['confidence'] as num?)?.toInt(),
+      calories: d(r['calories'], 'calories'),
+      protein: d(r['protein_g'], 'protein_g'),
+      carbs: d(r['carbs_g'], 'carbs_g'),
+      fat: d(r['fat_g'], 'fat_g'),
+      confidence: d(r['confidence'], 'confidence')?.toInt(),
       items: rawItems.whereType<Map>().map((m) => ScanItem(
         name: (m['name'] as String?) ?? 'Item',
-        calories: d(m['calories']), protein: d(m['protein_g']),
-        carbs: d(m['carbs_g']), fat: d(m['fat_g']),
+        calories: d(m['calories'], 'items.calories'),
+        protein: d(m['protein_g'], 'items.protein_g'),
+        carbs: d(m['carbs_g'], 'items.carbs_g'), fat: d(m['fat_g'], 'items.fat_g'),
       )).toList(),
     );
     final missing = estimate.missing;

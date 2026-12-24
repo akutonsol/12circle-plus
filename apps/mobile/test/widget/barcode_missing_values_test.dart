@@ -210,7 +210,7 @@ void main() {
     });
 
     testWidgets('Scan again: a new scanner, and the next whole product is '
-        'logged', (t) async {
+        'picked, and logged by Log (M15)', (t) async {
       await open(t);
       await scan(t, {'name': 'Granola', ..._whole, 'fat': null});
       expect(find.byType(BarcodeScanView), findsNothing);
@@ -219,6 +219,10 @@ void main() {
       expect(find.byType(BarcodeScanView), findsOneWidget);
       expect(find.textContaining("Couldn't read"), findsNothing);
       await scan(t, {'name': 'Oats', ..._whole});
+      // M15: per 100 g, picked like a search result, not logged on the scan.
+      expect(meals(), isEmpty);
+      await t.tap(find.text('Log Oats'));
+      await settle(t);
       expect(meals().single.row['food_name'], 'Oats');
       await close(t);
     });
@@ -279,13 +283,17 @@ void main() {
       });
     }
 
-    testWidgets('POSITIVE CONTROL: a whole product is logged as before, after a '
-        'token refresh, and its real 0s stay 0', (t) async {
+    testWidgets('POSITIVE CONTROL: a whole product is logged (by Log, M15), '
+        'after a token refresh, and its real 0s stay 0', (t) async {
       await open(t);
       await t.runAsync(refreshSession);
       await scan(t, {
         'name': 'Cola Zero', 'calories': 0, 'protein': 0, 'carbs': 0, 'fat': 0,
       });
+      // M15: its values are per 100 g; it is picked, and Log logs it.
+      expect(meals(), isEmpty);
+      await t.tap(find.text('Log Cola Zero'));
+      await settle(t);
       final meal = meals().single;
       expect(
           (meal.who, meal.row['food_name'], meal.row['calories'],

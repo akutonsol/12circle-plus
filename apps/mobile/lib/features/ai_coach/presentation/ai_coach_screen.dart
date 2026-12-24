@@ -1,13 +1,28 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
+import '../../../core/identity/landed_writes.dart';
 import '../domain/coach_surface.dart';
 import 'widgets/coach_surface_tabs.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import '../data/ai_coach_service.dart';
 import '../../coach/data/coach_relationship_service.dart' show AccountChangedError;
 import '../../auth/domain/auth_provider.dart';
 import '../../dashboard/domain/still_reading.dart';
+import '../../../core/widgets/named_icon_button.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
+import '../../../core/utils/finite_number.dart';
+
+/// M25 · NUM-08: an AI answer's field read as a number. The model's JSON is
+/// stored and passed on unchecked, and `as num?` threw on a field sent as a
+/// string ("+5", "450", "high"), losing the card. A finite number is itself
+/// (an int stays an int, so a printed value is unchanged); anything else goes
+/// through [finiteNumberOrNull]: a numeric string is its number, the rest is
+/// missing (recorded), which each site already handles.
+num? _aiNum(Object? v, String what) =>
+    v is num && v.isFinite ? v : finiteNumberOrNull(v, what);
 
 /// R-RM2-02 · what each card does with [AICoachService.generate]'s outcome.
 /// The service now tells a failure from an answer (an empty result `{}` is an
@@ -198,6 +213,12 @@ class _AICoachScreenState extends ConsumerState<_AICoachBody> {
         'Sorry, I\'m having trouble connecting right now. Please try again in a moment.',
         isUser: false,
       )));
+      // M23 · H-13: give the text back, unless the member has already started
+      // something else (as the coach chat does, chat_screen.dart).
+      if (_ctrl.text.isEmpty) {
+        _ctrl.value = TextEditingValue(
+            text: text, selection: TextSelection.collapsed(offset: text.length));
+      }
     } finally {
       if (mounted && !accountLeft(widget.owner)) setState(() => _loading = false);
       _scrollToBottom();
@@ -233,7 +254,13 @@ class _AICoachScreenState extends ConsumerState<_AICoachBody> {
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios_new_rounded, color: _wht, size: 20),
           tooltip: 'Back',
-          onPressed: () => Navigator.pop(context),
+          // M19 · AJ-5: the AI-Guided paths open this with `context.go`, so
+          // nothing may be under it and a bare pop removed the last page.
+          // The codebase's idiom (core/widgets/back_leading.dart): pop when
+          // there is a page to return to, otherwise go Home.
+          onPressed: () => Navigator.of(context).canPop()
+              ? Navigator.of(context).pop()
+              : GoRouter.of(context).go('/home'),
         ),
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('AI Coach', style: TextStyle(color: _wht, fontSize: 17, fontWeight: FontWeight.w700)),
@@ -277,7 +304,9 @@ class _AICoachScreenState extends ConsumerState<_AICoachBody> {
               children: [AICoachMode.nutrition, AICoachMode.workout, AICoachMode.general]
                 .map((m) => Padding(
                   padding: const EdgeInsets.only(right: 8),
-                  child: GestureDetector(
+                  // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+                  // of several); its name stays the drawn text.
+                  child: MergeSemantics(child: Semantics(button: true, selected: _mode == m, inMutuallyExclusiveGroup: true, child: GestureDetector(
                     onTap: () => _setMode(m),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 200),
@@ -290,7 +319,7 @@ class _AICoachScreenState extends ConsumerState<_AICoachBody> {
                       child: Text('${m.emoji} ${m.label}',
                         style: TextStyle(color: _mode == m ? _wht : _mut, fontSize: 12, fontWeight: FontWeight.w600)),
                     ),
-                  ),
+                  ))),
                 )).toList(),
             ),
           ),
@@ -367,7 +396,9 @@ class _AICoachScreenState extends ConsumerState<_AICoachBody> {
               ),
             ),
             const SizedBox(width: 10),
-            GestureDetector(
+            // M17 · UX-40: named "Send", as the chat's (FIT-026).
+            NamedIconButton(
+              label: 'Send',
               onTap: _send,
               child: Container(
                 width: 44, height: 44,
@@ -617,7 +648,8 @@ class _DailyInsightCardState extends State<_DailyInsightCard> {
   @override
   Widget build(BuildContext context) {
     final data = (_insight?['data'] as Map?) ?? const {};
-    final delta = (data['intensity_delta'] as num?)?.round() ?? 0;
+    final delta = _aiNum(data['intensity_delta'],
+            'ai_insights.data.intensity_delta ${_insight?['id']}')?.round() ?? 0;
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       padding: const EdgeInsets.all(16),
@@ -672,13 +704,17 @@ class _DailyInsightCardState extends State<_DailyInsightCard> {
                 color: delta < 0 ? const Color(0xFFF59E0B) : _C2.green),
             if (data['confidence'] != null)
               _chip(Icons.verified_rounded, 'Confidence ${data['confidence']}%',
-                color: ((data['confidence'] as num?) ?? 0) < 50 ? const Color(0xFFF59E0B) : _C2.green),
+                color: (_aiNum(data['confidence'],
+                            'ai_insights.data.confidence ${_insight?['id']}') ?? 0) < 50
+                    ? const Color(0xFFF59E0B) : _C2.green),
           ]),
           if (data['nutrition_note'] != null) _noteRow(Icons.restaurant_rounded, data['nutrition_note'].toString()),
           if (data['recovery_note'] != null) _noteRow(Icons.self_improvement_rounded, data['recovery_note'].toString()),
           const SizedBox(height: 4),
+          // M18 AW-4: dead while generating (a second tap sent a second
+          // engine call, and the last answer won). Same on every card below.
           GestureDetector(
-            onTap: _generate,
+            onTap: _loading ? null : _generate,
             child: const Padding(
               padding: EdgeInsets.only(top: 6),
               child: Text('↻ Refresh brief', style: TextStyle(color: _pri, fontSize: 12, fontWeight: FontWeight.w600))),
@@ -799,7 +835,8 @@ class _WeeklyReviewCardState extends State<_WeeklyReviewCard> {
   Widget build(BuildContext context) {
     final m = (_review?['metrics'] as Map?) ?? const {};
     final done = m['workouts_completed'], planned = m['workouts_planned'];
-    final wt = (m['weight_change'] as num?);
+    final wt = _aiNum(m['weight_change'],
+        'ai_reviews.metrics.weight_change ${_review?['id']}');
     return _coachCard(
       icon: Icons.calendar_month_rounded, label: 'WEEKLY REVIEW',
       trailing: _loading && _loadError == null ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: _pri)) : null,
@@ -831,7 +868,7 @@ class _WeeklyReviewCardState extends State<_WeeklyReviewCard> {
                       Expanded(child: Text('Next week: ${m['next_week_focus']}',
                         style: const TextStyle(color: _mut, fontSize: 12, height: 1.4))),
                     ])),
-                  GestureDetector(onTap: _generate, child: const Padding(
+                  GestureDetector(onTap: _loading ? null : _generate, child: const Padding(
                     padding: EdgeInsets.only(top: 8),
                     child: Text('↻ New review', style: TextStyle(color: _pri, fontSize: 12, fontWeight: FontWeight.w600)))),
                 ]),
@@ -884,9 +921,11 @@ class _GoalPredictionCardState extends State<_GoalPredictionCard> {
 
   @override
   Widget build(BuildContext context) {
-    final pace = (_pred?['current_pace'] as num?);
+    final pace = _aiNum(_pred?['current_pace'],
+        'ai_goal_predictions.current_pace ${_pred?['id']}');
     final date = _pred?['projected_date']?.toString();
-    final conf = (_pred?['confidence'] as num?)?.round();
+    final conf = _aiNum(_pred?['confidence'],
+        'ai_goal_predictions.confidence ${_pred?['id']}')?.round();
     return _coachCard(
       icon: Icons.insights_rounded, label: 'GOAL PREDICTION',
       trailing: _loading && _loadError == null ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: _pri)) : null,
@@ -920,7 +959,7 @@ class _GoalPredictionCardState extends State<_GoalPredictionCard> {
                     style: const TextStyle(color: _mut, fontSize: 13, height: 1.5)),
                   if (conf != null) Padding(padding: const EdgeInsets.only(top: 8),
                     child: Text('Confidence: $conf%', style: const TextStyle(color: _pri, fontSize: 11, fontWeight: FontWeight.w600))),
-                  GestureDetector(onTap: _generate, child: const Padding(
+                  GestureDetector(onTap: _loading ? null : _generate, child: const Padding(
                     padding: EdgeInsets.only(top: 8),
                     child: Text('↻ Re-predict', style: TextStyle(color: _pri, fontSize: 12, fontWeight: FontWeight.w600)))),
                 ]),
@@ -990,18 +1029,18 @@ class _MealIdeasCardState extends State<_MealIdeasCard> {
                 Row(children: [
                   Expanded(child: Text(m['name']?.toString() ?? '',
                     style: const TextStyle(color: _wht, fontSize: 14, fontWeight: FontWeight.w700))),
-                  Text('${(m['calories'] as num?)?.round() ?? 0} kcal',
+                  Text('${_aiNum(m['calories'], 'ai_insights.data.meals.calories')?.round() ?? 0} kcal',
                     style: const TextStyle(color: _C2.green, fontSize: 12, fontWeight: FontWeight.w700)),
                 ]),
                 const SizedBox(height: 2),
-                Text('P ${(m['protein_g'] as num?)?.round() ?? 0}g · '
-                     'C ${(m['carbs_g'] as num?)?.round() ?? 0}g · '
-                     'F ${(m['fat_g'] as num?)?.round() ?? 0}g',
+                Text('P ${_aiNum(m['protein_g'], 'ai_insights.data.meals.protein_g')?.round() ?? 0}g · '
+                     'C ${_aiNum(m['carbs_g'], 'ai_insights.data.meals.carbs_g')?.round() ?? 0}g · '
+                     'F ${_aiNum(m['fat_g'], 'ai_insights.data.meals.fat_g')?.round() ?? 0}g',
                   style: const TextStyle(color: _mut, fontSize: 11)),
                 if (m['note'] != null) Text(m['note'].toString(),
                   style: const TextStyle(color: _mut, fontSize: 11, height: 1.3)),
               ]))),
-            GestureDetector(onTap: _gen, child: const Padding(padding: EdgeInsets.only(top: 2),
+            GestureDetector(onTap: _loading ? null : _gen, child: const Padding(padding: EdgeInsets.only(top: 2),
               child: Text('↻ New ideas', style: TextStyle(color: _pri, fontSize: 12, fontWeight: FontWeight.w600)))),
           ]),
   );
@@ -1059,7 +1098,7 @@ class _ProgressInsightCardState extends State<_ProgressInsightCard> {
             Text(_it!['title']?.toString() ?? '', style: const TextStyle(color: _C2_green, fontSize: 16, fontWeight: FontWeight.w800)),
             const SizedBox(height: 6),
             Text(_it!['body']?.toString() ?? '', style: const TextStyle(color: _mut, fontSize: 13, height: 1.5)),
-            GestureDetector(onTap: _gen, child: const Padding(padding: EdgeInsets.only(top: 8),
+            GestureDetector(onTap: _loading ? null : _gen, child: const Padding(padding: EdgeInsets.only(top: 8),
               child: Text('↻ Refresh', style: TextStyle(color: _pri, fontSize: 12, fontWeight: FontWeight.w600)))),
           ]),
   );
@@ -1124,19 +1163,19 @@ class _RiskCardState extends State<_RiskCard> {
           : _it == null ? const SizedBox.shrink()
           : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                _riskStat('Plateau', d['plateau_risk']),
-                _riskStat('Drop-off', d['churn_risk']),
-                _riskStat('Injury', d['injury_risk']),
+                _riskStat('Plateau', d, 'plateau_risk'),
+                _riskStat('Drop-off', d, 'churn_risk'),
+                _riskStat('Injury', d, 'injury_risk'),
               ]),
               const SizedBox(height: 12),
               Text(_it!['body']?.toString() ?? '', style: const TextStyle(color: _mut, fontSize: 13, height: 1.5)),
-              GestureDetector(onTap: _gen, child: const Padding(padding: EdgeInsets.only(top: 8),
+              GestureDetector(onTap: _loading ? null : _gen, child: const Padding(padding: EdgeInsets.only(top: 8),
                 child: Text('↻ Re-assess', style: TextStyle(color: _pri, fontSize: 12, fontWeight: FontWeight.w600)))),
             ]),
     );
   }
-  Widget _riskStat(String label, dynamic v) {
-    final n = (v as num?)?.round() ?? 0;
+  Widget _riskStat(String label, Map d, String field) {
+    final n = _aiNum(d[field], 'ai_insights.data.$field ${_it?['id']}')?.round() ?? 0;
     final c = _riskColor(n);
     return Column(children: [
       Text('$n%', style: TextStyle(color: c, fontSize: 20, fontWeight: FontWeight.w800)),
@@ -1170,30 +1209,67 @@ class _CoachPersonaCardState extends State<_CoachPersonaCard> {
   /// one tap would otherwise save a default over the persona they chose.
   Object? _loadError;
 
-  @override void initState() { super.initState(); _load(); }
+  /// M27 · D-02: a style saved by another copy of this card is read again
+  /// when it lands (that copy may be gone: closed, or an account switch
+  /// A -> B -> A).
+  late final StreamSubscription<void> _landed;
+
+  /// M27 · D-02: numbers the reads; only the latest one's answer is applied.
+  int _reads = 0;
+
+  @override void initState() {
+    super.initState();
+    _load();
+    _landed = onLanded(LandedData.aiCoachPersona, () {
+      if (!mounted) return;
+      // REVIEW_B2 F2: not while this card's own save is out (a read answered
+      // before that save commits would be shown over it): read after it.
+      if (_saving) { _readAfterSave = true; } else { _load(); }
+    }, self: this);
+  }
+  @override void dispose() { _landed.cancel(); super.dispose(); }
   void _retry() {
     if (_loading) return;
     setState(() => _loading = true);
     _load();
   }
   Future<void> _load() async {
+    final read = ++_reads;
+    _readsOut++;
     try {
       final p = await _svc.getPersona();
-      if (mounted && !accountLeft(widget.owner)) setState(() { _style = (p['style']?.toString() ?? 'motivational'); _loadError = null; _loading = false; });
+      if (mounted && read == _reads && !accountLeft(widget.owner)) setState(() { _style = (p['style']?.toString() ?? 'motivational'); _loadError = null; _loading = false; });
     } catch (e) {
-      if (mounted && !accountLeft(widget.owner)) setState(() { _loadError = e; _loading = false; });
+      if (mounted && read == _reads && !accountLeft(widget.owner)) setState(() { _loadError = e; _loading = false; });
+    } finally {
+      _readsOut--;
     }
   }
   /// A style save is in flight.
   bool _saving = false;
+
+  /// M27 · REVIEW_B2 F2: reads started and not yet answered.
+  int _readsOut = 0;
+
+  /// M27 · REVIEW_B2 F2: a read was asked for, or dropped, while this card's
+  /// own save was out; it is made once that save is answered.
+  bool _readAfterSave = false;
   Future<void> _select(String style, String tone) async {
     final previous = _style;
     setState(() { _style = style; _saving = true; });
+    // REVIEW_B2 F2: a read still out may predate this save, and its answer
+    // would be shown over it: it is dropped, and read again after the save.
+    if (_readsOut > 0) { _reads++; _readAfterSave = true; }
+    final owner = signedInUid();
     final r = await changeCoachStyle(_svc, style: style, tone: tone);
+    // M27 · D-02: other copies read the saved style; this one shows it below.
+    if (r.saved) sayLanded(LandedData.aiCoachPersona, owner, from: this);
     if (!mounted || accountLeft(widget.owner)) return;
     // A style that was not saved is not shown as chosen.
     setState(() { if (!r.saved) _style = previous; _saving = false; });
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: OwnedText(r.message, owner: widget.owner)));
+    // REVIEW_B2 F2: what landed while the save was out is read now.
+    if (_readAfterSave) { _readAfterSave = false; _load(); }
   }
 
   @override
@@ -1260,18 +1336,32 @@ class _CoachingMemoryCardState extends State<_CoachingMemoryCard> {
   /// health facts the coach keeps (injuries included) are gone.
   Object? _loadError;
 
-  @override void initState() { super.initState(); _load(); }
+  /// M27 · D-02: an add or delete answered to another copy of this card is
+  /// read again when it lands (that copy may be gone: closed, or an account
+  /// switch A -> B -> A).
+  late final StreamSubscription<void> _landed;
+
+  /// M27 · D-02: numbers the reads; only the latest one's answer is applied.
+  int _reads = 0;
+
+  @override void initState() {
+    super.initState();
+    _load();
+    _landed = onLanded(LandedData.aiCoachMemory, () { if (mounted) _load(); }, self: this);
+  }
+  @override void dispose() { _landed.cancel(); super.dispose(); }
   void _retry() {
     if (_loading) return;
     setState(() => _loading = true);
     _load();
   }
   Future<void> _load() async {
+    final read = ++_reads;
     try {
       final m = await _svc.getMemories();
-      if (mounted && !accountLeft(widget.owner)) setState(() { _memories = m; _loadError = null; _loading = false; });
+      if (mounted && read == _reads && !accountLeft(widget.owner)) setState(() { _memories = m; _loadError = null; _loading = false; });
     } catch (e) {
-      if (mounted && !accountLeft(widget.owner)) setState(() { _loadError = e; _loading = false; });
+      if (mounted && read == _reads && !accountLeft(widget.owner)) setState(() { _loadError = e; _loading = false; });
     }
   }
 
@@ -1282,7 +1372,12 @@ class _CoachingMemoryCardState extends State<_CoachingMemoryCard> {
       builder: (_) => OpenedByAccount(owner: widget.owner, child: const _AddMemoryDialog()));
     if (res == null) return;
     // Refused (and recorded) by the service if the member has left since.
+    // REVIEW_B2 F6: announced for the card's member, not whoever is signed in.
+    final owner = widget.owner;
     final ok = await _svc.addMemory(res.$1, res.$2);
+    // M27 · D-02: this card reads the list again after an add, saved or not
+    // (below); so do the other copies.
+    sayLanded(LandedData.aiCoachMemory, owner, from: this);
     if (!mounted || accountLeft(widget.owner)) return;
     await _load();
     if (!ok && mounted && !accountLeft(widget.owner)) {
@@ -1301,7 +1396,10 @@ class _CoachingMemoryCardState extends State<_CoachingMemoryCard> {
     final id = m['id'].toString();
     if (!_deleting.add(id)) return;
     setState(() {});
+    final owner = widget.owner; // REVIEW_B2 F6: as in _add
     final ok = await _svc.deleteMemory(id);
+    // M27 · D-02: as after an add (above).
+    sayLanded(LandedData.aiCoachMemory, owner, from: this);
     if (!mounted || accountLeft(widget.owner)) return;
     await _load();
     if (!mounted || accountLeft(widget.owner)) return;
@@ -1400,7 +1498,9 @@ class _AddMemoryDialogState extends State<_AddMemoryDialog> {
     content: Column(mainAxisSize: MainAxisSize.min, children: [
       Wrap(spacing: 8, children: _CoachingMemoryCardState._kinds.map((k) {
         final sel = _kind == k.$1;
-        return GestureDetector(
+        // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+        // of several); its name stays the drawn text.
+        return MergeSemantics(child: Semantics(button: true, selected: sel, inMutuallyExclusiveGroup: true, child: GestureDetector(
           onTap: () => setState(() => _kind = k.$1),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1408,7 +1508,7 @@ class _AddMemoryDialogState extends State<_AddMemoryDialog> {
               color: sel ? k.$3.withValues(alpha: 0.18) : _brd,
               borderRadius: BorderRadius.circular(20),
               border: Border.all(color: sel ? k.$3 : _brd)),
-            child: Text(k.$2, style: TextStyle(color: sel ? k.$3 : _mut, fontSize: 12, fontWeight: FontWeight.w600))));
+            child: Text(k.$2, style: TextStyle(color: sel ? k.$3 : _mut, fontSize: 12, fontWeight: FontWeight.w600))))));
       }).toList()),
       const SizedBox(height: 14),
       TextField(controller: _ctrl, autofocus: true,

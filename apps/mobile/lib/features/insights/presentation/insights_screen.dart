@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'dart:math' as math;
+import '../../../core/widgets/spread_wrap.dart';
 import '../../../shared/widgets/app_scaffold.dart';
 import '../domain/insights_provider.dart';
 
@@ -63,9 +64,11 @@ class InsightsScreen extends ConsumerWidget {
             Container(width: 6, height: 6, decoration: const BoxDecoration(
                 shape: BoxShape.circle, color: _C.green)),
             const SizedBox(width: 8),
-            const Text('PERFORMANCE',
-                style: TextStyle(color: _C.green, fontSize: 11,
-                    fontWeight: FontWeight.w800, letterSpacing: 2)),
+            const Flexible(
+              child: Text('PERFORMANCE',
+                  style: TextStyle(color: _C.green, fontSize: 11,
+                      fontWeight: FontWeight.w800, letterSpacing: 2)),
+            ),
           ]),
           const SizedBox(height: 6),
           const Text('Your Insights',
@@ -117,42 +120,59 @@ class _ScoreHero extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final up = data.trendPct >= 0;
+    // M17 · UX-27: above 1.3x the ring's figures no longer fit inside its
+    // 128 dp: they go under the ring, and the stats under both (as Home's
+    // score and Nutrition's calories do).
+    final inside = MediaQuery.textScalerOf(context).scale(10) <= 13;
+    final figures = Column(mainAxisSize: MainAxisSize.min, children: [
+      const Text('TODAY', style: TextStyle(color: _C.muted, fontSize: 10,
+          fontWeight: FontWeight.w700, letterSpacing: 1.5)),
+      const SizedBox(height: 2),
+      Text('${data.todayScore}',
+          style: const TextStyle(color: _C.onSurface, fontSize: 38, fontWeight: FontWeight.w900)),
+      Text('${up ? '▲' : '▼'} ${data.trendPct.abs().toStringAsFixed(0)}%',
+          style: TextStyle(color: up ? _C.green : _C.amber, fontSize: 12, fontWeight: FontWeight.w700)),
+    ]);
+    final ring = SizedBox(
+      width: 128, height: 128,
+      child: Stack(alignment: Alignment.center, children: [
+        CustomPaint(size: const Size(128, 128), painter: _RingPainter(data.todayScore / 100)),
+        if (inside) figures,
+      ]),
+    );
+    final stats = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('12 Circle Score', style: TextStyle(color: _C.primary, fontSize: 13,
+          fontWeight: FontWeight.w700)),
+      const SizedBox(height: 8),
+      _stat('7-day average', data.weekAvg.toStringAsFixed(0), _C.cyan),
+      const SizedBox(height: 10),
+      _stat('Workouts this week', '${data.workoutsThisWeek}', _C.green),
+      const SizedBox(height: 10),
+      _stat('vs. last 7 days', '${up ? '+' : ''}${data.trendPct.toStringAsFixed(0)}%',
+          up ? _C.green : _C.amber),
+    ]);
     return _Box(
       glow: _C.brand,
-      child: Row(children: [
-        SizedBox(
-          width: 128, height: 128,
-          child: Stack(alignment: Alignment.center, children: [
-            CustomPaint(size: const Size(128, 128), painter: _RingPainter(data.todayScore / 100)),
-            Column(mainAxisSize: MainAxisSize.min, children: [
-              const Text('TODAY', style: TextStyle(color: _C.muted, fontSize: 10,
-                  fontWeight: FontWeight.w700, letterSpacing: 1.5)),
-              const SizedBox(height: 2),
-              Text('${data.todayScore}',
-                  style: const TextStyle(color: _C.onSurface, fontSize: 38, fontWeight: FontWeight.w900)),
-              Text('${up ? '▲' : '▼'} ${data.trendPct.abs().toStringAsFixed(0)}%',
-                  style: TextStyle(color: up ? _C.green : _C.amber, fontSize: 12, fontWeight: FontWeight.w700)),
+      child: inside
+          ? Row(children: [
+              ring,
+              const SizedBox(width: 18),
+              Expanded(child: stats),
+            ])
+          : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Center(child: ring),
+              const SizedBox(height: 8),
+              figures,
+              const SizedBox(height: 16),
+              stats,
             ]),
-          ]),
-        ),
-        const SizedBox(width: 18),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('12 Circle Score', style: TextStyle(color: _C.primary, fontSize: 13,
-              fontWeight: FontWeight.w700)),
-          const SizedBox(height: 8),
-          _stat('7-day average', data.weekAvg.toStringAsFixed(0), _C.cyan),
-          const SizedBox(height: 10),
-          _stat('Workouts this week', '${data.workoutsThisWeek}', _C.green),
-          const SizedBox(height: 10),
-          _stat('vs. last 7 days', '${up ? '+' : ''}${data.trendPct.toStringAsFixed(0)}%',
-              up ? _C.green : _C.amber),
-        ])),
-      ]),
     );
   }
 
-  Widget _stat(String label, String value, Color color) => Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+  // M17 · UX-27: the figure goes under its label when the two do not fit.
+  Widget _stat(String label, String value, Color color) => SpreadWrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text(label, style: const TextStyle(color: _C.muted, fontSize: 12)),
           Text(value, style: TextStyle(color: color, fontSize: 16, fontWeight: FontWeight.w800)),
@@ -182,7 +202,12 @@ class _CategoryBreakdown extends StatelessWidget {
           return Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: Column(children: [
-              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              // M17 · UX-27: the points go under the label when the two do
+              // not fit.
+              SpreadWrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
                 Text(label, style: const TextStyle(color: _C.muted, fontSize: 13)),
                 Text('$pts / $max',
                     style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w700)),

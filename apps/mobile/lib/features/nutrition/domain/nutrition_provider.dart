@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/time/local_day.dart';
 import '../data/nutrition_service.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../coach/domain/coach_ecosystem_provider.dart'
@@ -66,8 +67,14 @@ Future<T> readForMember<T extends Object>(
 /// Today's calories and macros — the one read every screen shows them from
 /// (Nutrition, Meals, Activity). There were three providers of the same
 /// figures, and each log path refreshed only its own.
-final todayNutritionProvider = FutureProvider<Map<String, double>>((ref) =>
-    readForMember(ref, ref.watch(nutritionServiceProvider).getTodayTotals));
+///
+/// M18 · CL-9: read again when the local day changes ([localDayProvider]): it
+/// stays alive, and kept yesterday's totals after midnight beside today's
+/// (empty) meal list.
+final todayNutritionProvider = FutureProvider<Map<String, double>>((ref) {
+  ref.watch(localDayProvider);
+  return readForMember(ref, ref.watch(nutritionServiceProvider).getTodayTotals);
+});
 
 /// Re-reads everything a logged meal changes, wherever it was logged.
 ///

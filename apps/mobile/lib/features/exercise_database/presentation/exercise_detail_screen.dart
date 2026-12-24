@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../domain/exercise_database_provider.dart';
 import '../domain/custom_exercise_provider.dart';
 import '../domain/exercise_edit_rights.dart';
@@ -12,8 +11,12 @@ import '../../workout/data/models/video_variant_model.dart';
 import '../../workout/presentation/widgets/youtube_embed.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart' show couldntMessage;
 import '../../auth/domain/auth_provider.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid;
 import '../../payments/presentation/paywall_gate.dart' show confirmedRoleRead;
 import 'widgets/coach_focus_section.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
+import '../../../core/utils/open_link.dart';
+import '../../../core/widgets/chip_strip.dart';
 import '../../../core/widgets/named_icon_button.dart';
 
 class _C {
@@ -111,13 +114,13 @@ class _ExerciseDetailView extends StatelessWidget {
                     colors: [Colors.transparent, Color(0xCC0E0E0F), Color(0xFF0E0E0F)],
                     stops: [0.3, 0.75, 1.0],
                     begin: Alignment.topCenter, end: Alignment.bottomCenter))),
+              // M17 · REV-F-7: a Row with no right edge ran its tags off the
+              // screen at large text; they wrap within the side margins.
               Positioned(
-                bottom: 20, left: 20,
-                child: Row(children: [
+                bottom: 20, left: 20, right: 20,
+                child: Wrap(spacing: 8, runSpacing: 8, children: [
                   _Tag(label: exercise.muscleGroup.toUpperCase()),
-                  const SizedBox(width: 8),
                   _Tag(label: exercise.difficulty.toUpperCase(), color: levelColor),
-                  const SizedBox(width: 8),
                   _Tag(label: exercise.equipment),
                 ])),
             ])),
@@ -288,13 +291,13 @@ class _ExerciseDetailView extends StatelessWidget {
     return items.asMap().entries.map((e) => Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Container(
-          width: 24, height: 24,
+        // Mission 17 · UX-50: a fixed size cut the text off at large text; it grows with it.
+        TextFitSquare(
+          base: 24, padding: 6,
           decoration: BoxDecoration(
             color: color.withValues(alpha: 0.15), shape: BoxShape.circle),
-          alignment: Alignment.center,
-          child: Text('${e.key + 1}',
-            style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700))),
+          text: '${e.key + 1}',
+          style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700)),
         const SizedBox(width: 12),
         Expanded(child: Text(e.value,
           style: const TextStyle(color: _C.onSurfaceVar, fontSize: 14, height: 1.5))),
@@ -360,10 +363,11 @@ class _VideoVariantCard extends StatelessWidget {
 void _openVideoLightbox(BuildContext context, String url, String label) {
   final player = buildInAppVideo(url);
   if (player == null) {
-    final uri = Uri.parse(url);
-    canLaunchUrl(uri).then((ok) {
-      if (ok) launchUrl(uri, mode: LaunchMode.externalApplication);
-    });
+    // M17 · LNK-1: it asked canLaunchUrl first (no on Android 11+ for every
+    // https link, without a manifest query) and said nothing when it did not
+    // open.
+    openExternalLink(context, url,
+        what: 'the video', origin: 'ExerciseDetailScreen.openVideo');
     return;
   }
   showDialog(
@@ -378,6 +382,8 @@ void _openVideoLightbox(BuildContext context, String url, String label) {
             style: const TextStyle(color: Colors.white, fontSize: 12,
               fontWeight: FontWeight.w800, letterSpacing: 1.2))),
           IconButton(
+            // M17 · UX-41: an IconButton with no tooltip had no name.
+            tooltip: 'Close',
             onPressed: () => Navigator.of(dctx).pop(),
             icon: const Icon(Icons.close_rounded, color: Colors.white)),
         ]),
@@ -396,13 +402,10 @@ class _FindVideoCard extends StatelessWidget {
   const _FindVideoCard({required this.query});
   @override
   Widget build(BuildContext context) => GestureDetector(
-    onTap: () {
-      final uri = Uri.parse(
-        'https://www.youtube.com/results?search_query=${Uri.encodeComponent(query)}');
-      canLaunchUrl(uri).then((ok) {
-        if (ok) launchUrl(uri, mode: LaunchMode.externalApplication);
-      });
-    },
+    // M17 · LNK-1: as the video above.
+    onTap: () => openExternalLink(context,
+        'https://www.youtube.com/results?search_query=${Uri.encodeComponent(query)}',
+        what: 'YouTube', origin: 'ExerciseDetailScreen.findVideo'),
     child: Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -496,6 +499,12 @@ class _EnrichFabState extends ConsumerState<_EnrichFab> {
   Future<void> _enrich() async {
     setState(() => _loading = true);
     final svc = ref.read(customExerciseSvcProvider);
+    // M25 · I4A-05 (M19 SA-7 (b), as M24 I4A-01): taken before the first
+    // wait. [ref] is this page's; refreshing the lists through it after Back
+    // threw an uncaught StateError, and Back during the enrichment left them
+    // stale (the mounted return came first).
+    final container = ProviderScope.containerOf(context, listen: false);
+    final owner = signedInUid();
     // Slug-less (legacy manual) exercises: derive + assign one first.
     var slug = widget.exercise.slug;
     if (slug == null || slug.isEmpty) {
@@ -515,6 +524,14 @@ class _EnrichFabState extends ConsumerState<_EnrichFab> {
       }
     }
     final res = await svc.enrichWithAI(slug);
+    // The content WAS generated: the library lists are re-read for the account
+    // that asked, open page or not. An account change disposes this container
+    // and its tree: nothing of theirs is refreshed then. M25 · FIX5: back as
+    // the same account (A -> B -> A), its generation's container now.
+    if (res.ok) {
+      refreshForAccount(
+          container, owner, (c) => refreshExerciseLists(c.invalidate));
+    }
     if (!mounted) return;
     if (!res.ok) {
       // P0-FL-53a · the backend's own text was shown; the service records it,
@@ -535,8 +552,6 @@ class _EnrichFabState extends ConsumerState<_EnrichFab> {
     } catch (_) {
       refreshFailed = true;
     }
-    ref.invalidate(globalApprovedExercisesProvider);
-    ref.invalidate(myExercisesProvider);
     if (!mounted) return;
     setState(() => _loading = false);
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -622,8 +637,10 @@ class _SectionTitle extends StatelessWidget {
       Icon(icon, color: iconColor, size: 18),
       const SizedBox(width: 8),
     ],
-    Text(title, style: const TextStyle(color: _C.onSurface, fontSize: 16,
-      fontWeight: FontWeight.w700)),
+    // M17 · UX-20: wraps (unbounded, it overflowed from 1.3x).
+    Flexible(
+      child: Text(title, style: const TextStyle(color: _C.onSurface, fontSize: 16,
+        fontWeight: FontWeight.w700))),
   ]);
 }
 
@@ -675,9 +692,12 @@ class _AltChip extends ConsumerWidget {
               ? _C.primary.withValues(alpha: 0.4)
               : _C.outlineVar.withValues(alpha: 0.2))),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Text(label, style: TextStyle(
-            color: linked ? _C.primary : _C.onSurfaceVar, fontSize: 13,
-            fontWeight: linked ? FontWeight.w600 : FontWeight.w400)),
+          // M17 · UX-20: wraps inside the chip (unbounded, a long name
+          // overflowed it).
+          Flexible(
+            child: Text(label, style: TextStyle(
+              color: linked ? _C.primary : _C.onSurfaceVar, fontSize: 13,
+              fontWeight: linked ? FontWeight.w600 : FontWeight.w400))),
           if (linked) ...[
             const SizedBox(width: 6),
             const Icon(Icons.arrow_forward_rounded, color: _C.primary, size: 14),

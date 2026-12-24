@@ -82,8 +82,13 @@ class _FakeSvc extends Fake implements CoachProgramService {
     }
   }
 
+  /// When set, reading the coach's programs fails.
+  bool failPrograms = false;
+
   @override
-  Future<List<Map<String, dynamic>>> getMyPrograms() async => [
+  Future<List<Map<String, dynamic>>> getMyPrograms() async => failPrograms
+      ? throw Exception('offline')
+      : [
         for (final p in programs)
           {
             ...p,
@@ -282,10 +287,14 @@ Future<void> _openAssignSheet(WidgetTester t, GoRouter router) async {
 
 void _expectListCount(String name, int count) {
   final card = find.ancestor(of: find.text(name), matching: find.byType(InkWell));
+  // M17 · UX-24: one workout is "1 workout" (this pinned "1 workouts"). The
+  // count is matched whole, so "11 workouts" no longer passes for 1.
+  final label = '$count ${count == 1 ? 'workout' : 'workouts'}';
   expect(
-    find.descendant(of: card, matching: find.textContaining('$count workouts')),
+    find.descendant(
+        of: card, matching: find.textContaining(RegExp('(^|\\D)$label\$'))),
     findsOneWidget,
-    reason: '$name should list $count workouts',
+    reason: '$name should list $label',
   );
 }
 
@@ -525,6 +534,34 @@ void main() {
       await _settle(t);
       expect(find.textContaining('No programs yet'), findsNothing);
       _expectListCount(_program, 0);
+    });
+  });
+
+  // J6 (P5 app-journey audit, P3): a failed read of the programs left the
+  // Assign sheet on a dead "Could not load programs".
+  group('the Assign sheet', () {
+    testWidgets('a failed read of the programs can be tried again, and the '
+        'program then assigned', (t) async {
+      final svc = _FakeSvc()
+        ..seedProgram('p1', _program, days: ['Monday'])
+        ..failPrograms = true;
+      final router = await _pump(t, svc);
+      await _openAssignSheet(t, router);
+      expect(find.text('Could not load programs'), findsOneWidget, reason: 'premise');
+      final retry = find.descendant(
+          of: find.byType(BottomSheet), matching: find.text('Try again'));
+      expect(retry, findsOneWidget,
+          reason: 'THE defect: no way to try again from the sheet');
+
+      svc.failPrograms = false;
+      await t.tap(retry);
+      await _settle(t);
+      expect(find.text('Could not load programs'), findsNothing);
+      await t.tap(find.text(_program));
+      await _settle(t);
+      await t.tap(find.text('Assign Program'));
+      await _settle(t);
+      expect(svc.assigned, ['p1>$_clientId']);
     });
   });
 

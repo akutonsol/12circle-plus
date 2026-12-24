@@ -1,5 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/read_all_rows.dart';
 import '../domain/admin_metrics.dart';
 
 /// V5 §163 — data access for the owner-approved Admin metric surfaces
@@ -25,25 +27,25 @@ class AdminMetricsService {
   final SupabaseClient _db;
 
   Future<AdminActivityOverview?> getActivityOverview() async =>
-      _one('admin_activity_overview', AdminActivityOverview.fromRow);
+      _recorded('getActivityOverview', () => _one('admin_activity_overview', AdminActivityOverview.fromRow));
 
   Future<AdminUserOverview?> getUserOverview() async =>
-      _one('admin_user_overview', AdminUserOverview.fromRow);
+      _recorded('getUserOverview', () => _one('admin_user_overview', AdminUserOverview.fromRow));
 
   Future<AdminEventsOverview?> getEventsOverview() async =>
-      _one('admin_events_overview', AdminEventsOverview.fromRow);
+      _recorded('getEventsOverview', () => _one('admin_events_overview', AdminEventsOverview.fromRow));
 
   Future<AdminCommunityOverview?> getCommunityOverview() async =>
-      _one('admin_community_overview', AdminCommunityOverview.fromRow);
+      _recorded('getCommunityOverview', () => _one('admin_community_overview', AdminCommunityOverview.fromRow));
 
   Future<AdminRevenueOverview?> getRevenueOverview() async =>
-      _one('admin_revenue_overview', AdminRevenueOverview.fromRow);
+      _recorded('getRevenueOverview', () => _one('admin_revenue_overview', AdminRevenueOverview.fromRow));
 
   /// METRIC-11. Returns null when no release has been recorded for the
   /// environment — which is the current state, because the CI ingestion path is
   /// gated on `P10`/`CONF-D9` and is not built. The card renders `A11`.
   Future<AdminReleaseStatus?> getReleaseStatus() async =>
-      _one('admin_release_status', AdminReleaseStatus.fromRow);
+      _recorded('getReleaseStatus', () => _one('admin_release_status', AdminReleaseStatus.fromRow));
 
   /// `DESIGN-01` §1 — the attention queue's population.
   ///
@@ -62,37 +64,45 @@ class AdminMetricsService {
   ///   * `null`         → the caller does not hold `Incidents·view`;
   ///   * `[]`           → authorized, nothing raised;
   ///   * a populated list → the queue.
-  Future<List<AdminIncident>?> getIncidents({int limit = 20}) async {
-    final permitted = await _db.rpc('admin_can',
-        params: {'p_area': 'Incidents', 'p_verb': 'view'});
-    if (permitted != true) return null;
+  Future<List<AdminIncident>?> getIncidents({int limit = 20}) =>
+      _recorded('getIncidents', () async {
+        final permitted = await _db.rpc('admin_can',
+            params: {'p_area': 'Incidents', 'p_verb': 'view'});
+        if (permitted != true) return null;
 
-    final rows = await _db
-        .from('admin_incidents')
-        .select()
-        .order('occurred_at', ascending: false)
-        .limit(limit);
-    return [
-      for (final r in rows) AdminIncident.fromRow(Map<String, dynamic>.from(r)),
-    ];
-  }
+        final rows = await _db
+            .from('admin_incidents')
+            .select()
+            .order('occurred_at', ascending: false)
+            .limit(limit);
+        return [
+          for (final r in rows) AdminIncident.fromRow(Map<String, dynamic>.from(r)),
+        ];
+      });
 
   Future<AdminTrainingOverview?> getTrainingOverview() async =>
-      _one('admin_training_overview', AdminTrainingOverview.fromRow);
+      _recorded('getTrainingOverview', () => _one('admin_training_overview', AdminTrainingOverview.fromRow));
 
-  /// Wearable CONNECTION counts. Selects `provider, connected` only — the view also
+  /// Wearable CONNECTION counts. Selects `id, provider, connected` only — the view also
   /// projects `user_id`, which this page does not need, so the identifier never leaves
-  /// the database. Returns null when the caller lacks `Wearable intelligence·view`,
-  /// asked rather than inferred from an empty read.
-  Future<AdminWearableConnections?> getWearableConnections() async {
-    final permitted = await _db.rpc('admin_can',
-        params: {'p_area': 'Wearable intelligence', 'p_verb': 'view'});
-    if (permitted != true) return null;
-    final rows = await _db.from('admin_integration_connections')
-        .select('provider, connected');
-    return AdminWearableConnections.fromRows(
-        [for (final r in rows) Map<String, dynamic>.from(r)]);
-  }
+  /// the database (`id` is the connection row's own key, 157:46). Returns null when the
+  /// caller lacks `Wearable intelligence·view`, asked rather than inferred from an empty
+  /// read.
+  ///
+  /// M25 · PS-I4-07: every row, a page at a time and ordered by `id`. One read stops at
+  /// PostgREST's 1000 rows without saying so, and the counts came from an arbitrary
+  /// 1000 of them.
+  Future<AdminWearableConnections?> getWearableConnections() =>
+      _recorded('getWearableConnections', () async {
+        final permitted = await _db.rpc('admin_can',
+            params: {'p_area': 'Wearable intelligence', 'p_verb': 'view'});
+        if (permitted != true) return null;
+        final rows = await readAllRows(() => _db
+            .from('admin_integration_connections')
+            .select('id, provider, connected')
+            .order('id', ascending: true));
+        return AdminWearableConnections.fromRows(rows);
+      });
 
   /// The Users-area account list. Returns null when the caller lacks `Users·view`, asked
   /// rather than inferred from an empty read. `avatar_url` is in 160's projection and is
@@ -104,89 +114,102 @@ class AdminMetricsService {
   /// `limit`-capped page on the client would search a 20-row window and report "no match"
   /// for records that exist, which is a false negative dressed as an answer.
   Future<List<AdminUserDirectoryEntry>?> getUserDirectory(
-      {int limit = 50, String? query}) async {
-    final permitted = await _db
-        .rpc('admin_can', params: {'p_area': 'Users', 'p_verb': 'view'});
-    if (permitted != true) return null;
-    final term = _searchTerm(query);
-    var q = _db
-        .from('admin_user_directory')
-        .select('id, first_name, last_name, email, role, membership_tier, '
-            'onboarding_complete, created_at');
-    if (term != null) {
-      q = q.or('first_name.ilike.%$term%,last_name.ilike.%$term%,email.ilike.%$term%');
-    }
-    final rows = await q
-        .order('created_at', ascending: false)
-        .limit(limit);
-    return [
-      for (final r in rows)
-        AdminUserDirectoryEntry.fromRow(Map<String, dynamic>.from(r)),
-    ];
-  }
+      {int limit = 50, String? query}) =>
+      _recorded('getUserDirectory', () async {
+        final permitted = await _db
+            .rpc('admin_can', params: {'p_area': 'Users', 'p_verb': 'view'});
+        if (permitted != true) return null;
+        final term = _searchTerm(query);
+        var q = _db
+            .from('admin_user_directory')
+            .select('id, first_name, last_name, email, role, membership_tier, '
+                'onboarding_complete, created_at');
+        if (term != null) {
+          q = q.or('first_name.ilike.%$term%,last_name.ilike.%$term%,email.ilike.%$term%');
+        }
+        final rows = await q
+            .order('created_at', ascending: false)
+            .limit(limit);
+        return [
+          for (final r in rows)
+            AdminUserDirectoryEntry.fromRow(Map<String, dynamic>.from(r)),
+        ];
+      });
 
   /// The approved capability matrix, gated `Roles·view` (156). Returns null when the
   /// caller lacks it, asked rather than inferred from an empty read.
-  Future<List<AdminRoleCapability>?> getRoleCapabilities() async {
-    final permitted = await _db
-        .rpc('admin_can', params: {'p_area': 'Roles', 'p_verb': 'view'});
-    if (permitted != true) return null;
-    final rows = await _db
-        .from('admin_role_capabilities')
-        .select('admin_role, area, verb')
-        .order('area', ascending: true);
-    return [
-      for (final r in rows) AdminRoleCapability.fromRow(Map<String, dynamic>.from(r)),
-    ];
-  }
+  Future<List<AdminRoleCapability>?> getRoleCapabilities() =>
+      _recorded('getRoleCapabilities', () async {
+        final permitted = await _db
+            .rpc('admin_can', params: {'p_area': 'Roles', 'p_verb': 'view'});
+        if (permitted != true) return null;
+        final rows = await _db
+            .from('admin_role_capabilities')
+            .select('admin_role, area, verb')
+            .order('area', ascending: true);
+        return [
+          for (final r in rows) AdminRoleCapability.fromRow(Map<String, dynamic>.from(r)),
+        ];
+      });
 
   /// Role ASSIGNMENTS — who holds an Admin role. Gated `Roles·view` (156).
-  Future<int?> getAdministratorCount() async {
-    final permitted = await _db
-        .rpc('admin_can', params: {'p_area': 'Roles', 'p_verb': 'view'});
-    if (permitted != true) return null;
-    final rows = await _db.from('admin_role_assignments').select('user_id');
-    return rows.length;
-  }
+  Future<int?> getAdministratorCount() =>
+      _recorded('getAdministratorCount', () async {
+        final permitted = await _db
+            .rpc('admin_can', params: {'p_area': 'Roles', 'p_verb': 'view'});
+        if (permitted != true) return null;
+        final rows = await _db.from('admin_role_assignments').select('user_id');
+        return rows.length;
+      });
 
   /// `platform_settings`, gated `Configuration·view`. The store is generic key/value, so
   /// the values are carried as text and interpreted nowhere.
-  Future<List<AdminPlatformSetting>?> getPlatformSettings() async {
-    final permitted = await _db
-        .rpc('admin_can', params: {'p_area': 'Configuration', 'p_verb': 'view'});
-    if (permitted != true) return null;
-    final rows = await _db
-        .from('platform_settings')
-        .select('key, value, updated_at')
-        .order('key', ascending: true);
-    return [
-      for (final r in rows) AdminPlatformSetting.fromRow(Map<String, dynamic>.from(r)),
-    ];
-  }
+  Future<List<AdminPlatformSetting>?> getPlatformSettings() =>
+      _recorded('getPlatformSettings', () async {
+        final permitted = await _db
+            .rpc('admin_can', params: {'p_area': 'Configuration', 'p_verb': 'view'});
+        if (permitted != true) return null;
+        final rows = await _db
+            .from('platform_settings')
+            .select('key, value, updated_at')
+            .order('key', ascending: true);
+        return [
+          for (final r in rows) AdminPlatformSetting.fromRow(Map<String, dynamic>.from(r)),
+        ];
+      });
 
   /// The OPEN moderation queue — `resolved_at IS NULL` is the queue, by 170's own
   /// comment. `reporter_id` is deliberately NOT selected: judging a post does not require
   /// knowing who reported it, and a queue that names reporters discourages reporting.
-  Future<List<AdminContentReport>?> getOpenReports({int limit = 50}) async {
-    final permitted = await _db
-        .rpc('admin_can', params: {'p_area': 'Community', 'p_verb': 'view'});
-    if (permitted != true) return null;
-    final rows = await _db
-        .from('content_reports')
-        .select('id, target_type, target_id, reason, created_at')
-        .isFilter('resolved_at', null)
-        .order('created_at', ascending: true)
-        .limit(limit);
-    return [
-      for (final r in rows) AdminContentReport.fromRow(Map<String, dynamic>.from(r)),
-    ];
-  }
+  ///
+  /// M25 · PS-I4-06: the same request asks for PostgREST's exact count of the open
+  /// reports, kept beside the page ([openReportsTotal]): the queue's count was the
+  /// length of this [limit]-row page, so 51 open reports read 50.
+  Future<List<AdminContentReport>?> getOpenReports({int limit = 50}) =>
+      _recorded('getOpenReports', () async {
+        final permitted = await _db
+            .rpc('admin_can', params: {'p_area': 'Community', 'p_verb': 'view'});
+        if (permitted != true) return null;
+        final res = await _db
+            .from('content_reports')
+            .select('id, target_type, target_id, reason, created_at')
+            .isFilter('resolved_at', null)
+            .order('created_at', ascending: true)
+            .limit(limit)
+            .count(CountOption.exact);
+        final reports = [
+          for (final r in res.data) AdminContentReport.fromRow(Map<String, dynamic>.from(r)),
+        ];
+        _openReportsTotal[reports] = res.count;
+        return reports;
+      });
 
-  Future<bool> canModerate() async {
-    final r = await _db
-        .rpc('admin_can', params: {'p_area': 'Community', 'p_verb': 'update'});
-    return r == true;
-  }
+  Future<bool> canModerate() =>
+      _recorded('canModerate', () async {
+        final r = await _db
+            .rpc('admin_can', params: {'p_area': 'Community', 'p_verb': 'update'});
+        return r == true;
+      });
 
   /// Hides or removes reported content through the governed path
   /// (`admin_moderate_content`, 170), which is `SECURITY DEFINER`, re-checks
@@ -230,11 +253,12 @@ class AdminMetricsService {
     return n.toInt();
   }
 
-  Future<bool> canCreateEvents() async {
-    final r = await _db
-        .rpc('admin_can', params: {'p_area': 'Events', 'p_verb': 'create'});
-    return r == true;
-  }
+  Future<bool> canCreateEvents() =>
+      _recorded('canCreateEvents', () async {
+        final r = await _db
+            .rpc('admin_can', params: {'p_area': 'Events', 'p_verb': 'create'});
+        return r == true;
+      });
 
   /// Creates an event through the governed path (`admin_create_event`, 165), which is
   /// `SECURITY DEFINER` and re-checks `admin_can('Events','create')` itself.
@@ -287,29 +311,31 @@ class AdminMetricsService {
   /// email"*, it does not name its fields — so the title is the minimal faithful reading and
   /// the UI states which field is searched rather than leaving a reader to guess. Adding
   /// location or host would be choosing scope the design did not specify.
-  Future<List<AdminEventRow>?> eventDirectory({int limit = 50, String? query}) async {
-    final permitted = await _db
-        .rpc('admin_can', params: {'p_area': 'Events', 'p_verb': 'view'});
-    if (permitted != true) return null;
-    final term = _searchTerm(query);
-    var q = _db
-        .from('events')
-        .select('id,title,location,event_date,end_date,host_name,'
-            'max_capacity,current_registered,status,description');
-    if (term != null) q = q.ilike('title', '%$term%');
-    final rows = await q
-        .order('event_date', ascending: false)
-        .limit(limit);
-    return [
-      for (final r in rows) AdminEventRow.fromRow(Map<String, dynamic>.from(r)),
-    ];
-  }
+  Future<List<AdminEventRow>?> eventDirectory({int limit = 50, String? query}) =>
+      _recorded('eventDirectory', () async {
+        final permitted = await _db
+            .rpc('admin_can', params: {'p_area': 'Events', 'p_verb': 'view'});
+        if (permitted != true) return null;
+        final term = _searchTerm(query);
+        var q = _db
+            .from('events')
+            .select('id,title,location,event_date,end_date,host_name,'
+                'max_capacity,current_registered,status,description');
+        if (term != null) q = q.ilike('title', '%$term%');
+        final rows = await q
+            .order('event_date', ascending: false)
+            .limit(limit);
+        return [
+          for (final r in rows) AdminEventRow.fromRow(Map<String, dynamic>.from(r)),
+        ];
+      });
 
-  Future<bool> canUpdateEvents() async {
-    final r = await _db
-        .rpc('admin_can', params: {'p_area': 'Events', 'p_verb': 'update'});
-    return r == true;
-  }
+  Future<bool> canUpdateEvents() =>
+      _recorded('canUpdateEvents', () async {
+        final r = await _db
+            .rpc('admin_can', params: {'p_area': 'Events', 'p_verb': 'update'});
+        return r == true;
+      });
 
   /// Edits an event through the governed path (`admin_update_event`, 165), which is
   /// `SECURITY DEFINER` and re-checks `admin_can('Events','update')` itself.
@@ -341,11 +367,12 @@ class AdminMetricsService {
         if (maxCapacity != null) 'p_max_capacity': maxCapacity,
       });
 
-  Future<bool> canUpdateUsers() async {
-    final r = await _db
-        .rpc('admin_can', params: {'p_area': 'Users', 'p_verb': 'update'});
-    return r == true;
-  }
+  Future<bool> canUpdateUsers() =>
+      _recorded('canUpdateUsers', () async {
+        final r = await _db
+            .rpc('admin_can', params: {'p_area': 'Users', 'p_verb': 'update'});
+        return r == true;
+      });
 
   /// Renames a user through the governed path (`admin_update_user_name`, 161), which is
   /// `SECURITY DEFINER` and re-checks `admin_can('Users','update')` itself.
@@ -373,6 +400,20 @@ class AdminMetricsService {
         'p_last_name': lastName,
       });
 
+  /// M23 · H-05: a failed read is RECORDED, then passed on unchanged — the
+  /// screens still draw what they drew ("Unavailable"), and operations can now
+  /// learn the admin console is failing. Reads only: a failed write is
+  /// reported by the screen that made it (`admin_ecosystem.moderate`, …), so
+  /// it is not counted twice.
+  Future<T> _recorded<T>(String read, Future<T> Function() body) async {
+    try {
+      return await body();
+    } catch (e, st) {
+      reportError('AdminMetricsService.$read', e, st);
+      rethrow;
+    }
+  }
+
   Future<T?> _one<T>(
     String view,
     T Function(Map<String, dynamic>) parse,
@@ -381,6 +422,18 @@ class AdminMetricsService {
     if (row == null) return null;
     return parse(Map<String, dynamic>.from(row));
   }
+}
+
+/// M25 · PS-I4-06 · the server's count of open reports, beside the page of them
+/// [AdminMetricsService.getOpenReports] read (as `ownedBy` keeps an owner beside
+/// rows), so the provider keeps its type.
+final _openReportsTotal = Expando<int>('open reports, counted by the server');
+
+/// How many reports are open: the exact count read with [reports], or the rows in
+/// hand when no count was read with them (never fewer than those).
+int openReportsTotal(List<AdminContentReport> reports) {
+  final counted = _openReportsTotal[reports];
+  return counted == null || counted < reports.length ? reports.length : counted;
 }
 
 /// Sanitises a free-text query for use inside a PostgREST filter expression.

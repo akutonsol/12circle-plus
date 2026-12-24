@@ -153,12 +153,16 @@ void main() {
     testWidgets('a value that is not a number is not dropped in silence',
         (tester) async {
       await show(tester);
-      await openUpdate(tester, '72,5');
+      // Mission 15: "72,5" is now read as 72.5, as New Goal and every shared
+      // decimal field read it (m15_goal_update_progress_numbers_test). The
+      // case here is text that cannot be read at all.
+      await openUpdate(tester, '72kg');
       await tap(tester, 'Save');
       expect(writes(), isEmpty);
-      expect(find.widgetWithText(TextField, '72,5'), findsOneWidget,
+      expect(find.widgetWithText(TextField, '72kg'), findsOneWidget,
           reason: 'THE defect: Save closed the dialog and saved nothing');
-      expect(text('Enter a number, like 72.5.'), findsOneWidget);
+      expect(find.textContaining('"72kg"'), findsOneWidget,
+          reason: 'said, quoting what was typed');
       await done(tester);
     });
 

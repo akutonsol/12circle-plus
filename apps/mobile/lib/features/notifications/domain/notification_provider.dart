@@ -77,7 +77,10 @@ class NotificationsNotifier extends StateNotifier<AsyncValue<List<AppNotificatio
     // Live feed — new/updated notifications flow in without a manual refresh.
     // It carries nothing once another account is signed in.
     _sub = _svc.streamNotifications(owner: owner).listen(
-      (list) => state = AsyncValue.data(list),
+      (list) {
+        _edits++; // I4A-06: newer than any read still out
+        state = AsyncValue.data(list);
+      },
       onError: (Object e, StackTrace st) {
         // Keep the last good state; the stream reopens itself.
         reportError('NotificationsNotifier.stream', e, st);
@@ -93,17 +96,33 @@ class NotificationsNotifier extends StateNotifier<AsyncValue<List<AppNotificatio
   /// The list that was read, if any — kept through a failed refresh.
   List<AppNotification>? get _shown => state.hasValue ? state.requireValue : null;
 
+  /// M25 · I4A-06 (PostNotifier's convention, community_provider.dart): each
+  /// read takes the next number, and its answer is applied only while no
+  /// later read has begun. Each confirmed change (mark read, mark all, delete)
+  /// and each live-feed update is counted: an answer read before one is not
+  /// shown (it showed a marked row unread again, or a deleted one back), and
+  /// the list is read again.
+  int _reads = 0;
+  int _edits = 0;
+
   Future<void> _load() async {
     if (!_isOwners) return;
+    final read = ++_reads;
+    final edits = _edits;
     state = const AsyncValue<List<AppNotification>>.loading().copyWithPrevious(state);
     try {
       final list = await _svc.fetchNotifications();
       // Replaced when another account signs in, possibly mid-read.
-      if (!_isOwners) return;
+      if (!_isOwners || read != _reads) return;
+      if (edits != _edits) {
+        // Changed while this was read: the answer predates it.
+        await _load();
+        return;
+      }
       state = AsyncValue.data(list);
     } catch (e, st) {
       reportError('NotificationsNotifier.load', e, st);
-      if (_isOwners) {
+      if (_isOwners && read == _reads) {
         state = AsyncValue<List<AppNotification>>.error(e, st).copyWithPrevious(state);
       }
     }
@@ -127,6 +146,7 @@ class NotificationsNotifier extends StateNotifier<AsyncValue<List<AppNotificatio
       lastError = e;
       return false;
     }
+    _edits++; // I4A-06: a read still out predates this change
     final shown = _isOwners ? _shown : null;
     if (shown != null) _show(apply(shown));
     return true;

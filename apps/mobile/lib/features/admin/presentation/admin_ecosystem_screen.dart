@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/admin_metrics_service.dart' show openReportsTotal;
 import '../domain/admin_metrics.dart';
 import '../domain/admin_provider.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/decimal_input.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid;
 import 'admin_chrome.dart';
 import 'admin_metric_tile.dart';
 import 'admin_tokens.dart';
@@ -186,7 +190,9 @@ class AdminEcosystemScreen extends ConsumerWidget {
             canModerate,
             denied: 'Read-only: moderating content requires Community · update.',
             rows: (canAct) => [
-              AdminMetricTile.value(label: 'Open reports', value: reports.length),
+              // M25 · PS-I4-06: the server's count, not this page's length.
+              AdminMetricTile.value(
+                  label: 'Open reports', value: openReportsTotal(reports)),
               const SizedBox(height: AdminDims.space4),
               for (final r in reports.take(10))
                 _ReportRow(report: r, canModerate: canAct),
@@ -318,7 +324,9 @@ class _ReportRow extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final when = report.createdAt?.toIso8601String().split('T').first;
+    // M18 · AW-11: the operator's own calendar (C-APP-10), not UTC's.
+    final when =
+        report.createdAt?.toLocal().toIso8601String().split('T').first;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: AdminDims.space3),
       child: Row(
@@ -347,7 +355,10 @@ class _ReportRow extends ConsumerWidget {
             ),
           ),
           if (canModerate && report.id != null && report.targetId != null) ...[
-            _action(context, ref, 'Hide', 'hidden'),
+            // M24 · H-02a: no Hide for a reported member — 234 accepts only a dismiss
+            // for target_type 'user' (an account action is NEW-MOD-ACCOUNT-ACTION, not
+            // built), so the button could only ever fail.
+            if (report.targetType != 'user') _action(context, ref, 'Hide', 'hidden'),
             _action(context, ref, 'Dismiss', null),
           ],
         ],
@@ -356,11 +367,14 @@ class _ReportRow extends ConsumerWidget {
   }
 
   Widget _action(BuildContext context, WidgetRef ref, String label, String? state) =>
-      SizedBox(
-        height: AdminDims.sizeControl, // 44px, RESPONSIVE.md
+      ConstrainedBox(
+        // M24 · M17-ENG5: at least 44px (RESPONSIVE.md) and taller when large text
+        // needs it; a fixed 44 cut the label off. shrinkWrap keeps it 44 at 1x.
+        constraints: const BoxConstraints(minHeight: AdminDims.sizeControl),
         child: TextButton(
           onPressed: () => _confirm(context, ref, label, state),
           style: TextButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             foregroundColor: state == null
                 ? AdminColors.colorTextMuted
                 : AdminColors.colorStatusWarningText,
@@ -376,6 +390,11 @@ class _ReportRow extends ConsumerWidget {
 
   Future<void> _confirm(
       BuildContext context, WidgetRef ref, String label, String? state) async {
+    // M25 · I4A-04 (M19 SA-7 (b)): taken before the first wait. [ref] is this
+    // widget's; refreshing the queue through it after the operator left threw, and
+    // an applied write was recorded as refused.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final owner = signedInUid();
     final destructive = state != null;
     // OD-33 · a hide states why: 170 refuses a hide without a reason, and the queue
     // used to send none, so every hide from here was refused. The reason is written to
@@ -383,7 +402,12 @@ class _ReportRow extends ConsumerWidget {
     final reason = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(builder: (ctx, setDialog) => AlertDialog(
+      // M23 · H-14: the reason's controller goes with the dialog, once its field
+      // has finished animating out.
+      builder: (ctx) => AdminDialogControllers(controllers: [reason], child: StatefulBuilder(builder: (ctx, setDialog) => AlertDialog(
+        // M24 · M17-ENG5: scrolls when it does not fit (a short phone, large text)
+        // instead of overflowing; unchanged when it fits (P0-FL-58, UX-6).
+        scrollable: true,
         backgroundColor: AdminColors.colorBgSurface,
         title: Text(destructive ? 'Hide this content?' : 'Dismiss this report?',
             style: const TextStyle(
@@ -440,9 +464,9 @@ class _ReportRow extends ConsumerWidget {
                     fontWeight: FontWeight.w700)),
           ),
         ],
-      )),
+      ))),
     );
-    // Not disposed here: the dialog's field may still be animating out.
+    // Read now; AdminDialogControllers disposes it once the field has gone.
     final why = reason.text.trim();
     if (ok != true) return;
     final svc = ref.read(adminMetricsServiceProvider);
@@ -452,8 +476,6 @@ class _ReportRow extends ConsumerWidget {
       await svc.actOnReports(report.targetType!, report.targetId!,
           destructive ? 'hide' : 'dismiss',
           reason: why.isEmpty ? null : why);
-      ref.invalidate(adminOpenReportsProvider);
-      ref.invalidate(adminCommunityOverviewProvider);
     } catch (e, st) {
       // Reported, not shown raw (ERR-G2), and never silent — a moderation action that
       // was refused must not read as one that succeeded.
@@ -471,7 +493,16 @@ class _ReportRow extends ConsumerWidget {
               style: TextStyle(color: AdminColors.colorStatusDangerText)),
         ));
       }
+      return;
     }
+    // Applied: the queue is read again for the account that acted, open
+    // screen or not. An account change disposes this container and its tree.
+    // M25 · FIX5: back as the same account (A -> B -> A), its generation's
+    // container now.
+    refreshForAccount(container, owner, (c) {
+      c.invalidate(adminOpenReportsProvider);
+      c.invalidate(adminCommunityOverviewProvider);
+    });
   }
 }
 
@@ -501,11 +532,14 @@ class _CreateEventAction extends ConsumerWidget {
   Widget _button(BuildContext context, WidgetRef ref) {
     return Align(
       alignment: Alignment.centerLeft,
-      child: SizedBox(
-        height: AdminDims.sizeControl, // 44px, RESPONSIVE.md
+      child: ConstrainedBox(
+        // M24 · M17-ENG5: at least 44px (RESPONSIVE.md) and taller when large text
+        // needs it; a fixed 44 cut the label off. shrinkWrap keeps it 44 at 1x.
+        constraints: const BoxConstraints(minHeight: AdminDims.sizeControl),
         child: TextButton(
           onPressed: () => _open(context, ref),
           style: TextButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             foregroundColor: AdminColors.colorBrandAccent,
             minimumSize: const Size(AdminDims.sizeControl, AdminDims.sizeControl),
           ),
@@ -520,6 +554,11 @@ class _CreateEventAction extends ConsumerWidget {
   }
 
   Future<void> _open(BuildContext context, WidgetRef ref) async {
+    // M25 · I4A-04 (M19 SA-7 (b)): taken before the first wait. [ref] is this
+    // widget's; refreshing the events through it after the operator left threw, and
+    // an applied write was recorded as refused.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final owner = signedInUid();
     final title = TextEditingController();
     final location = TextEditingController();
     final capacity = TextEditingController();
@@ -527,8 +566,12 @@ class _CreateEventAction extends ConsumerWidget {
 
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
+      // M23 · H-14: the three controllers go with the dialog.
+      builder: (ctx) => AdminDialogControllers(controllers: [title, location, capacity], child: StatefulBuilder(
         builder: (ctx, setState) => AlertDialog(
+          // M24 · C2 · C-3: scrolls when it does not fit (a short phone, large text) —
+          // it overflowed by 267px at 1x on 320×568, as Edit event did (M17-ENG5).
+          scrollable: true,
           backgroundColor: AdminColors.colorBgSurface,
           title: const Text('Create event',
               style: TextStyle(
@@ -628,7 +671,7 @@ class _CreateEventAction extends ConsumerWidget {
             ),
           ],
         ),
-      ),
+      )),
     );
     if (ok != true) return;
     final t = title.text.trim();
@@ -643,14 +686,28 @@ class _CreateEventAction extends ConsumerWidget {
       }
       return;
     }
+    // M17 · RM-6b: `int.tryParse` sent a typo ("5O", "1,000") as no capacity —
+    // null is "no limit" — and "-5" as -5. Read as the vendor's is (RM-6).
+    final capProblem = numberInputProblem(capacity.text,
+        what: 'capacity', whole: true, maxWhole: 6);
+    if (capProblem != null) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          backgroundColor: AdminColors.colorBgRaised,
+          content: Text('$capProblem Nothing was created.',
+              style:
+                  const TextStyle(color: AdminColors.colorStatusWarningText)),
+        ));
+      }
+      return;
+    }
     try {
       await ref.read(adminMetricsServiceProvider).createEvent(
             title: t,
             eventDate: when!,
             location: location.text.trim().isEmpty ? null : location.text.trim(),
-            maxCapacity: int.tryParse(capacity.text.trim()),
+            maxCapacity: parseWholeNumberInput(capacity.text, maxDigits: 6),
           );
-      ref.invalidate(adminEventsOverviewProvider);
     } catch (e, st) {
       reportError('admin_ecosystem.createEvent', e, st, {'title': t});
       if (context.mounted) {
@@ -662,7 +719,18 @@ class _CreateEventAction extends ConsumerWidget {
               style: TextStyle(color: AdminColors.colorStatusDangerText)),
         ));
       }
+      return;
     }
+    // M18 · AW-10: the Events directory is re-read too, so the event just
+    // created is listed (Edit event already does this).
+    // Applied: the events are read again for the account that acted, open
+    // screen or not. An account change disposes this container and its tree.
+    // M25 · FIX5: back as the same account (A -> B -> A), its generation's
+    // container now.
+    refreshForAccount(container, owner, (c) {
+      c.invalidate(adminEventsOverviewProvider);
+      c.invalidate(adminEventDirectoryProvider);
+    });
   }
 }
 
@@ -802,11 +870,14 @@ class _EventRow extends ConsumerWidget {
             ),
           ),
           if (canEdit)
-            SizedBox(
-              height: AdminDims.sizeControl,
+            ConstrainedBox(
+              // M24 · M17-ENG5: at least 44px (RESPONSIVE.md) and taller when large text
+              // needs it; a fixed 44 cut the label off. shrinkWrap keeps it 44 at 1x.
+              constraints: const BoxConstraints(minHeight: AdminDims.sizeControl),
               child: TextButton(
                 onPressed: event.id == null ? null : () => _edit(context, ref),
                 style: TextButton.styleFrom(
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   foregroundColor: AdminColors.colorBrandAccent,
                   minimumSize:
                       const Size(AdminDims.sizeControl, AdminDims.sizeControl),
@@ -821,6 +892,11 @@ class _EventRow extends ConsumerWidget {
   }
 
   Future<void> _edit(BuildContext context, WidgetRef ref) async {
+    // M25 · I4A-04 (M19 SA-7 (b)): taken before the first wait. [ref] is this
+    // widget's; refreshing the events through it after the operator left threw, and
+    // an applied write was recorded as refused.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final owner = signedInUid();
     final title = TextEditingController(text: event.title ?? '');
     final location = TextEditingController(text: event.location ?? '');
     final capacity = TextEditingController(
@@ -829,8 +905,13 @@ class _EventRow extends ConsumerWidget {
 
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
+      // M24 · H-14r: the three controllers go with the dialog (M23 · H-14). They are
+      // read below as soon as showDialog returns, before any await.
+      builder: (ctx) => AdminDialogControllers(controllers: [title, location, capacity], child: StatefulBuilder(
         builder: (ctx, setState) => AlertDialog(
+          // M24 · M17-ENG5: scrolls when it does not fit (a short phone, large text)
+          // instead of overflowing; unchanged when it fits (P0-FL-58, UX-6).
+          scrollable: true,
           backgroundColor: AdminColors.colorBgSurface,
           title: const Text('Edit event',
               style: TextStyle(
@@ -858,20 +939,35 @@ class _EventRow extends ConsumerWidget {
                   TextButton(
                     onPressed: () async {
                       final base = when ?? DateTime.now();
+                      // An existing event may legitimately be in the past, so the
+                      // lower bound is the event itself, not today — unlike the create
+                      // form, where a past date would be a new mistake.
+                      // M18 · review S12-9: the bounds reach the event's own date
+                      // (one before 2020, or past the three-year window, made the
+                      // picker assert and the row do nothing); inside them they are
+                      // as before.
+                      final first = base.isBefore(DateTime(2020))
+                          ? DateTime(2020)
+                          : DateTime(base.year - 3);
+                      final last = DateTime(DateTime.now().year + 3);
                       final picked = await showDatePicker(
                         context: ctx,
                         initialDate: base,
-                        // An existing event may legitimately be in the past, so the
-                        // lower bound is the event itself, not today — unlike the create
-                        // form, where a past date would be a new mistake.
-                        firstDate: base.isBefore(DateTime(2020))
-                            ? DateTime(2020)
-                            : DateTime(base.year - 3),
-                        lastDate: DateTime(DateTime.now().year + 3),
+                        firstDate: base.isBefore(first) ? base : first,
+                        lastDate: base.isAfter(last) ? base : last,
                       );
                       // `ctx.mounted` before setState after an await — LIFE-G1.
                       if (picked != null && ctx.mounted) {
-                        setState(() => when = picked);
+                        // M21 · H-03: the picker gives a day at local midnight.
+                        // The event keeps its local time of day, so moving it
+                        // to another day does not move it to 00:00, and its
+                        // own day again is no change at all.
+                        final had = when;
+                        setState(() => when = had == null
+                            ? picked
+                            : DateTime(picked.year, picked.month, picked.day,
+                                had.hour, had.minute, had.second,
+                                had.millisecond, had.microsecond));
                       }
                     },
                     child: const Text('Change date',
@@ -904,15 +1000,32 @@ class _EventRow extends ConsumerWidget {
             ),
           ],
         ),
-      ),
+      )),
     );
     if (ok != true) return;
+
+    // M17 · RM-6b: a capacity that cannot be read was `int.tryParse`'s null —
+    // "unchanged" — so a typo was "Nothing was changed", or, with another field
+    // edited, saved without the capacity edit and without a word.
+    final capProblem = numberInputProblem(capacity.text,
+        what: 'capacity', whole: true, maxWhole: 6);
+    if (capProblem != null) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          backgroundColor: AdminColors.colorBgRaised,
+          content: Text('$capProblem Nothing was saved.',
+              style:
+                  const TextStyle(color: AdminColors.colorStatusWarningText)),
+        ));
+      }
+      return;
+    }
 
     // ONLY WHAT CHANGED. See the class note: a field echoed back unchanged would let this
     // form revert someone else's concurrent edit.
     final newTitle = _changed(title.text, event.title);
     final newLocation = _changed(location.text, event.location);
-    final parsedCap = int.tryParse(capacity.text.trim());
+    final parsedCap = parseWholeNumberInput(capacity.text, maxDigits: 6);
     final newCap = parsedCap == event.maxCapacity ? null : parsedCap;
     final newWhen = when == event.eventDate ? null : when;
 
@@ -938,8 +1051,6 @@ class _EventRow extends ConsumerWidget {
             eventDate: newWhen,
             maxCapacity: newCap,
           );
-      ref.invalidate(adminEventDirectoryProvider);
-      ref.invalidate(adminEventsOverviewProvider);
     } catch (e, st) {
       // The detail goes to the error sink, never into the sentence the operator reads —
       // ERR-G2. And the sentence does not claim the write was saved.
@@ -953,7 +1064,16 @@ class _EventRow extends ConsumerWidget {
               style: TextStyle(color: AdminColors.colorStatusDangerText)),
         ));
       }
+      return;
     }
+    // Applied: the events are read again for the account that acted, open
+    // screen or not. An account change disposes this container and its tree.
+    // M25 · FIX5: back as the same account (A -> B -> A), its generation's
+    // container now.
+    refreshForAccount(container, owner, (c) {
+      c.invalidate(adminEventDirectoryProvider);
+      c.invalidate(adminEventsOverviewProvider);
+    });
   }
 
   /// Null when the field is unchanged OR emptied — 165 treats null as "leave alone", and

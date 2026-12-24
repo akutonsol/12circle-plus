@@ -3,12 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'core/time/local_day.dart';
 import 'core/identity/account_scope.dart';
 import 'core/theme/twelve_circle_theme.dart';
 import 'core/router/app_router.dart';
 import 'core/config/app_build.dart';
 import 'core/config/app_env.dart';
 import 'core/constants/app_constants.dart';
+import 'core/observability/app_failure.dart';
 import 'core/utils/web_logout.dart';
 import 'features/habits/data/habit_reminder_service.dart';
 
@@ -66,9 +68,21 @@ void main() async {
     }
   }
 
-  await HabitReminderService().initialize();
+  await startHabitReminders();
 
   runApp(const CircleFitnessRoot());
+}
+
+/// M23 · D-06: the habit reminders' start (the plugin, and on Android 13+ its
+/// permission request) before the app's. A failure is recorded and the app
+/// starts anyway: it stopped main() before runApp. The service is left not
+/// started, so its next use tries again.
+Future<void> startHabitReminders() async {
+  try {
+    await HabitReminderService().initialize();
+  } catch (e, st) {
+    reportError('main.reminders.initialize', e, st);
+  }
 }
 
 /// The whole app under the account it belongs to (P0-FL-59a).
@@ -189,8 +203,10 @@ class _CircleFitnessAppState extends ConsumerState<CircleFitnessApp> {
       scrollBehavior: _AppScrollBehavior(),
       scaffoldMessengerKey: _messenger,
       // OD-24 · over everything, once the server says this build is retired.
-      builder: (context, app) =>
-          AppUpdateGate(child: _later ? _orPending(context, app) : app!),
+      // M18 · CL-9: what is "today's" follows the day when the app returns.
+      builder: (context, app) => LocalDayFollower(
+          child:
+              AppUpdateGate(child: _later ? _orPending(context, app) : app!)),
       routerConfig: _router,
     );
   }

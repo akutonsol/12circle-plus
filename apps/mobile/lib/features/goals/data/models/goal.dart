@@ -1,3 +1,5 @@
+import '../../../../core/utils/finite_number.dart';
+
 class Goal {
   final String id;
   final String clientId;
@@ -70,9 +72,13 @@ class Goal {
         coachId: m['coach_id'] as String?,
         title: m['title'] as String? ?? '',
         type: m['type'] as String? ?? 'wellness',
-        startValue: (m['start_value'] as num?)?.toDouble(),
-        currentValue: (m['current_value'] as num?)?.toDouble(),
-        targetValue: (m['target_value'] as num?)?.toDouble(),
+        // M22 · X-01: NaN/±Infinity (sent as strings) read as no value.
+        startValue: finiteNumberOrNull(
+            m['start_value'], 'goals.start_value ${m['id']}'),
+        currentValue: finiteNumberOrNull(
+            m['current_value'], 'goals.current_value ${m['id']}'),
+        targetValue: finiteNumberOrNull(
+            m['target_value'], 'goals.target_value ${m['id']}'),
         unit: m['unit'] as String? ?? '',
         targetDate: m['target_date'] != null
             ? DateTime.tryParse(m['target_date'].toString())

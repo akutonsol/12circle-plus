@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/finite_number.dart';
+import '../../../core/widgets/chip_strip.dart';
 import '../../../core/widgets/named_icon_button.dart';
+import '../../../core/widgets/spread_wrap.dart';
 import '../domain/checkin_columns.dart';
 import '../domain/checkin_provider.dart';
 import '../domain/coach_review_queue.dart' as q;
@@ -122,6 +126,8 @@ class _CoachCheckinReviewScreenState
       );
       return;
     }
+    final container = ProviderScope.containerOf(context, listen: false);
+    final owner = _owner;
     setState(() => _saving = true);
     final service = ref.read(weeklyCheckinServiceProvider);
     final coachName = ref.read(currentUserDisplayNameProvider);
@@ -131,6 +137,19 @@ class _CoachCheckinReviewScreenState
       recommendations: _recommendations,
       coachName: coachName,
     );
+    // The next one is taken from the queue as it was BEFORE the re-read below,
+    // because the refreshed queue no longer contains the check-in just
+    // reviewed — its status is now `reviewed` — so asking the new queue for
+    // "the one after this" has nothing to anchor on.
+    final next = ok && mounted && _holds(epoch)
+        ? q.nextInQueue(_queue(), checkin['id'] as String?)
+        : null;
+    // M26 · FOLLOW1: sent, so the queue is re-read on the coach's container of
+    // now, this screen gone or not (A -> B -> A).
+    if (ok) {
+      refreshForAccount(container, owner,
+          (live) => live.invalidate(coachSubmittedCheckinsProvider));
+    }
     if (!mounted) return;
     if (!_holds(epoch)) {
       // Sent by the coach who left: neither its outcome nor the next in their
@@ -145,13 +164,6 @@ class _CoachCheckinReviewScreenState
       // FIT-033's annotation: "Six to review means the flow matters more than
       // the screen ... the primary action is SEND AND OPEN NEXT." Popping back
       // to a list between each of six is the thing the board rejects.
-      //
-      // The next one is taken from the queue as it was BEFORE the invalidate,
-      // because the refreshed queue no longer contains the check-in just
-      // reviewed — its status is now `reviewed` — so asking the new queue for
-      // "the one after this" has nothing to anchor on.
-      final next = q.nextInQueue(_queue(), checkin['id'] as String?);
-      ref.invalidate(coachSubmittedCheckinsProvider);
       // Sent: it holds this check-in on screen no longer.
       _clearDraft();
       if (next != null) {
@@ -307,7 +319,10 @@ class _CoachCheckinReviewScreenState
     final stress = checkin['stress_level'] as int?;
     final sleep = checkinSleepHours(checkin)?.toDouble();
     final notes = checkin['notes'] as String?;
-    final score = (checkin['overall_score'] as num?)?.toDouble() ?? 0;
+    // M24 · NUM-02: unreadable ('NaN', ±Infinity) is no score, recorded.
+    final score = finiteNumberOrNull(checkin['overall_score'],
+            'weekly_checkins.overall_score ${checkin['id']}') ??
+        0;
     final weekNumber = checkin['week_number'] as int?;
 
     return Scaffold(
@@ -340,44 +355,50 @@ class _CoachCheckinReviewScreenState
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(_clientName(checkin),
-                        style: const TextStyle(
-                            color: AppColors.white,
-                            fontSize: 20,
-                            fontWeight: FontWeight.w800)),
-                    // FIT-033 draws `Week 14 · 1 of 6`. The position is the
-                    // feature — see `domain/coach_review_queue.dart`.
-                    Builder(builder: (_) {
-                      final line = q.reviewHeaderLine(
-                        weekNumber: weekNumber,
-                        position:
-                            q.reviewPosition(queue, checkin['id'] as String?),
-                      );
-                      if (line.isEmpty) return const SizedBox.shrink();
-                      return Text(line,
+                // M17 · UX-26: a long name, or large text, wraps beside the
+                // score instead of overflowing.
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_clientName(checkin),
                           style: const TextStyle(
-                              color: AppColors.textSecondary, fontSize: 13));
-                    }),
-                  ],
+                              color: AppColors.white,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w800)),
+                      // FIT-033 draws `Week 14 · 1 of 6`. The position is the
+                      // feature — see `domain/coach_review_queue.dart`.
+                      Builder(builder: (_) {
+                        final line = q.reviewHeaderLine(
+                          weekNumber: weekNumber,
+                          position:
+                              q.reviewPosition(queue, checkin['id'] as String?),
+                        );
+                        if (line.isEmpty) return const SizedBox.shrink();
+                        return Text(line,
+                            style: const TextStyle(
+                                color: AppColors.textSecondary, fontSize: 13));
+                      }),
+                    ],
+                  ),
                 ),
+                if (score > 0) const SizedBox(width: 12),
+                // M17 · UX-51: the badge grows with its number (a fixed 52
+                // circle cut it off from 1.3x).
                 if (score > 0)
-                  Container(
-                    width: 52,
-                    height: 52,
+                  TextFitSquare(
+                    base: 52,
+                    padding: 6,
+                    text: score.toStringAsFixed(1),
+                    style: TextStyle(
+                        color: _scoreColor(score),
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800),
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       color: _scoreColor(score).withValues(alpha: 0.15),
                       border: Border.all(color: _scoreColor(score).withValues(alpha: 0.4)),
                     ),
-                    alignment: Alignment.center,
-                    child: Text(score.toStringAsFixed(1),
-                        style: TextStyle(
-                            color: _scoreColor(score),
-                            fontSize: 15,
-                            fontWeight: FontWeight.w800)),
                   ),
               ],
             ),
@@ -449,11 +470,13 @@ class _CoachCheckinReviewScreenState
                         const SizedBox(width: 8),
                         // The board writes "She wrote". Amara is its
                         // example; a real client must not be misgendered.
-                        Text(q.clientWroteHeading,
-                            style: TextStyle(
-                                color: AppColors.textSecondary,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600)),
+                        Flexible(
+                          child: Text(q.clientWroteHeading,
+                              style: TextStyle(
+                                  color: AppColors.textSecondary,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600)),
+                        ),
                       ]),
                     ),
                     const SizedBox(height: 6),
@@ -516,7 +539,10 @@ class _CoachCheckinReviewScreenState
                   ),
                 ),
                 const SizedBox(width: 10),
-                GestureDetector(
+                // J10 · named (it was a bare GestureDetector: a screen reader
+                // found nothing). Wording follows the app's "Add <thing>".
+                NamedIconButton(
+                  label: 'Add recommendation',
                   onTap: _addRecommendation,
                   child: Container(
                     width: 48,
@@ -548,7 +574,11 @@ class _CoachCheckinReviewScreenState
                             child: Text(entry.value,
                                 style: const TextStyle(color: AppColors.white, fontSize: 13)),
                           ),
-                          GestureDetector(
+                          // J10 · named, and a 44 dp target (a bare 16 dp
+                          // cross). Wording follows the app's "Remove <thing>",
+                          // naming which one.
+                          NamedIconButton(
+                            label: 'Remove recommendation: ${entry.value}',
                             onTap: () => setState(() => _recommendations.removeAt(entry.key)),
                             child: const Icon(Icons.close, color: AppColors.textTertiary, size: 16),
                           ),
@@ -590,8 +620,11 @@ class _CoachCheckinReviewScreenState
                   label: 'Record',
                   enabled: false,
                   excludeSemantics: true,
+                  // M17 · UX-51: at least 50 high, and taller at large text
+                  // (a fixed 50 cut the label off from 2x).
                   child: Container(
-                    height: 50,
+                    constraints: const BoxConstraints(minHeight: 50),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: AppColors.surfaceDark,
@@ -599,6 +632,7 @@ class _CoachCheckinReviewScreenState
                       border: Border.all(color: AppColors.surfaceDarkElevated),
                     ),
                     child: const Text('Record',
+                        textAlign: TextAlign.center,
                         style: TextStyle(
                             color: AppColors.textTertiary,
                             fontSize: 14,
@@ -609,17 +643,24 @@ class _CoachCheckinReviewScreenState
               const SizedBox(width: 10),
               // `Adjust plan` → `/program-builder`, the route the coach nav
               // itself uses for `Programs` (app_shell.dart:100). Not invented.
+              // Pushed, not gone to (mission 15, round 2): FIT-033 makes it a
+              // step inside the review, as the dashboard opens it. `go`
+              // replaced the review, so the coach's unsent reply was lost and
+              // the screen came back on the queue's first check-in.
               Expanded(
                 child: Semantics(
                   button: true,
                   label: 'Adjust plan',
                   excludeSemantics: true,
-                  onTap: () => context.go('/program-builder'),
+                  onTap: () => context.push('/program-builder'),
                   child: GestureDetector(
-                    onTap: () => context.go('/program-builder'),
+                    onTap: () => context.push('/program-builder'),
                     behavior: HitTestBehavior.opaque,
+                    // M17 · UX-51: at least 50 high, and taller when the label
+                    // wraps (a fixed 50 cut it off from 1.3x).
                     child: Container(
-                      height: 50,
+                      constraints: const BoxConstraints(minHeight: 50),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: AppColors.surfaceDark,
@@ -627,6 +668,7 @@ class _CoachCheckinReviewScreenState
                         border: Border.all(color: AppColors.surfaceDarkElevated),
                       ),
                       child: const Text('Adjust plan',
+                          textAlign: TextAlign.center,
                           style: TextStyle(
                               color: AppColors.white,
                               fontSize: 14,
@@ -644,9 +686,11 @@ class _CoachCheckinReviewScreenState
             Builder(builder: (_) {
               final label = q.primaryActionLabel(
                   q.reviewPosition(queue, checkin['id'] as String?));
-              return SizedBox(
-                width: double.infinity,
-                height: 54,
+              // M17 · UX-51: at least 54 high and full width, and taller at
+              // large text (a fixed 54 cut the label off at 3x).
+              return ConstrainedBox(
+                constraints: const BoxConstraints(
+                    minWidth: double.infinity, minHeight: 54),
                 child: Semantics(
                   button: true,
                   label: label,
@@ -696,17 +740,22 @@ class _SummaryRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.only(bottom: 10),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        // M17 · UX-26: the value wraps under its label when the two do not
+        // fit on one line.
+        child: SpreadWrap(
+          spacing: 12,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Row(children: [
+            Row(mainAxisSize: MainAxisSize.min, children: [
               Icon(icon, color: AppColors.purple, size: 16),
               const SizedBox(width: 8),
-              Text(label,
-                  style: TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600)),
+              Flexible(
+                child: Text(label,
+                    style: TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600)),
+              ),
             ]),
             Text(value,
                 style: const TextStyle(

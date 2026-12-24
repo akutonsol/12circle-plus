@@ -1,4 +1,5 @@
 import '../../classes/domain/class_provider.dart' show refreshClassesProvider;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../data/dashboard_service.dart';
@@ -27,37 +28,84 @@ final waterIntakeProvider = StateProvider<int>((ref) {
 final stepsProvider = StateProvider<int?>((ref) => null);
 
 // ── Streak (consecutive active days from daily_scores) ────────────────────────
+/// Activity's day streak: the run of consecutive local calendar days in
+/// [dates] (`daily_scores.score_date`, `yyyy-mm-dd`) ending today, or
+/// yesterday when today has no score yet.
+///
+/// M18 BK-6: it measured gaps with `difference(...).inDays` from now. Across a
+/// clock change a 24-hour gap is not a day: the evening after the clocks went
+/// back a live streak read 0, and the night after they went forward a missed
+/// day was not seen. It steps by calendar day, as M18-STREAK's
+/// `habitStreakFrom` does.
+@visibleForTesting
+int scoreStreakFrom(List<String> dates, DateTime now) {
+  final have = dates.toSet();
+  String fmt(DateTime d) => '${d.year.toString().padLeft(4, '0')}-'
+      '${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  var day = DateTime(now.year, now.month, now.day);
+  if (!have.contains(fmt(day))) day = DateTime(day.year, day.month, day.day - 1);
+  var streak = 0;
+  while (have.contains(fmt(day))) {
+    streak++;
+    day = DateTime(day.year, day.month, day.day - 1);
+  }
+  return streak;
+}
+
 final streakProvider = FutureProvider<int>((ref) async {
   // QAX-SES-01: recompute for whoever is signed in now, not whoever was.
   final uid = ref.watch(currentUserProvider.select((u) => u?.id));
   // Live on `daily_scores` (037's publication): see todayScoreProvider.
   // Not on its first value (0): that read everything a second time on mount,
   // and one outage was recorded twice.
-  ref.watch(tableTickerProvider('daily_scores')
-      .select((tick) => tick.asData?.value ?? 0));
+  watchTableChanges(ref, 'daily_scores');
   if (uid == null) return 0;
   try {
-    final rows = await Supabase.instance.client
-        .from('daily_scores')
-        .select('score_date, total_score')
-        .eq('user_id', uid)
-        .gt('total_score', 0)
-        .order('score_date', ascending: false)
-        .limit(90);
-    if ((rows as List).isEmpty) return 0;
-    int streak = 0;
-    var expected = DateTime.now();
-    for (final row in rows) {
-      final d = DateTime.parse(row['score_date'] as String);
-      final diff = expected.difference(d).inDays;
-      if (diff == 0 || diff == 1) {
-        streak++;
-        expected = d;
-      } else {
-        break;
+    // M25 · W6 · PS-I4-09: newest first, a page of 90 days at a time, until the
+    // run has ended inside what was read (as progress_screen's
+    // _readPhotoStreak): it was counted over the newest 90 only.
+    const page = 90;
+    final now = DateTime.now();
+    final dates = <String>[];
+    (String, String)? ends; // the last page's first and last day
+    for (var from = 0;; from += page) {
+      // The next page is this member's days asked for on whoever is signed in.
+      if (from > 0 && Supabase.instance.client.auth.currentUser?.id != uid) {
+        throw StateError('streakProvider: the signed-in account changed');
+      }
+      final rows = await Supabase.instance.client
+          .from('daily_scores')
+          .select('score_date, total_score')
+          .eq('user_id', uid)
+          .gt('total_score', 0)
+          .order('score_date', ascending: false)
+          .range(from, from + page - 1);
+      final got = [for (final row in rows as List) row['score_date'] as String];
+      // One row per day (UNIQUE(user_id, score_date)): a page that begins and
+      // ends with the last page's days is that page again (a server not
+      // honouring the range), which would be asked for without end. W6b
+      // (REVIEW_W6 F4), readAllRows-style but not its exact rule (TIDY2,
+      // REVIEW_W6b N1): readAllRows compares the `id`s of full pages only;
+      // this compares the same (first, last) days of every page with rows. A
+      // day scored ahead of the read between two pages only shifts the next
+      // one by a day, and that read is correct (scoreStreakFrom counts the
+      // repeated day once).
+      if (got.isNotEmpty) {
+        if ((got.first, got.last) == ends) {
+          throw StateError('paged read did not advance: the page at offset '
+              '$from repeats the one before it');
+        }
+        ends = (got.first, got.last);
+      }
+      dates.addAll(got);
+      final streak = scoreStreakFrom(dates, now);
+      if (got.length < page || streak == 0) return streak;
+      // The run is over once a day before its first day has been read.
+      if (DateTime.parse(got.last)
+          .isBefore(DateTime(now.year, now.month, now.day - streak))) {
+        return streak;
       }
     }
-    return streak;
   } catch (e, st) {
     // P0-FL-60b · was `return 0`: a failed read told the member their streak
     // was gone.

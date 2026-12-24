@@ -7,6 +7,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../payments/domain/entitlements.dart';
 import 'qa_models.dart';
+import '../../../core/utils/count_label.dart';
 
 /// Reachability + row-count + latency for one table under the current session.
 Future<QaCheck> _table(SupabaseClient db, String t) async {
@@ -14,7 +15,7 @@ Future<QaCheck> _table(SupabaseClient db, String t) async {
   try {
     final n = await db.from(t).count(CountOption.exact);
     sw.stop();
-    return QaCheck(t, QaStatus.pass, '$n rows · ${sw.elapsedMilliseconds}ms', sw.elapsedMilliseconds);
+    return QaCheck(t, QaStatus.pass, '${countLabel(n, 'row')} · ${sw.elapsedMilliseconds}ms', sw.elapsedMilliseconds);
   } catch (_) {
     // Count may be blocked (RLS/policy); fall back to a reachability probe.
     try {
@@ -517,9 +518,9 @@ class ProgramIntegritySuite implements QaSuite {
           }
         }
         checks.add(QaCheck('Exercises missing rest', noRest == 0 ? QaStatus.pass : QaStatus.warn,
-            noRest == 0 ? 'all have rest' : '$noRest exercise entries'));
+            noRest == 0 ? 'all have rest' : countLabel(noRest, 'exercise entry', 'exercise entries')));
         checks.add(QaCheck('Unnamed exercise refs', badRef == 0 ? QaStatus.pass : QaStatus.fail,
-            badRef == 0 ? 'all named' : '$badRef entries'));
+            badRef == 0 ? 'all named' : countLabel(badRef, 'entry', 'entries')));
       }
     } catch (e) {
       checks.add(QaCheck('Program scan', QaStatus.warn, e.toString()));
@@ -655,7 +656,7 @@ class ContentQualitySuite implements QaSuite {
       final fracs = checks.map((c) => c.value ?? 0).toList();
       final score = fracs.isEmpty ? 0.0 : fracs.reduce((a, b) => a + b) / fracs.length;
       checks.insert(0, QaCheck('Quality score', score >= 0.9 ? QaStatus.pass : QaStatus.warn,
-          '${(score * 100).toStringAsFixed(0)}% · $n exercises', 0, score));
+          '${(score * 100).toStringAsFixed(0)}% · ${countLabel(n, 'exercise')}', 0, score));
     } catch (e) {
       checks.add(QaCheck('Content scan', QaStatus.warn, e.toString()));
     }

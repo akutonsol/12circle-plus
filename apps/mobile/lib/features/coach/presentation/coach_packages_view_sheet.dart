@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../data/package_service.dart';
+import '../../../core/utils/count_label.dart';
+import '../../../core/utils/finite_number.dart';
 
 const _card  = Color(0xFF0E0B16);
 const _panel = Color(0xFF171026);
@@ -71,12 +73,17 @@ class _CoachPackagesSheetState extends State<_CoachPackagesSheet> {
 
   String _priceLabel(Map<String, dynamic> p) {
     final type = p['type'] as String? ?? '';
-    final price = (p['price'] as num?)?.toDouble() ?? 0;
+    // M24 · NUM-01: unreadable ('NaN', ±Infinity) is no price, recorded.
+    final price =
+        finiteNumberOrNull(p['price'], 'coach_packages.price ${p['id']}') ?? 0;
     final sessions = (p['sessions'] as num?)?.toInt() ?? 0;
     final amount = '\$${price.toStringAsFixed(price % 1 == 0 ? 0 : 2)}';
+    // M18 · VM-2: a Hybrid is billed monthly and a Consultation is one price;
+    // both read "/session".
+    if (packageRecurs(type)) return '$amount/mo';
     return switch (type) {
-      'monthly' => '$amount/mo',
-      'bulk' => '$amount · $sessions sessions',
+      'bulk' => '$amount · ${countLabel(sessions, 'session')}',
+      'consultation' => amount,
       _ => '$amount/session',
     };
   }

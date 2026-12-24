@@ -114,7 +114,17 @@ class HabitReminderService {
     if (owner == null) return cancelAll();
     final run = ++_run;
     _cancelled = false;
-    await initialize();
+    // M24 · M23-NF-03 (HB-3): after a start-up failure (main.dart, D-06) this
+    // is the retry, and its caller does not await it (habit_provider.dart):
+    // a second refusal escaped as an uncaught async error, recorded nowhere.
+    // Recorded once, as cancelAll does; nothing is scheduled, and the next
+    // schedule tries again.
+    try {
+      await initialize();
+    } catch (e, st) {
+      reportError('HabitReminderService.schedule', e, st);
+      return;
+    }
     await _clear(run, 'HabitReminderService.schedule', owner: owner);
     if (run != _run || signedInUid() != owner) return _leave(run);
 
@@ -124,6 +134,11 @@ class HabitReminderService {
     await _rememberOwner(habitsWithReminders.isEmpty ? null : owner);
     if (run != _run || signedInUid() != owner) return _leave(run);
 
+    // M24 · REVIEW_M M-1: placing one was unguarded on the same un-awaited
+    // path, so a refusal escaped as an uncaught async error and the rest were
+    // never placed. As in [_clear]: one that cannot be placed does not keep
+    // the rest; the first failure is recorded.
+    var placedAll = true;
     for (int i = 0; i < habitsWithReminders.length; i++) {
       final habit = habitsWithReminders[i];
       final parts = habit.reminderTime!.split(':');
@@ -132,13 +147,18 @@ class HabitReminderService {
       final minute = int.tryParse(parts[1]);
       if (hour == null || minute == null) continue;
 
-      await _scheduleDaily(
-        id: 1000 + i,
-        title: '${habit.emoji} Time for ${habit.name}!',
-        body: _reminderBody(habit),
-        hour: hour,
-        minute: minute,
-      );
+      try {
+        await _scheduleDaily(
+          id: 1000 + i,
+          title: '${habit.emoji} Time for ${habit.name}!',
+          body: _reminderBody(habit),
+          hour: hour,
+          minute: minute,
+        );
+      } catch (e, st) {
+        if (placedAll) reportError('HabitReminderService.schedule', e, st);
+        placedAll = false;
+      }
       if (run != _run || signedInUid() != owner) {
         return _leave(run, placed: 1000 + i);
       }
@@ -184,11 +204,7 @@ class HabitReminderService {
     required int hour,
     required int minute,
   }) async {
-    final now = tz.TZDateTime.now(tz.local);
-    var scheduled = tz.TZDateTime(tz.local, now.year, now.month, now.day, hour, minute);
-    if (scheduled.isBefore(now)) {
-      scheduled = scheduled.add(const Duration(days: 1));
-    }
+    final scheduled = _nextAt(DateTime.now(), hour, minute);
 
     await _plugin.zonedSchedule(
       id,
@@ -201,6 +217,21 @@ class HabitReminderService {
           UILocalNotificationDateInterpretation.absoluteTime,
       matchDateTimeComponents: DateTimeComponents.time,
     );
+  }
+
+  /// M19 · CH-6: the next [hour]:[minute] on the device's clock, as the
+  /// instant it is. It was built in `tz.local`, which nothing in the app sets
+  /// (there is no device-zone lookup) and `initializeTimeZones()` leaves UTC:
+  /// "08:30" arrived at 08:30 UTC. `DateTime` knows the device's zone.
+  /// The plugin repeats it daily at that instant, so after a daylight-saving
+  /// change it is an hour off until the reminders are next scheduled (each
+  /// time the habit list loads).
+  static tz.TZDateTime _nextAt(DateTime now, int hour, int minute) {
+    var at = DateTime(now.year, now.month, now.day, hour, minute);
+    if (at.isBefore(now)) {
+      at = DateTime(now.year, now.month, now.day + 1, hour, minute);
+    }
+    return tz.TZDateTime.from(at, tz.UTC);
   }
 
   String _reminderBody(Habit habit) {

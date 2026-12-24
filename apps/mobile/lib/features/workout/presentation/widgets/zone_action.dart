@@ -9,7 +9,10 @@ class ZoneAction extends StatelessWidget {
   final IconData icon;
   final String label;
   final Color color;
-  final VoidCallback onTap;
+
+  /// Null disables the control: it is drawn dimmed and announced as
+  /// unavailable.
+  final VoidCallback? onTap;
   const ZoneAction({
     super.key,
     required this.icon,
@@ -21,21 +24,25 @@ class ZoneAction extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Semantics(
         button: true,
+        enabled: onTap != null,
         label: label,
-        child: GestureDetector(
-          onTap: onTap,
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            alignment: Alignment.center,
+        child: Opacity(
+          opacity: onTap == null ? 0.4 : 1,
+          child: GestureDetector(
+            onTap: onTap,
+            behavior: HitTestBehavior.opaque,
             child: Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.12),
-                shape: BoxShape.circle,
-                border: Border.all(color: color.withValues(alpha: 0.3))),
-              child: Icon(icon, color: color, size: 18),
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              alignment: Alignment.center,
+              child: Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                    color: color.withValues(alpha: 0.12),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: color.withValues(alpha: 0.3))),
+                child: Icon(icon, color: color, size: 18),
+              ),
             ),
           ),
         ),

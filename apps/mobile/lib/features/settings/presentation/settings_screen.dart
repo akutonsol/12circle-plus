@@ -9,7 +9,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/identity/account_scope.dart'
-    show signOutFailedText, signOutOfDevice, signedInUid;
+    show refreshForAccount, signOutFailedText, signOutOfDevice, signedInUid;
+import '../../../core/config/app_build.dart' show kAppBuild;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
 import '../../../core/utils/web_logout.dart';
@@ -137,6 +138,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _unitSaveOtherAccount = true;
       return false;
     }
+    // M25 · I4A-03 (M19 SA-7 (b), as the coaching-mode sheet below): taken
+    // before the wait. [ref] is this screen's; refreshing the profile through
+    // it after leaving Settings threw, a stored unit was recorded as a failed
+    // save, and the app stayed in the old unit.
+    final container = ProviderScope.containerOf(context, listen: false);
     try {
       final rows = await Supabase.instance.client.from('user_profiles').update({
         'unit_preference': unit == 'KG' ? 'metric' : 'imperial',
@@ -146,13 +152,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             StateError('unit_preference update changed 0 rows'));
         return false;
       }
-      ref.invalidate(currentUserProfileProvider);
-      return true;
     } catch (e, st) {
       reportError('settings.persistUnit', e, st);
       _unitSaveWasOffline = isNetworkFailure(e);
       return false;
     }
+    // Stored: the profile is read again for the member who saved, open
+    // screen or not. An account change disposes this container and its
+    // tree: nothing of theirs is refreshed then. M25 · FIX5: back as the
+    // same member (A -> B -> A), their generation's container now.
+    refreshForAccount(container, uid,
+        (c) => c.invalidate(currentUserProfileProvider));
+    return true;
   }
 
   /// Set by a failed [_persistUnit]: true only for a network failure.
@@ -481,6 +492,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       iconColor: _C.onSurfaceVar,
                       title: 'Sound Effects',
                       trailing: _PurpleToggle(
+                        label: 'Sound Effects',
                         value: _soundEffects,
                         onChanged: (v) => setState(() => _soundEffects = v),
                       ),
@@ -564,9 +576,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   const SizedBox(height: 24),
 
                   // Version
-                  const Center(
-                    child: Text('12 CIRCLE FITNESS v1.0.0 (BUILD 001)',
-                      style: TextStyle(
+                  // M18 · SA-6: the build number is kAppBuild (the pubspec +N
+                  // the 236 build gate reads), not a literal 001.
+                  Center(
+                    child: Text('12 CIRCLE FITNESS v1.0.0 (BUILD ${kAppBuild.toString().padLeft(3, '0')})',
+                      style: const TextStyle(
                         color: _C.onSurfaceMuted,
                         fontSize: 9,
                         fontWeight: FontWeight.w600,
@@ -700,7 +714,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 class _CoachingModeRow extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final mode = ref.watch(coachingModeProvider);
+    // M18 AW-5: the mode as READ. Unknown ('…' while unread, '—' after a
+    // failed read) is not Self Guided: the sheet, which marks the current
+    // mode, opens only for a known one; after a failure a tap reads it again.
+    final read = ref.watch(coachingModeNotifierProvider);
+    final mode = ref.watch(knownCoachingModeProvider);
     // P0-FL-59e · whose mode that is: what it is keyed by, bound into the tap.
     final owner = ref.watch(currentUserProvider.select((u) => u?.id));
 
@@ -708,6 +726,7 @@ class _CoachingModeRow extends ConsumerWidget {
       CoachingMode.selfGuided  => _C.primary,
       CoachingMode.aiGuided    => const Color(0xFF6FFBBE),
       CoachingMode.coachGuided => const Color(0xFFF8ACFF),
+      null                     => _C.onSurfaceVar,
     };
 
     return _SettingsRow(
@@ -715,11 +734,16 @@ class _CoachingModeRow extends ConsumerWidget {
         CoachingMode.selfGuided  => Icons.self_improvement_outlined,
         CoachingMode.aiGuided    => Icons.auto_awesome_outlined,
         CoachingMode.coachGuided => Icons.emoji_people_outlined,
+        null                     => Icons.tune_outlined,
       },
       iconColor: modeColor,
       title: 'Coaching Mode',
       trailing: GestureDetector(
-        onTap: () => _showCoachingModeSheet(context, mode, owner),
+        onTap: mode != null
+            ? () => _showCoachingModeSheet(context, mode, owner)
+            : read.hasError
+                ? () => ref.invalidate(coachingModeNotifierProvider)
+                : null,
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -728,7 +752,7 @@ class _CoachingModeRow extends ConsumerWidget {
               borderRadius: BorderRadius.circular(999),
               border: Border.all(color: modeColor.withValues(alpha: 0.3)),
             ),
-            child: Text(mode.displayName,
+            child: Text(coachingModeLabel(read),
               style: TextStyle(color: modeColor, fontSize: 11,
                 fontWeight: FontWeight.w700, letterSpacing: 0.5)),
           ),
@@ -752,7 +776,8 @@ class _CoachingModeRow extends ConsumerWidget {
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (_) => _CoachingModeSheet(current: current, owner: owner),
+      builder: (_) =>
+          _CoachingModeSheet(current: current, owner: owner, page: context),
     );
   }
 }
@@ -762,7 +787,11 @@ class _CoachingModeSheet extends StatefulWidget {
 
   /// The member whose mode [current] is.
   final String? owner;
-  const _CoachingModeSheet({required this.current, required this.owner});
+
+  /// M27 · B5 · D-08: the Settings page (the row) the sheet was opened from.
+  final BuildContext page;
+  const _CoachingModeSheet(
+      {required this.current, required this.owner, required this.page});
   @override
   State<_CoachingModeSheet> createState() => _CoachingModeSheetState();
 }
@@ -820,16 +849,61 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
     return false;
   }
 
+  /// M18 · coaching-mode double tap: an apply is running. `_saving` (which
+  /// takes Apply away) is set only once the coaches are read and the end of
+  /// coaching answered, so a second tap meanwhile ran a second apply — two
+  /// "End coaching" dialogs, or the mode written twice.
+  bool _applying = false;
+
+  /// M26 · FIXR4 · R4A-3: the newest Apply of any sheet. A dismissed sheet
+  /// finishes its switch only while no later Apply was tapped.
+  static int _latestApply = 0;
+
+  /// M27 · B6 · B5-F1: the newest Apply whose mode save settled for the
+  /// member. An older dismissed sheet's failed save is not said once a later
+  /// Apply's save has landed, or its own failure was said (which supersedes
+  /// it); a later Apply that saved nothing (its coach kept, its sheet gone),
+  /// or whose save failed unsaid (M27 · B6b · B6-F1), does not hide it.
+  static int _latestSave = 0;
+
+  /// M28 · B6b-F1: the Applies whose mode save is out.
+  static final Set<int> _savesOut = {};
+
+  /// M28 · B6b-F1: an older dismissed Apply's failure, not said while a later
+  /// save is out (it would be read as that save's, and that save may still
+  /// land). Said once if that save fails unsaid; dropped once it lands or its
+  /// own failure is said. One at a time: the newest held (the same sentence).
+  static ({int apply, String? owner, ScaffoldMessengerState messenger})?
+      _heldFailure;
+
   Future<void> _apply() async {
+    if (_applying) return;
+    _applying = true;
+    try {
+      await _applyOnce();
+    } finally {
+      _applying = false;
+    }
+  }
+
+  Future<void> _applyOnce() async {
+    // M26 · FIXR5 · R1: this Apply ended coaching (a step of it went out).
+    var ended = false;
+    // M18 (review N5): what Apply was tapped for. The options can still be
+    // tapped while the coaches are read; the mode then written, and the one
+    // the member confirms ending coaching for, must be this one.
+    final chosen = _selected;
     if (!_stillOwner('coaching mode')) return;
+    final apply = ++_latestApply;
     final messenger = ScaffoldMessenger.of(context);
+    final page = widget.page;
     // The lists re-read below outlive this sheet, and the page under it.
     final container = ProviderScope.containerOf(context, listen: false);
 
     // Self/AI-Guided means no coach. If the client is leaving an active-coach
     // state for self/AI, they must end coaching first. (No prompt for a plain
     // self<->AI switch, where there's no coach involved.)
-    if (_selected != CoachingMode.coachGuided) {
+    if (chosen != CoachingMode.coachGuided) {
       // A failed read is not "no coach": switching on it left the client
       // Self/AI-Guided with the coaching still active, never asked to end it.
       final List<Map<String, dynamic>> coaches;
@@ -844,7 +918,12 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
       }
       if (!mounted || !_stillOwner('coaching mode')) return;
       if (coaches.isNotEmpty) {
-        final confirmed = await _confirmEndCoaching(coaches);
+        // M27 · B5 · D-11: a sheet swiped away is still mounted while it
+        // animates out. It does not ask to end the coaching: nothing has
+        // changed, as for a sheet already gone. (One under another page is
+        // still active, and asks as before.)
+        if (!(ModalRoute.of(context)?.isActive ?? false)) return;
+        final confirmed = await _confirmEndCoaching(coaches, chosen);
         if (confirmed != true) return; // kept their coach → abort the switch
         if (!mounted || !_stillOwner('end coaching')) return;
         setState(() => _saving = true);
@@ -897,14 +976,28 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
             return;
           }
           // One of several may have ended: re-read even if the sheet is gone.
-          container.invalidate(myCoachesProvider);
-          container.invalidate(assignedCoachProvider);
-          container.invalidate(clientRelationshipProvider);
-          // DD-F2: an ended relationship is also a plan (client_plan() answers
-          // coach_guided for one) -- re-read it here, not only after setMode
-          // succeeds, or PaywallGate keeps coaching features unlocked (#162).
-          container.invalidate(clientPlanProvider);
-          if (!mounted) return;
+          // M25 · FIX5: in [_owner]'s generation now (A -> B -> A).
+          refreshForAccount(container, _owner, (c) {
+            c.invalidate(myCoachesProvider);
+            c.invalidate(assignedCoachProvider);
+            c.invalidate(clientRelationshipProvider);
+            // DD-F2: an ended relationship is also a plan (client_plan()
+            // answers coach_guided for one) -- re-read it here, not only after
+            // setMode succeeds, or PaywallGate keeps coaching features
+            // unlocked (#162).
+            c.invalidate(clientPlanProvider);
+          });
+          // M27 · B5 · D-08: dismissed while the coaching was being ended:
+          // said on Settings while it is still there. (Settings left too:
+          // nothing is said, as coaching_mode_row_keeps_its_owner_test pins.)
+          if (!mounted) {
+            // M27 · B6 · B5-F1: B5's rule kept here. The coaching did not
+            // end, so nothing changed; a later Apply decides.
+            if (page.mounted && apply == _latestApply) {
+              _sayModeNotSaved(messenger, apply);
+            }
+            return;
+          }
           setState(() => _saving = false);
           messenger.showSnackBar(const SnackBar(
             content: Text('Could not save coaching mode.')));
@@ -913,50 +1006,167 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
         // Ended: the coach lists are re-read even if the sheet was swiped away
         // meanwhile (they are the page's, not the sheet's).
         if (!stillOwnerAfterSent('coaching mode')) return;
-        container.invalidate(myCoachesProvider);
-        container.invalidate(assignedCoachProvider);
-        container.invalidate(clientRelationshipProvider);
-        // DD-F2: an ended relationship is also a plan (client_plan() answers
-        // coach_guided for one) -- re-read it here, not only after setMode
-        // succeeds, or PaywallGate keeps coaching features unlocked (#162).
-        container.invalidate(clientPlanProvider);
-        if (!mounted) return;
+        ended = sent;
+        // M25 · FIX5: in [_owner]'s generation now (A -> B -> A).
+        refreshForAccount(container, _owner, (c) {
+          c.invalidate(myCoachesProvider);
+          c.invalidate(assignedCoachProvider);
+          c.invalidate(clientRelationshipProvider);
+          // DD-F2: an ended relationship is also a plan (client_plan()
+          // answers coach_guided for one) -- re-read it here, not only after
+          // setMode succeeds, or PaywallGate keeps coaching features unlocked
+          // (#162).
+          c.invalidate(clientPlanProvider);
+        });
+        if (!mounted) {
+          await _finishDismissed(container, messenger, chosen, apply);
+          return;
+        }
       }
     }
 
     if (!mounted || !_stillOwner('coaching mode')) return;
     setState(() => _saving = true);
     try {
-      await container
-          .read(coachingModeNotifierProvider.notifier)
-          .setMode(_selected);
+      await _saveMode(container, chosen, apply);
     } catch (e, st) {
       reportError('CoachingModeSheet.apply.setMode', e, st);
-      if (!mounted || !_stillOwner('coaching mode')) return;
+      // M26 · FIXR5 · R1: dismissed while saving, with the coaching ended.
+      // M27 · B6b · B6-F1: one that ended no coaching fails unsaid (D-09),
+      // and so does not hide an older failure (M28 · B6b-F1: one held for it
+      // is said now).
+      if (!mounted) {
+        if (ended && _sayModeNotSaved(messenger, apply)) _markSaved(apply);
+        _releaseHeldFailure();
+        return;
+      }
+      if (!_stillOwner('coaching mode')) {
+        _releaseHeldFailure();
+        return;
+      }
       setState(() => _saving = false);
       messenger.showSnackBar(SnackBar(
         content: Text('Could not save coaching mode.')));
+      _markSaved(apply);
       return; // keep the sheet open so the change isn't silently lost
     }
-    if (!mounted || !_stillOwner('coaching mode')) return;
+    _markSaved(apply);
     // Refresh coach-dependent views so a mode change is reflected immediately
     // (e.g. the profile's My Coach section), even if the prompt path didn't run.
-    container.invalidate(assignedCoachProvider);
-    container.invalidate(clientRelationshipProvider);
-    container.invalidate(myCoachesProvider);
+    // M26 · W2 · REVIEW_FIX5 N4 (M25-SEC-04 R3): in [_owner]'s generation NOW,
+    // sheet open or not. After A -> B -> A the sheet is gone, and
+    // `if (!mounted …) return` skipped them: A's new tree kept My Coach as it
+    // was read before the mode landed. Nothing for another account.
+    refreshForAccount(container, _owner, (c) {
+      c.invalidate(assignedCoachProvider);
+      c.invalidate(clientRelationshipProvider);
+      c.invalidate(myCoachesProvider);
+    });
+    if (!mounted || !_stillOwner('coaching mode')) return;
+    // M26 · FIXR5 · R4: a dismissed sheet is still mounted while it animates
+    // out, and a pop then closed the page under it. Only the sheet is popped.
+    if (!(ModalRoute.of(context)?.isCurrent ?? false)) {
+      // M26 · FIXR6: still open under another page, the save is over: Apply,
+      // not a spinner for good.
+      setState(() => _saving = false);
+      return;
+    }
     Navigator.pop(context);
-    if (_selected == CoachingMode.coachGuided) {
+    if (chosen == CoachingMode.coachGuided) {
       context.push('/coach-marketplace');
     }
   }
 
-  Future<bool?> _confirmEndCoaching(List<Map<String, dynamic>> coaches) {
+  /// M26 · FIXR4 · R4A-3: the sheet was dismissed while the coaching was being
+  /// ended. "End & switch" was confirmed and the end cannot be taken back, so
+  /// the mode chosen with it is still saved. Only for [_owner], in the
+  /// generation that asked (A -> B -> A: that sheet closed with its session,
+  /// and nothing is sent), and only while no later Apply was tapped.
+  Future<void> _finishDismissed(ProviderContainer container,
+      ScaffoldMessengerState messenger, CoachingMode chosen, int apply) async {
+    var sameGeneration = false;
+    refreshForAccount(container, _owner,
+        (live) => sameGeneration = identical(live, container));
+    if (!sameGeneration || apply != _latestApply) return;
+    try {
+      await _saveMode(container, chosen, apply);
+    } catch (e, st) {
+      reportError('CoachingModeSheet.apply.setMode', e, st);
+      if (_sayModeNotSaved(messenger, apply)) _markSaved(apply);
+      _releaseHeldFailure();
+      return;
+    }
+    _markSaved(apply);
+  }
+
+  /// M28 · B6b-F1: [apply]'s mode save, counted as out until it settles.
+  static Future<void> _saveMode(
+      ProviderContainer container, CoachingMode chosen, int apply) async {
+    _savesOut.add(apply);
+    try {
+      await container
+          .read(coachingModeNotifierProvider.notifier)
+          .setMode(chosen);
+    } finally {
+      _savesOut.remove(apply);
+    }
+  }
+
+  /// M27 · B6b · B6-F1: [apply]'s save landed, or its failure was said.
+  /// M28 · B6b-F1: an older failure held for it is dropped.
+  static void _markSaved(int apply) {
+    if (apply > _latestSave) _latestSave = apply;
+    final held = _heldFailure;
+    if (held != null && held.apply < _latestSave) _heldFailure = null;
+  }
+
+  /// M28 · B6b-F1: a save settled without landing or saying its failure. The
+  /// held failure is said once no later save is out, unless a later save
+  /// landed or was said meanwhile, and only to its member, through a
+  /// messenger still there (A -> B -> A takes it with its tree).
+  static void _releaseHeldFailure() {
+    final held = _heldFailure;
+    if (held == null || _savesOut.any((s) => s > held.apply)) return;
+    _heldFailure = null;
+    if (held.apply < _latestSave) return;
+    if (_signedIn != held.owner || !held.messenger.mounted) return;
+    held.messenger.showSnackBar(
+        const SnackBar(content: Text('Could not save coaching mode.')));
+    _markSaved(held.apply);
+  }
+
+  /// M26 · FIXR5 · R1: the sheet is gone, the coaching ended and the mode was
+  /// not saved (M27 · B5 · D-08: or ending the coaching failed). Said on the
+  /// page, to [_owner] only, and not through a messenger that went with its
+  /// tree (A -> B -> A). M27 · B5 · D-10: not once a later Apply decided.
+  /// M27 · B6 · B5-F1: that is, once a later Apply's save landed or its own
+  /// failure was said (M27 · B6b · B6-F1); one that saved nothing, or failed
+  /// unsaid, does not hide this one. True when it was said. M28 · B6b-F1:
+  /// held, not said, while a later save is out.
+  bool _sayModeNotSaved(ScaffoldMessengerState messenger, int apply) {
+    if (apply < _latestSave) return false;
+    if (_signedIn != _owner || !messenger.mounted) return false;
+    // M28 · B6b-F1: a later save is out: held until it settles.
+    if (_savesOut.any((s) => s > apply)) {
+      final held = _heldFailure;
+      if (held == null || held.apply < apply) {
+        _heldFailure = (apply: apply, owner: _owner, messenger: messenger);
+      }
+      return false;
+    }
+    messenger.showSnackBar(
+        const SnackBar(content: Text('Could not save coaching mode.')));
+    return true;
+  }
+
+  Future<bool?> _confirmEndCoaching(
+      List<Map<String, dynamic>> coaches, CoachingMode mode) {
     final c = coaches.first['coach'] as Map<String, dynamic>? ?? {};
     final coachName = 'Coach ${('${c['first_name'] ?? ''} ${c['last_name'] ?? ''}').trim()}'.trim();
     final who = coaches.length > 1
         ? 'your ${coaches.length} coaches'
         : (coachName == 'Coach' ? 'your coach' : coachName);
-    final modeName = _selected == CoachingMode.aiGuided ? 'AI-Guided' : 'Self-Guided';
+    final modeName = mode == CoachingMode.aiGuided ? 'AI-Guided' : 'Self-Guided';
     return showDialog<bool>(
       context: context,
       builder: (dctx) {
@@ -1024,7 +1234,10 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
             CoachingMode.aiGuided    => const Color(0xFF6FFBBE),
             CoachingMode.coachGuided => const Color(0xFFF8ACFF),
           };
-          return GestureDetector(
+          // M18 · SA-3: a button that says whether it is chosen (shown by
+          // colour and a tick only).
+          return MergeSemantics(child: Semantics(button: true, selected: active,
+            child: GestureDetector(
             onTap: () => setState(() => _selected = m),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
@@ -1066,7 +1279,7 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
                     : null),
               ]),
             ),
-          );
+          )));
         }),
         const SizedBox(height: 8),
         GestureDetector(
@@ -1160,7 +1373,7 @@ class _SettingsRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    final row = GestureDetector(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -1209,18 +1422,37 @@ class _SettingsRow extends StatelessWidget {
         ),
       ),
     );
+    // M23 · G-09: a row that acts on a tap is a button to a screen reader, as
+    // it looks — one node, its texts read together (as profile_screen.dart's
+    // "M18 · 5.2"). A container, not MergeSemantics: merging would also
+    // swallow a control in the trailing slot — Subscription's plan chip is
+    // its own "Try again" button after a failed read (UX-N1). A row with no
+    // tap (Dark Mode, Sound Effects, Language, Default Units, Coaching Mode)
+    // is left exactly as it was; the inert rows are OD-M17-08's.
+    if (onTap == null) return row;
+    return Semantics(container: true, button: true, child: row);
   }
 }
 
 // ── Purple Toggle ─────────────────────────────────────────────────────────────
 class _PurpleToggle extends StatelessWidget {
+  final String label;
   final bool value;
   final ValueChanged<bool> onChanged;
-  const _PurpleToggle({required this.value, required this.onChanged});
+  const _PurpleToggle(
+      {required this.label, required this.value, required this.onChanged});
 
+  // M18 · SA-8: as UX-54's toggle in notification_preferences_screen.dart —
+  // a switch named by its row's title, with its state; `excludeSemantics`
+  // drops the child's tap, so the press is declared here. Layout unchanged.
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    return Semantics(
+      toggled: value,
+      label: label,
+      excludeSemantics: true,
+      onTap: () => onChanged(!value),
+      child: GestureDetector(
       onTap: () => onChanged(!value),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 250),
@@ -1247,6 +1479,6 @@ class _PurpleToggle extends StatelessWidget {
           ),
         ),
       ),
-    );
+    ));
   }
 }

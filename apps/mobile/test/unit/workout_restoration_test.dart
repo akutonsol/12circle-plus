@@ -139,7 +139,8 @@ class _FlakyStore implements WorkoutSessionStore {
       );
 
   @override
-  Future<void> saveElapsed(String id, int seconds) => inner.saveElapsed(id, seconds);
+  Future<void> saveElapsed(String id, int seconds, {int? idleSeconds}) =>
+      inner.saveElapsed(id, seconds, idleSeconds: idleSeconds);
 
   @override
   Future<void> acknowledgeWarmup(String id) => inner.acknowledgeWarmup(id);

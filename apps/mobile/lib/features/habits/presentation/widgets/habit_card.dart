@@ -4,6 +4,8 @@ import 'package:supabase_flutter/supabase_flutter.dart' show Supabase;
 import '../../../../core/observability/app_failure.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/animations/app_animations.dart';
+import '../../../../core/widgets/chip_strip.dart';
+import '../../../../core/widgets/spread_wrap.dart';
 import '../../data/models/habit_model.dart';
 import '../../domain/habit_provider.dart';
 import 'streak_badge.dart';
@@ -160,9 +162,13 @@ class _HabitCardState extends ConsumerState<HabitCard> {
                 children: [
                   Row(
                     children: [
+                      // Mission 17 · UX-50: a fixed size cut the text off at large text; it grows with it.
+                      // The ring's 4 dp stroke each side, and 4 dp inside it.
                       HabitProgressRing(
                         progress: widget.habit.progress,
-                        size: 52,
+                        size: textFitSide(context, widget.habit.emoji,
+                            const TextStyle(fontSize: 20),
+                            base: 52, padding: 16),
                         color: _categoryColor,
                         child: Text(widget.habit.emoji,
                             style: const TextStyle(fontSize: 20)),
@@ -234,19 +240,25 @@ class _HabitCardState extends ConsumerState<HabitCard> {
                   ),
                   if (!isSimple) ...[
                     const SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    // M17 · UX-28: "Slide to update" goes under the badge
+                    // when the two do not fit.
+                    SpreadWrap(
+                      spacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         StreakBadge(streak: widget.habit.currentStreak),
-                        Row(
+                        const Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Icons.swipe_outlined,
+                            Icon(Icons.swipe_outlined,
                                 color: AppColors.textTertiary, size: 14),
-                            const SizedBox(width: 4),
-                            const Text('Slide to update',
-                                style: TextStyle(
-                                    color: AppColors.textTertiary,
-                                    fontSize: 11)),
+                            SizedBox(width: 4),
+                            Flexible(
+                              child: Text('Slide to update',
+                                  style: TextStyle(
+                                      color: AppColors.textTertiary,
+                                      fontSize: 11)),
+                            ),
                           ],
                         ),
                       ],

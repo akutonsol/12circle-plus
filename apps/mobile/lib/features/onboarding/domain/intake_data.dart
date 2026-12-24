@@ -1,3 +1,5 @@
+import '../../../core/utils/finite_number.dart';
+
 class IntakeData {
   // ── Profile Info ─────────────────────────────────────────────────────────────
   String firstName;
@@ -151,9 +153,16 @@ class IntakeData {
       proteinConfidence: d['protein_confidence'] as String? ?? '',
       biggestChallenges: _splitList(d['biggest_challenges'] as String?),
       progressPhotosSkipped: false,
-      heightCm: (d['height_cm'] as num?)?.toInt() ?? 0,
-      weightKg: (d['weight_kg'] as num?)?.toDouble() ?? 0.0,
-      weightGoalKg: (d['weight_goal_kg'] as num?)?.toDouble() ?? 0.0,
+      // M23 · M22-N1: numeric columns; NaN/±Infinity arrive as strings and
+      // `as num?` threw, so the intake could not be resumed. Read as missing.
+      heightCm:
+          finiteNumberOrNull(d['height_cm'], 'user_profiles.height_cm')?.toInt() ??
+              0,
+      weightKg:
+          finiteNumberOrNull(d['weight_kg'], 'user_profiles.weight_kg') ?? 0.0,
+      weightGoalKg: finiteNumberOrNull(
+              d['weight_goal_kg'], 'user_profiles.weight_goal_kg') ??
+          0.0,
       coachingMode: d['coaching_mode'] as String? ?? 'self_guided',
       parqAnswers: parqMap,
       medicalConditions: _splitList(d['medical_conditions'] as String?),

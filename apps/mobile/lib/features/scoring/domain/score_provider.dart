@@ -12,14 +12,14 @@ final scoreRefreshProvider = StateProvider<int>((ref) => 0);
 final myScoreProvider = FutureProvider<Map<String, dynamic>?>((ref) async {
   ref.watch(currentUserProvider);
   ref.watch(scoreRefreshProvider);
-  ref.watch(tableTickerProvider('user_scores')); // live: re-fetch on any score change
+  watchTableChanges(ref, 'user_scores'); // live: re-fetch on any score change
   return ref.watch(scoreEngineProvider).myScore();
 });
 
 final recentScoreEventsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
   ref.watch(currentUserProvider);
   ref.watch(scoreRefreshProvider);
-  ref.watch(tableTickerProvider('score_events'));
+  watchTableChanges(ref, 'score_events');
   return ref.watch(scoreEngineProvider).recentEvents();
 });
 
@@ -30,6 +30,11 @@ final allBadgesProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async
 final myBadgeIdsProvider = FutureProvider<Set<String>>((ref) async {
   ref.watch(currentUserProvider);
   ref.watch(scoreRefreshProvider);
+  // M18 · MC-2: badges are granted in the award that changes user_scores
+  // (035); only a finished workout re-read them, so a badge earned otherwise
+  // stayed off Badges while the hero showed the new total. (user_badges is
+  // not published for realtime.)
+  watchTableChanges(ref, 'user_scores');
   return ref.watch(scoreEngineProvider).myBadgeIds();
 });
 
@@ -39,7 +44,7 @@ final myBadgeIdsProvider = FutureProvider<Set<String>>((ref) async {
 // member's own leaderboard row and rank kept the old one for the session.
 final globalLeaderboardProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
   ref.watch(scoreRefreshProvider);
-  ref.watch(tableTickerProvider('user_scores'));
+  watchTableChanges(ref, 'user_scores');
   return ref.watch(scoreEngineProvider).leaderboardGlobal();
 });
 
@@ -47,7 +52,7 @@ final globalLeaderboardProvider = FutureProvider<List<Map<String, dynamic>>>((re
 final coachLeaderboardProvider =
     FutureProvider.family<List<Map<String, dynamic>>, String>((ref, coachId) async {
   ref.watch(scoreRefreshProvider);
-  ref.watch(tableTickerProvider('user_scores'));
+  watchTableChanges(ref, 'user_scores');
   return ref.watch(scoreEngineProvider).leaderboardCoach(coachId);
 });
 
@@ -60,7 +65,7 @@ final clientScoreProvider = FutureProvider.autoDispose
     .family<Map<String, dynamic>?, String>((ref, clientId) async {
   readAsClientPageOwner(ref, clientId);
   ref.watch(scoreRefreshProvider);
-  ref.watch(tableTickerProvider('user_scores'));
+  watchTableChanges(ref, 'user_scores');
   return ref.watch(scoreEngineProvider).clientScore(clientId);
 });
 

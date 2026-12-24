@@ -29,21 +29,13 @@ Widget _launcher(Widget Function() sheet) => MaterialApp(
 
 /// A realistic phone viewport (390x844 logical).
 ///
-/// The weight sheet has two PRE-EXISTING layout overflows, recorded as their own
-/// findings (QAX-UI-01 date/unit row, QAX-UI-02 ruler ticks) and reproduced by
-/// tool/qa_exhaustion/progress_sheet_overflow_repro_test.dart. Only RenderFlex
-/// overflow reports are filtered here, so they cannot mask what THIS file tests;
-/// every other framework error still fails the test.
+/// The weight sheet's two pre-existing overflows (QAX-UI-01 date/unit row,
+/// QAX-UI-02 ruler ticks) were filtered here; Mission 17 fixed them
+/// (m17_weight_sheet_fit_test.dart), so no overflow is tolerated now.
 void _phone(WidgetTester tester) {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
-  final previous = FlutterError.onError;
-  FlutterError.onError = (details) {
-    if (details.exceptionAsString().contains('A RenderFlex overflowed')) return;
-    previous?.call(details);
-  };
-  addTearDown(() => FlutterError.onError = previous);
 }
 
 Future<void> _open(WidgetTester tester) async {
@@ -79,6 +71,9 @@ void main() {
 
     testWidgets('measurements: failure shows a message and re-enables Save', (tester) async {
       await tester.pumpWidget(_launcher(() => LogMeasurementSheet(
+            // M15: a sheet with every field blank is refused now; one
+            // measurement makes this a real save (what is tested is unchanged).
+            initial: const {'waist_cm': 80},
             writeRow: (table, row) async => throw Exception('simulated write failure'),
           )));
       await _open(tester);
@@ -112,6 +107,9 @@ void main() {
         'award afterwards fails (no duplicate-inviting error)', (tester) async {
       var saved = 0;
       await tester.pumpWidget(_launcher(() => LogMeasurementSheet(
+            // M15: a sheet with every field blank is refused now; one
+            // measurement makes this a real save (what is tested is unchanged).
+            initial: const {'waist_cm': 80},
             onSaved: () => saved++,
             writeRow: (t, row) async {},
           )));

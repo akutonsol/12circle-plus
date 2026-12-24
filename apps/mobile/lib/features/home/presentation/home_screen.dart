@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
+import '../../../core/time/local_day.dart' show localWeekStart;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
 import 'package:flutter/services.dart';
@@ -28,6 +29,7 @@ import '../../../core/widgets/blood_drop.dart';
 import '../domain/home_session_card.dart';
 import '../../workout/presentation/zone_entry.dart';
 import '../../../core/realtime/realtime.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 
 // ── Palette ───────────────────────────────────────────────────────────────────
 class _C {
@@ -54,6 +56,18 @@ class _C {
 // `assignedWorkoutsProvider` in the workout feature carries the same note for
 // the same reason; `train_hub_screen`'s three `error: (_, __) => '0'` stats were
 // corrected to '—' on the same grounds.
+/// This week on Home: Monday 00:00 to the next Monday 00:00, local.
+///
+/// M18 · WEEK: the start was a 24-hour step back (a Tuesday start late on the
+/// Sunday the clocks go back) and the end `start + 7 × 24 h`, which is Sunday
+/// 23:00 in the week the clocks go back (meals and calls in Sunday's last
+/// hour were in no bar) and Monday 01:00 in the week they go forward.
+@visibleForTesting
+(DateTime, DateTime) homeWeekWindow(DateTime now) {
+  final s = localWeekStart(now);
+  return (s, DateTime(s.year, s.month, s.day + 7));
+}
+
 final weeklyActivityProvider = FutureProvider<List<double>>((ref) async {
   // QAX-SES-01: recompute for whoever is signed in now, not whoever was.
   ref.watch(currentUserProvider);
@@ -61,15 +75,12 @@ final weeklyActivityProvider = FutureProvider<List<double>>((ref) async {
   // moves this week's bars. Nothing re-read them: a booked call left its day's
   // bar unchanged until the app restarted. coaching_calls is in the realtime
   // publication; meals refresh through refreshAfterMealLogged.
-  ref.watch(tableTickerProvider('coaching_calls'));
+  watchTableChanges(ref, 'coaching_calls');
   final uid = Supabase.instance.client.auth.currentUser?.id;
   // Signed out is not a failure — there is genuinely nothing to show.
   if (uid == null) return List.filled(7, 0.0);
   {
-    final now    = DateTime.now();
-    final monday = now.subtract(Duration(days: now.weekday - 1));
-    final weekStart = DateTime(monday.year, monday.month, monday.day);
-    final weekEnd   = weekStart.add(const Duration(days: 7));
+    final (weekStart, weekEnd) = homeWeekWindow(DateTime.now());
     // Both columns are timestamptz: the local week goes out as UTC instants, or
     // Postgres reads Monday 00:00 local as Monday 00:00 UTC.
 
@@ -182,6 +193,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   late final Animation<double> _panelAnim;
   // Picked once when the home screen is (re)entered, so it changes each visit.
   final String _heroImage = _heroImages[math.Random().nextInt(_heroImages.length)];
+  // Whether the body scrolls (it does when it does not fit: UX-1). The score
+  // card's swipe-down then gives way to the page (review of UX-1).
+  bool _bodyScrolls = false;
 
   @override
   void initState() {
@@ -211,56 +225,27 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final topPad  = MediaQuery.of(context).padding.top;
     final screenH = MediaQuery.of(context).size.height;
 
-    final headerH    = topPad + 64.0;
     final panelH     = screenH * 0.86;
+    // Watched here, not in the LayoutBuilder below, so the subscription is
+    // not re-made on every layout (review of UX-1, F5).
+    final mode = ref.watch(coachingModeProvider);
+    // M18 AW-5: the bottom card is chosen by the mode as READ; while it is
+    // unread or failed none is drawn (it was the self-guided card).
+    final knownMode = ref.watch(knownCoachingModeProvider);
 
     return Scaffold(
       backgroundColor: _C.bg,
       body: Stack(fit: StackFit.expand, children: [
+       Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
 
-        // ── Static body — fills the space below header, no scrolling ─────
-        Positioned(
-          top: headerH,
-          left: 16, right: 16, bottom: 0,
-          child: Builder(builder: (context) {
-            final mode = ref.watch(coachingModeProvider);
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const SizedBox(height: 10),
-                const ResumeWorkoutBanner(),
-                // Hero — Today's Session (image + badges + title/Start section).
-                Expanded(child: _FitnessSessionCard(mode: mode, heroImage: _heroImage)),
-                const SizedBox(height: 11),
-                // 12 Circle Score — chevron pulls down the Wellness Pulse panel.
-                _ScoreCard(onExpand: _openPanel),
-                const SizedBox(height: 11),
-                // Quick actions — 2×2 grid.
-                const _QuickGrid(),
-                const SizedBox(height: 11),
-                // Mode-specific bottom card
-                if (mode == CoachingMode.coachGuided) ...[
-                  _CoachCard(),
-                  const SizedBox(height: 10),
-                ] else if (mode == CoachingMode.aiGuided) ...[
-                  _AIInsightCard(),
-                  const SizedBox(height: 10),
-                ] else if (mode == CoachingMode.selfGuided) ...[
-                  _MyPlanCard(),
-                  const SizedBox(height: 10),
-                ],
-              ],
-            );
-          }),
-        ),
-
-        // ── Fixed header ───────────────────────────────────────────────────
-        Positioned(top: 0, left: 0, right: 0,
-          child: ClipRect(
+        // ── Header ─────────────────────────────────────────────────────────
+        // UX-1: grows with large text (as AppScaffold's, P0-FL-61). A fixed
+        // 64 cut the greeting off from 1.3× on.
+        ClipRect(
             child: BackdropFilter(
               filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
               child: Container(
-                height: headerH,
+                constraints: BoxConstraints(minHeight: topPad + 64),
                 padding: EdgeInsets.only(top: topPad, left: 16, right: 16),
                 decoration: BoxDecoration(
                   color: _C.bg.withValues(alpha: 0.6),
@@ -269,7 +254,57 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 child: const Center(child: AppTopNavRow()),
               ),
             ),
-          )),
+          ),
+
+        // ── Body — fills the space below the header ───────────────────────
+        // UX-1: when it all fits (most phones at normal text) nothing moves:
+        // the hero takes the space the rest leaves. When it does not fit (a
+        // 320×568 phone, large text) the body scrolls instead of overflowing,
+        // and the hero keeps a usable height ([_heroImageMinHeight]).
+        Expanded(child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: LayoutBuilder(builder: (context, box) {
+            return NotificationListener<ScrollMetricsNotification>(
+             onNotification: (n) {
+              final scrolls = n.depth == 0 && n.metrics.maxScrollExtent > 0;
+              if (n.depth == 0 && scrolls != _bodyScrolls) {
+                setState(() => _bodyScrolls = scrolls);
+              }
+              return false;
+             },
+             child: SingleChildScrollView(
+             child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: box.maxHeight),
+              child: IntrinsicHeight(child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const SizedBox(height: 10),
+                const ResumeWorkoutBanner(),
+                // Hero — Today's Session (image + badges + title/Start section).
+                Expanded(child: _FitnessSessionCard(mode: mode, heroImage: _heroImage)),
+                const SizedBox(height: 11),
+                // 12 Circle Score — chevron pulls down the Wellness Pulse panel.
+                _ScoreCard(onExpand: _openPanel, swipeToOpen: !_bodyScrolls),
+                const SizedBox(height: 11),
+                // Quick actions — 2×2 grid.
+                const _QuickGrid(),
+                const SizedBox(height: 11),
+                // Mode-specific bottom card
+                if (knownMode == CoachingMode.coachGuided) ...[
+                  _CoachCard(),
+                  const SizedBox(height: 10),
+                ] else if (knownMode == CoachingMode.aiGuided) ...[
+                  _AIInsightCard(),
+                  const SizedBox(height: 10),
+                ] else if (knownMode == CoachingMode.selfGuided) ...[
+                  _MyPlanCard(),
+                  const SizedBox(height: 10),
+                ],
+              ],
+            )))));
+          }),
+        )),
+       ]),
 
         // ── Scrim ──────────────────────────────────────────────────────────
         AnimatedBuilder(
@@ -298,22 +333,85 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   }
 }
 
+// ── Fit helpers (UX-1, as Activity's and Directory's, P0-FL-58) ───────────────
+
+/// Text is scaled past 1.3×: side-by-side pieces go under one another instead
+/// of being squeezed, clipped or shrunk.
+bool _largeText(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(12) > 12 * 1.3;
+
+/// How wide [text] is on one line, as it will be drawn (style and scale).
+double _lineWidth(BuildContext context, String text, TextStyle style) {
+  final p = TextPainter(
+    // bodyMedium: what a Scaffold's Text inherits.
+    text: TextSpan(text: text,
+      style: Theme.of(context).textTheme.bodyMedium?.merge(style) ?? style),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context))..layout();
+  final w = p.width;
+  p.dispose();
+  return w;
+}
+
+/// The least height the hero's photo keeps when Home has to scroll.
+const double _heroImageMinHeight = 140;
+
 // ── 12 Circle Score Card ──────────────────────────────────────────────────────
 // Lives in the body now; the chevron pulls down the full Wellness Pulse panel.
 class _ScoreCard extends ConsumerWidget {
   final VoidCallback onExpand;
-  const _ScoreCard({required this.onExpand});
+  /// A swipe down opens the panel only while the body does not scroll: on a
+  /// body that scrolls, a vertical drag on the card is the page's (it would
+  /// otherwise win the drag, and scrolling up would open the panel). A tap
+  /// opens it either way.
+  final bool swipeToOpen;
+  const _ScoreCard({required this.onExpand, this.swipeToOpen = true});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // DD-F4: '—' while loading or after a failed read, never 0.
     final total = shownPoints(ref.watch(myScoreProvider), cycleScoreOf);
+    final large = _largeText(context);
+
+    // UX-1: the points badge grows with the text (a fixed 48×48 circle cut
+    // "PTS" off from 2× on); with large text it becomes a pill, and the card
+    // stacks its words under the badge.
+    final badge = Container(
+      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+      padding: large
+          ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6)
+          : EdgeInsets.zero,
+      decoration: BoxDecoration(
+        shape: large ? BoxShape.rectangle : BoxShape.circle,
+        borderRadius: large ? BorderRadius.circular(999) : null,
+        border: Border.all(color: Colors.white.withValues(alpha: 0.16), width: 2)),
+      alignment: large ? null : Alignment.center,
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(total,
+          style: const TextStyle(color: Colors.white, fontSize: 16,
+            fontWeight: FontWeight.w800, height: 1)),
+        Text('PTS',
+          style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.5),
+            fontSize: 8.5, fontWeight: FontWeight.w600, letterSpacing: 1.2)),
+      ]));
+    final words = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('12 CIRCLE SCORE',
+        style: TextStyle(color: _C.primary, fontSize: 13,
+          fontWeight: FontWeight.w700, letterSpacing: 0.9)),
+      const SizedBox(height: 2),
+      Text("Complete today's goals to earn points.",
+        style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.72), fontSize: 12.5)),
+    ]);
+    final chevron = Icon(Icons.keyboard_arrow_down_rounded,
+      color: _C.onSurfVar.withValues(alpha: 0.55), size: 22);
 
     return GestureDetector(
       onTap: onExpand,
-      onVerticalDragEnd: (d) {
-        if ((d.primaryVelocity ?? 0) > 80) onExpand();
-      },
+      onVerticalDragEnd: swipeToOpen
+          ? (d) {
+              if ((d.primaryVelocity ?? 0) > 80) onExpand();
+            }
+          : null,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
         decoration: BoxDecoration(
@@ -325,33 +423,19 @@ class _ScoreCard extends ConsumerWidget {
             ]),
           borderRadius: BorderRadius.circular(18),
           border: Border.all(color: const Color(0xFFB06BFF).withValues(alpha: 0.18))),
-        child: Row(children: [
-          Container(
-            width: 48, height: 48,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(color: Colors.white.withValues(alpha: 0.16), width: 2)),
-            alignment: Alignment.center,
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Text(total,
-                style: const TextStyle(color: Colors.white, fontSize: 16,
-                  fontWeight: FontWeight.w800, height: 1)),
-              Text('PTS',
-                style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.5),
-                  fontSize: 8.5, fontWeight: FontWeight.w600, letterSpacing: 1.2)),
-            ])),
-          const SizedBox(width: 13),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('12 CIRCLE SCORE',
-              style: TextStyle(color: _C.primary, fontSize: 13,
-                fontWeight: FontWeight.w700, letterSpacing: 0.9)),
-            const SizedBox(height: 2),
-            Text("Complete today's goals to earn points.",
-              style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.72), fontSize: 12.5)),
-          ])),
-          Icon(Icons.keyboard_arrow_down_rounded,
-            color: _C.onSurfVar.withValues(alpha: 0.55), size: 22),
-        ])));
+        child: large
+            ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [Flexible(child: badge), chevron]),
+                const SizedBox(height: 8),
+                words,
+              ])
+            : Row(children: [
+                SizedBox(width: 48, height: 48, child: badge),
+                const SizedBox(width: 13),
+                Expanded(child: words),
+                chevron,
+              ])));
   }
 }
 
@@ -395,18 +479,26 @@ class _WellnessPulsePanel extends ConsumerWidget {
             padding: EdgeInsets.fromLTRB(24, topPad + 20, 24, 32),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
 
-              // Header
-              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                crossAxisAlignment: CrossAxisAlignment.end, children: [
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              // Header. UX-1: the title takes the room the date leaves and
+              // wraps (it overflowed by 60 at 430 dp); with large text the
+              // date and streak go under it.
+              Builder(builder: (context) {
+                final large = _largeText(context);
+                Widget streakText(int n) => Text('STREAK: $n DAYS',
+                  style: const TextStyle(color: _C.primary, fontSize: 10,
+                    fontWeight: FontWeight.w700, letterSpacing: 1));
+                final title = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text('DAILY FOCUS',
                     style: TextStyle(color: _C.primary, fontSize: 10,
                       fontWeight: FontWeight.w700, letterSpacing: 2.5)),
                   const Text('Wellness Pulse',
                     style: TextStyle(color: _C.onSurface, fontSize: 28,
                       fontWeight: FontWeight.w900, letterSpacing: -0.5, height: 1.1)),
-                ]),
-                Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                ]);
+                final when = Column(
+                  crossAxisAlignment:
+                      large ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+                  children: [
                   Text(dateStr,
                     style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.5),
                       fontSize: 10, fontWeight: FontWeight.w600, letterSpacing: 1)),
@@ -414,12 +506,23 @@ class _WellnessPulsePanel extends ConsumerWidget {
                     Row(mainAxisSize: MainAxisSize.min, children: [
                       const _StreakFlame(),
                       const SizedBox(width: 3),
-                      Text('STREAK: $streak DAYS',
-                        style: const TextStyle(color: _C.primary, fontSize: 10,
-                          fontWeight: FontWeight.w700, letterSpacing: 1)),
+                      // Bounded only when stacked (a Row's own child is not).
+                      if (large)
+                        Flexible(child: streakText(streak))
+                      else
+                        streakText(streak),
                     ]),
-                ]),
-              ]),
+                ]);
+                if (large) {
+                  return Column(crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [title, const SizedBox(height: 6), when]);
+                }
+                return Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  Expanded(child: title),
+                  const SizedBox(width: 12),
+                  when,
+                ]);
+              }),
               const SizedBox(height: 16),
 
               // 12 Circle Score — tap for full dashboard, badges & leaderboard.
@@ -548,20 +651,11 @@ class _PanelScoreSection extends StatelessWidget {
     required this.nutrition, required this.habits});
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 20),
-    decoration: BoxDecoration(
-      color: _C.brand.withValues(alpha: 0.05),
-      borderRadius: BorderRadius.circular(28),
-      border: Border.all(color: Colors.white.withValues(alpha: 0.07))),
-    child: Column(children: [
-      SizedBox(
-        width: 180, height: 180,
-        child: Stack(alignment: Alignment.center, children: [
-          CustomPaint(
-            size: const Size(180, 180),
-            painter: _ScoreRingPainter(progress: total / 100.0)),
-          Column(mainAxisSize: MainAxisSize.min, children: [
+  Widget build(BuildContext context) {
+    // UX-1: with large text the score is written under the ring, which it
+    // overflowed at 3× (the ring is a drawing and keeps its size).
+    final large = _largeText(context);
+    final figure = Column(mainAxisSize: MainAxisSize.min, children: [
             const Text('12Circle Score',
               style: TextStyle(color: Color(0xFFCFC2D6),
                 fontSize: 11, fontWeight: FontWeight.w500)),
@@ -576,9 +670,24 @@ class _PanelScoreSection extends StatelessWidget {
             // No trend line. This drew a constant "+4%" (rising, green) under
             // every member's score — the same figure for everyone, measured
             // from nothing. A trend belongs here only once one is computed.
-          ]),
+          ]);
+    return Container(
+    padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 20),
+    decoration: BoxDecoration(
+      color: _C.brand.withValues(alpha: 0.05),
+      borderRadius: BorderRadius.circular(28),
+      border: Border.all(color: Colors.white.withValues(alpha: 0.07))),
+    child: Column(children: [
+      SizedBox(
+        width: 180, height: 180,
+        child: Stack(alignment: Alignment.center, children: [
+          CustomPaint(
+            size: const Size(180, 180),
+            painter: _ScoreRingPainter(progress: total / 100.0)),
+          if (!large) figure,
           _RingDot(progress: total / 100.0),
         ])),
+      if (large) ...[const SizedBox(height: 12), figure],
       const SizedBox(height: 20),
       Row(children: [
         Expanded(child: _SubMetric(
@@ -593,6 +702,7 @@ class _PanelScoreSection extends StatelessWidget {
           icon: Icons.task_alt_rounded, label: 'HABITS', value: habits)),
       ]),
     ]));
+  }
 }
 
 // ── Score Ring Painter ────────────────────────────────────────────────────────
@@ -726,9 +836,11 @@ class _PanelWeekProgress extends ConsumerWidget {
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: Colors.white.withValues(alpha: 0.06))),
       child: Column(children: [
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        // UX-1: the link takes the room the headline leaves and wraps (it
+        // overflowed by 132 at 430 dp); with large text the headline goes
+        // under it.
+        Builder(builder: (context) {
+          final link = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             // FIT-001 folds Activity into Home — "Activity folded in ·
             // Directory moved to the top bar" — and the bottom bar no longer
             // carries an Activity tab. That tab was `/activity`'s ONLY
@@ -744,17 +856,22 @@ class _PanelWeekProgress extends ConsumerWidget {
               child: GestureDetector(
                 onTap: () => context.go('/activity'),
                 behavior: HitTestBehavior.opaque,
+                // 44 dp tall, as wide as its words and arrow (final review
+                // R2-F2: aligned in the Container, it took the whole row).
                 child: Container(
                   constraints: const BoxConstraints(minHeight: 44),
+                  child: Align(
                   alignment: Alignment.centerLeft,
+                  widthFactor: 1,
                   child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Text("This Week's Progress",
+                    Flexible(child: Text("This Week's Progress",
                       style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.8),
-                        fontSize: 13, fontWeight: FontWeight.w600)),
+                        fontSize: 13, fontWeight: FontWeight.w600))),
                     const SizedBox(width: 4),
                     Icon(Icons.chevron_right,
                         color: _C.onSurfVar.withValues(alpha: 0.5), size: 16),
                   ]),
+                  ),
                 ),
               ),
             ),
@@ -763,19 +880,27 @@ class _PanelWeekProgress extends ConsumerWidget {
               Text(week.nudge!,
                 style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.35), fontSize: 11)),
             ],
-          ]),
-          if (barsAsync.isLoading)
-            const SizedBox(width: 20, height: 20,
-              child: CircularProgressIndicator(strokeWidth: 2, color: _C.primary))
-          else
-            Text(week.headline,
-              style: TextStyle(
-                color: week.failed
-                    ? _C.onSurfVar.withValues(alpha: 0.5)
-                    : _C.primary,
-                fontSize: 28,
-                fontWeight: FontWeight.w900, letterSpacing: -1, height: 1)),
-        ]),
+          ]);
+          final Widget headline = barsAsync.isLoading
+            ? const SizedBox(width: 20, height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2, color: _C.primary))
+            : Text(week.headline,
+                style: TextStyle(
+                  color: week.failed
+                      ? _C.onSurfVar.withValues(alpha: 0.5)
+                      : _C.primary,
+                  fontSize: 28,
+                  fontWeight: FontWeight.w900, letterSpacing: -1, height: 1));
+          if (_largeText(context)) {
+            return Column(crossAxisAlignment: CrossAxisAlignment.start,
+              children: [link, const SizedBox(height: 6), headline]);
+          }
+          return Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            Expanded(child: link),
+            const SizedBox(width: 12),
+            headline,
+          ]);
+        }),
         const SizedBox(height: 16),
         SizedBox(
           height: 72,
@@ -863,14 +988,32 @@ class _QuickGrid extends ConsumerWidget {
       subColor: _C.onSurfVar.withValues(alpha: 0.55),
       onTap: () => context.push('/ai-coach'));
 
+    final checkIn = tile(
+      title: 'Weekly Check-In', subtitle: '+$checkinPts pts',
+      icon: const Icon(Icons.check_circle_outline_rounded, color: Colors.white, size: 21),
+      gradient: const [Color(0xFFB06BFF), Color(0xFF8A3DF0)],
+      subColor: _C.primary,
+      onTap: () => context.push('/daily-checkin'));
+    final bookCall = tile(
+      title: 'Book a Call', subtitle: 'With your coach',
+      icon: const Icon(Icons.videocam_rounded, color: Colors.white, size: 21),
+      gradient: const [Color(0xFF34D399), Color(0xFF10B981)],
+      subColor: _C.onSurfVar.withValues(alpha: 0.55),
+      onTap: () => context.push('/book-call'));
+
+    // UX-1: with large text, one tile per row: two to a row left each title
+    // a few letters wide.
+    if (_largeText(context)) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        checkIn, const SizedBox(height: 11),
+        wh, const SizedBox(height: 11),
+        aiCoach, const SizedBox(height: 11),
+        bookCall,
+      ]);
+    }
     return Column(children: [
       Row(children: [
-        Expanded(child: tile(
-          title: 'Weekly Check-In', subtitle: '+$checkinPts pts',
-          icon: const Icon(Icons.check_circle_outline_rounded, color: Colors.white, size: 21),
-          gradient: const [Color(0xFFB06BFF), Color(0xFF8A3DF0)],
-          subColor: _C.primary,
-          onTap: () => context.push('/daily-checkin'))),
+        Expanded(child: checkIn),
         const SizedBox(width: 11),
         Expanded(child: wh),
       ]),
@@ -878,12 +1021,7 @@ class _QuickGrid extends ConsumerWidget {
       Row(children: [
         Expanded(child: aiCoach),
         const SizedBox(width: 11),
-        Expanded(child: tile(
-          title: 'Book a Call', subtitle: 'With your coach',
-          icon: const Icon(Icons.videocam_rounded, color: Colors.white, size: 21),
-          gradient: const [Color(0xFF34D399), Color(0xFF10B981)],
-          subColor: _C.onSurfVar.withValues(alpha: 0.55),
-          onTap: () => context.push('/book-call'))),
+        Expanded(child: bookCall),
       ]),
     ]);
   }
@@ -1087,6 +1225,55 @@ class _FitnessSessionCard extends ConsumerWidget {
         ? const [Color(0xFF22B8D6), Color(0xFF0E8FB0)]
         : const [Color(0xFFB06BFF), Color(0xFF8A3DF0)];
 
+    final label = session.canBegin ? btnLabel : 'Go to your plan';
+    const labelStyle = TextStyle(color: Colors.white, fontSize: 15,
+      fontWeight: FontWeight.w700);
+    // The button's own width: padding 19 + 16, the label, 6, the icon 18.
+    final startWidth = 59 + _lineWidth(context, label, labelStyle);
+    // The row's width: the screen less Home's margins (16 + 16) and this
+    // section's (16 + 16). The title keeps at least 96 beside the button.
+    final rowWidth = MediaQuery.sizeOf(context).width - 64;
+    final stacked = _largeText(context) || startWidth + 12 + 96 > rowWidth;
+
+    final words = Column(crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min, children: [
+      Text(subtitle.toUpperCase(),
+        maxLines: stacked ? 2 : 1, overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: _C.primary, fontSize: 11,
+          fontWeight: FontWeight.w700, letterSpacing: 0.9)),
+      const SizedBox(height: 4),
+      Text(title, maxLines: stacked ? 3 : 1, overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: Colors.white, fontSize: 23,
+          fontWeight: FontWeight.w800, height: 1.05, letterSpacing: -0.2)),
+    ]);
+    final start = Semantics(
+      button: true,
+      label: label,
+      excludeSemantics: true,
+      onTap: onStart,
+      child: GestureDetector(
+      onTap: onStart,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(19, 11, 16, 11),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft, end: Alignment.bottomRight,
+            colors: btnGradient),
+          borderRadius: BorderRadius.circular(999),
+          boxShadow: [BoxShadow(
+            color: btnGradient.last.withValues(alpha: 0.45),
+            blurRadius: 18, offset: const Offset(0, 6))]),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          // Stacked, it wraps when even the whole line is too narrow for it
+          // (beside the title it is laid out unbounded, and fits: [stacked]).
+          if (stacked)
+            Flexible(child: Text(label, style: labelStyle))
+          else
+            Text(label, style: labelStyle),
+          const SizedBox(width: 6),
+          const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 18),
+        ]))));
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(24),
       child: Container(
@@ -1095,9 +1282,14 @@ class _FitnessSessionCard extends ConsumerWidget {
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: Colors.white.withValues(alpha: 0.07))),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          // Image area — hero photo, gradient scrim, stat badges.
-          Expanded(child: Stack(fit: StackFit.expand, children: [
-            ColorFiltered(
+          // Image area — hero photo, gradient scrim, stat badges. It keeps
+          // [_heroImageMinHeight] when Home has to scroll (UX-1).
+          Expanded(child: ConstrainedBox(
+           constraints: const BoxConstraints(minHeight: _heroImageMinHeight),
+           child: Stack(fit: StackFit.expand, children: [
+            // Positioned, so the photo's own proportions never set the hero's
+            // height: the space Home leaves does (or the minimum above).
+            Positioned.fill(child: ColorFiltered(
               colorFilter: ColorFilter.matrix(isAI
                 ? [0.0, 0.0, 0.4, 0, 0,   // AI: tint blue
                    0.0, 0.2, 0.3, 0, 0,
@@ -1114,7 +1306,7 @@ class _FitnessSessionCard extends ConsumerWidget {
                     colors: isAI
                       ? [const Color(0xFF003040), const Color(0xFF060814)]
                       : [const Color(0xFF1A0030), const Color(0xFF0A0612)],
-                    begin: Alignment.topRight, end: Alignment.bottomLeft))))),
+                    begin: Alignment.topRight, end: Alignment.bottomLeft)))))),
             const DecoratedBox(decoration: BoxDecoration(
               gradient: LinearGradient(
                 colors: [Colors.transparent, Color(0x000A0A0B), Color(0xB80C0911)],
@@ -1123,61 +1315,35 @@ class _FitnessSessionCard extends ConsumerWidget {
             // Only what the workout states. `45 min`, `550 kcal` and
             // `2.0K steps` were literals presented as this session's stats;
             // duration is a real field, the other two are recorded nowhere.
+            // UX-1: they wrap (upwards) rather than run off the card.
             if (badges.isNotEmpty)
               Positioned(left: 14, right: 14, bottom: 13,
-                child: Row(children: [
-                  for (final b in badges) ...[
+                child: Wrap(spacing: 8, runSpacing: 6, children: [
+                  for (final b in badges)
                     _SessionBadge(
                       icon: b.contains('min')
                           ? Icons.schedule_rounded
                           : Icons.fitness_center_rounded,
                       text: b,
                       iconColor: _C.primary),
-                    const SizedBox(width: 8),
-                  ],
                 ])),
-          ])),
-          // Title + Start section.
+          ]))),
+          // Title + Start section. UX-1: the button goes under the title
+          // when the two cannot share the line (large text, a narrow phone);
+          // side by side the button squeezed the title off the card.
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 13, 16, 14),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min, children: [
-                Text(subtitle.toUpperCase(),
-                  maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: _C.primary, fontSize: 11,
-                    fontWeight: FontWeight.w700, letterSpacing: 0.9)),
-                const SizedBox(height: 4),
-                Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white, fontSize: 23,
-                    fontWeight: FontWeight.w800, height: 1.05, letterSpacing: -0.2)),
-              ])),
-              const SizedBox(width: 12),
-              Semantics(
-                button: true,
-                label: session.canBegin ? btnLabel : 'Go to your plan',
-                excludeSemantics: true,
-                onTap: onStart,
-                child: GestureDetector(
-                onTap: onStart,
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(19, 11, 16, 11),
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft, end: Alignment.bottomRight,
-                      colors: btnGradient),
-                    borderRadius: BorderRadius.circular(999),
-                    boxShadow: [BoxShadow(
-                      color: btnGradient.last.withValues(alpha: 0.45),
-                      blurRadius: 18, offset: const Offset(0, 6))]),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Text(session.canBegin ? btnLabel : 'Go to your plan',
-                      style: const TextStyle(color: Colors.white, fontSize: 15,
-                        fontWeight: FontWeight.w700)),
-                    const SizedBox(width: 6),
-                    const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 18),
-                  ])))),
-            ])),
+            child: stacked
+                ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    words,
+                    const SizedBox(height: 12),
+                    Align(alignment: Alignment.centerRight, child: start),
+                  ])
+                : Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                    Expanded(child: words),
+                    const SizedBox(width: 12),
+                    start,
+                  ])),
         ]),
       ),
     );
@@ -1200,8 +1366,8 @@ class _SessionBadge extends StatelessWidget {
     child: Row(mainAxisSize: MainAxisSize.min, children: [
       Icon(icon, color: iconColor, size: 11),
       const SizedBox(width: 4),
-      Text(text, style: const TextStyle(color: Colors.white, fontSize: 10,
-        fontWeight: FontWeight.w600)),
+      Flexible(child: Text(text, style: const TextStyle(color: Colors.white,
+        fontSize: 10, fontWeight: FontWeight.w600))),
     ]));
 }
 
@@ -1245,9 +1411,11 @@ class _CoachCard extends ConsumerWidget {
             Container(width: 3, color: const Color(0xFFB06BFF)),
             Expanded(child: Padding(
               padding: const EdgeInsets.fromLTRB(15, 13, 15, 13),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(children: [
-                  Container(
+              // UX-1: with large text the Rate button goes under the name;
+              // beside it, it pushed the row off the card at 3×.
+              child: Builder(builder: (context) {
+                final large = _largeText(context);
+                final avatar = Container(
                     width: 40, height: 40,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
@@ -1257,17 +1425,13 @@ class _CoachCard extends ConsumerWidget {
                     child: ClipOval(child: avatarUrl != null
                       ? Image.network(avatarUrl, fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => _CoachAvatar())
-                      : _CoachAvatar())),
-                  const SizedBox(width: 11),
-                  Expanded(child: Row(children: [
-                    Flexible(child: Text(
+                      : _CoachAvatar()));
+                final name = Text(
                       coachName != null ? 'Coach $coachName' : 'Your Coach',
-                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                      maxLines: large ? 2 : 1, overflow: TextOverflow.ellipsis,
                       style: const TextStyle(color: Colors.white,
-                        fontSize: 14.5, fontWeight: FontWeight.w700))),
-                  ])),
-                  const SizedBox(width: 8),
-                  GestureDetector(
+                        fontSize: 14.5, fontWeight: FontWeight.w700));
+                final rate = GestureDetector(
                     // Drawn for [owner]; a tap after they left (no frame yet)
                     // opens nothing for whoever is signed in now.
                     onTap: () {
@@ -1285,9 +1449,30 @@ class _CoachCard extends ConsumerWidget {
                         SizedBox(width: 6),
                         Text('Rate', style: TextStyle(color: Colors.white,
                           fontSize: 12.5, fontWeight: FontWeight.w600)),
-                      ]))),
+                      ])));
+                if (large) {
+                  return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Row(children: [
+                      avatar,
+                      const SizedBox(width: 11),
+                      Expanded(child: name),
+                    ]),
+                    const SizedBox(height: 8),
+                    Align(alignment: Alignment.centerRight, child: rate),
+                  ]);
+                }
+                return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  avatar,
+                  const SizedBox(width: 11),
+                  Expanded(child: Row(children: [
+                    Flexible(child: name),
+                  ])),
+                  const SizedBox(width: 8),
+                  rate,
                 ]),
-              ]),
+              ]);
+              }),
             )),
           ]),
         ),
@@ -1325,6 +1510,11 @@ void showRateCoachDialogForTest(BuildContext context, String coachId) =>
 // review is said to anybody else.
 void _showRateCoachDialog(BuildContext context, String coachId) {
   final owner = signedInUid();
+  // M27 · B4 · D-04: the container of the generation the dialog opened in
+  // (none where the card or dialog is built with no provider scope).
+  final container = context
+      .findAncestorWidgetOfExactType<UncontrolledProviderScope>()
+      ?.container;
   int selectedStars = 5;
   final textCtrl = TextEditingController();
   bool saving = false;
@@ -1334,6 +1524,14 @@ void _showRateCoachDialog(BuildContext context, String coachId) {
     useRootNavigator: true,
     builder: (dialogCtx) => OpenedByAccount(owner: owner, child: StatefulBuilder(
       builder: (dialogCtx, setSt) => AlertDialog(
+        // UX-6: with the keyboard up on a short phone (or large text) the
+        // stars, the field and Submit did not fit, and the dialog overflowed.
+        scrollable: true,
+        // Review of UX-6: under 360 dp the default 40 dp margins left the
+        // five 44 dp stars too little room; 16 dp fits them at their size.
+        insetPadding: EdgeInsets.symmetric(
+          horizontal: MediaQuery.sizeOf(dialogCtx).width < 360 ? 16 : 40,
+          vertical: 24),
         backgroundColor: const Color(0xFF1E1E20),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Text('Rate Your Coach',
@@ -1342,15 +1540,26 @@ void _showRateCoachDialog(BuildContext context, String coachId) {
           const Text('How has your coaching experience been?',
             style: TextStyle(color: Color(0xFFCFC2D6), fontSize: 13)),
           const SizedBox(height: 16),
-          Row(mainAxisAlignment: MainAxisAlignment.center,
-            children: List.generate(5, (i) => GestureDetector(
-              onTap: () => setSt(() => selectedStars = i + 1),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Icon(
-                  i < selectedStars
-                    ? Icons.star_rounded : Icons.star_outline_rounded,
-                  color: const Color(0xFFA855F7), size: 36))))),
+          // Five 44 × 44 star buttons (220 dp), named "1 star" … "5 stars",
+          // the chosen one selected; the whole slot takes a tap, not only
+          // the icon (review of UX-6). The dialog's margin above fits them at
+          // their size from 320 dp; the FittedBox only guards a narrower
+          // window (icons, not text).
+          FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: List.generate(5, (i) => Semantics(
+              container: true,
+              button: true,
+              selected: i + 1 == selectedStars,
+              label: i == 0 ? '1 star' : '${i + 1} stars',
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setSt(() => selectedStars = i + 1),
+                child: SizedBox(width: 44, height: 44, child: Center(
+                  child: Icon(
+                    i < selectedStars
+                      ? Icons.star_rounded : Icons.star_outline_rounded,
+                    color: const Color(0xFFA855F7), size: 36)))))))),
           const SizedBox(height: 16),
           TextField(
             controller: textCtrl,
@@ -1441,6 +1650,14 @@ void _showRateCoachDialog(BuildContext context, String coachId) {
                 });
                 return;
               }
+              // M27 · B4 · D-04: the coach's reviews (the marketplace's
+              // reviews sheet) hold this review now: read again for the
+              // member who wrote it, in their generation now (A -> B -> A
+              // included), whether or not the dialog is still open.
+              if (container != null) {
+                refreshForAccount(container, owner,
+                    (live) => live.invalidate(coachReviewsProvider(coachId)));
+              }
               if (dialogCtx.mounted) {
                 Navigator.of(dialogCtx, rootNavigator: true).pop();
                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -1466,4 +1683,3 @@ class _CoachAvatar extends StatelessWidget {
     color: _C.surfContHigh,
     child: const Icon(Icons.person_rounded, color: _C.primary, size: 22));
 }
-

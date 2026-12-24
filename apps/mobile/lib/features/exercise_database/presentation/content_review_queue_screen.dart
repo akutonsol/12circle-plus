@@ -3,10 +3,16 @@
 // confidence; the editor Approves, Publishes, or sends back for Revision, then
 // advances to the next. Reuses review_exercise_content() (snapshots a version
 // on every transition). Admin / content-manager only.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/identity/landed_writes.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid;
 import '../data/custom_exercise_service.dart';
 import '../../../core/widgets/role_gate.dart';
+import '../../../core/utils/finite_number.dart';
+import '../../workout/presentation/widgets/section_load_failure.dart';
 
 const _bg     = Color(0xFF0A0A0B);
 const _panel  = Color(0xFF14101E);
@@ -29,6 +35,8 @@ class _State extends ConsumerState<ContentReviewQueueScreen> {
   List<Map<String, dynamic>>? _queue;
   bool _loading = true;
   bool _notMigrated = false;
+  /// M19 · AW-12: the queue's read failed (not "not migrated").
+  Object? _failure;
   bool _acting = false;
   int _i = 0;
   int _reviewed = 0;
@@ -42,19 +50,61 @@ class _State extends ConsumerState<ContentReviewQueueScreen> {
   // late answer for a member no longer admitted is dropped).
   final _firstLoad = RoleConfirmedLoad();
 
+  /// M27 · D-02: a review made by another copy of this screen (one that may
+  /// be gone: closed, or an account switch A -> B -> A) reads the queue again
+  /// when it lands. Before the gate has let the member in there is nothing to
+  /// read again: the first read comes after it.
+  late final StreamSubscription<void> _landed;
+
+  /// M27 · D-02: numbers each read of the queue; only the newest is applied
+  /// (the first read can still be out when a review lands).
+  int _reads = 0;
+
+  /// M27 · D-02 (REVIEW_B2 F2): a review landed while this copy's own review
+  /// was out; the queue is read again once that one has settled (a read in
+  /// between would move this copy's place in the queue under its review).
+  bool _readAfterAct = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _landed = onLanded(LandedData.contentReviewQueue, () {
+      if (!mounted || !_firstLoad.started) return;
+      if (_acting) {
+        _readAfterAct = true;
+      } else {
+        _load();
+      }
+    }, self: this);
+  }
+
+  @override
+  void dispose() {
+    _landed.cancel();
+    super.dispose();
+  }
+
   void _resetForMember() {
-    _queue = null; _loading = true; _notMigrated = false; _acting = false;
+    _queue = null; _loading = true; _notMigrated = false; _failure = null; _acting = false;
     _i = 0; _reviewed = 0; _cert = null; _graph = null; _certForId = null;
+    _readAfterAct = false;
   }
 
   Future<void> _load() async {
     final session = _firstLoad.session;
+    final read = ++_reads;
     setState(() => _loading = true);
     final q = await _svc.reviewQueue(limit: 100);
-    if (!mounted || !_firstLoad.isCurrent(session)) return;
+    if (!mounted || !_firstLoad.isCurrent(session) || read != _reads) return;
+    final error = q == null ? _svc.lastError : null;
     setState(() {
       _loading = false;
-      _notMigrated = q == null;
+      // M19 · AW-12: "not migrated" only when the database says so; any other
+      // failure is said, with Try again (it read "Pipeline not migrated").
+      _notMigrated = q == null && CustomExerciseService.schemaAbsent(error);
+      _failure = q == null && !_notMigrated
+          ? (error ?? StateError('the review queue was not read'))
+          : null;
       _queue = q ?? [];
       _i = 0;
     });
@@ -65,12 +115,20 @@ class _State extends ConsumerState<ContentReviewQueueScreen> {
     final session = _firstLoad.session;
     setState(() => _acting = true);
     final ex = _queue![_i];
+    final owner = signedInUid();
     final ok = await _svc.reviewExercise(ex['id'] as String, status);
+    // M27 · D-02: the other copies of the queue read it again; this one
+    // moves on to the next exercise below.
+    if (ok) sayLanded(LandedData.contentReviewQueue, owner, from: this);
     if (!mounted || !_firstLoad.isCurrent(session)) return;
     setState(() {
       _acting = false;
       if (ok) { _reviewed++; _i++; }
     });
+    if (_readAfterAct) {
+      _readAfterAct = false;
+      _load();
+    }
     if (!ok) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Action failed — check permissions / migration 083.')));
@@ -94,10 +152,17 @@ class _State extends ConsumerState<ContentReviewQueueScreen> {
       appBar: AppBar(
         backgroundColor: _bg, foregroundColor: _text,
         title: const Text('Review Queue', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
-        actions: [IconButton(icon: const Icon(Icons.refresh_rounded),
+        actions: [IconButton(tooltip: 'Refresh', icon: const Icon(Icons.refresh_rounded),
             onPressed: _loading ? null : _load)],
       ),
-      body: _loading
+      // Kept up, busy, while Try again runs (SectionLoadFailure's contract).
+      body: _failure != null
+          ? Center(child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: SectionLoadFailure(
+                what: 'the review queue', error: _failure,
+                busy: _loading, onRetry: _load, accent: _brand)))
+          : _loading
           ? const Center(child: CircularProgressIndicator(color: _brand))
           : _notMigrated
               ? _banner('Pipeline not migrated', 'Apply migration 083_exercise_content_pipeline.sql to enable the editorial workflow.')
@@ -131,8 +196,15 @@ class _State extends ConsumerState<ContentReviewQueueScreen> {
       'ai_coach': 'AI Coach', 'self_guided': 'Self-Guided', 'coach_guided': 'Coach-Guided',
       'marketplace': 'Marketplace', 'premium_content': 'Premium', 'voice_coaching': 'Voice',
     };
-    final current = (c['overall_pct'] as num?)?.toInt() ?? 0;
-    final projected = (c['projected_pct'] as num?)?.toInt() ?? 0;
+    // M26 · W1 · M26-TRI-01: not `as num?` (a string threw in build).
+    final current =
+        finiteNumberOrNull(c['overall_pct'], 'exercise_certification.overall_pct')
+                ?.toInt() ??
+            0;
+    final projected = finiteNumberOrNull(
+                c['projected_pct'], 'exercise_certification.projected_pct')
+            ?.toInt() ??
+        0;
     // What approval would newly unlock.
     final unlocks = <String>[
       for (final e in modules.entries)
@@ -243,7 +315,9 @@ class _State extends ConsumerState<ContentReviewQueueScreen> {
 
   Widget _card(Map<String, dynamic> ex) {
     _ensureCert(ex['id'] as String);
-    final conf = (ex['ai_confidence'] as num?)?.toInt();
+    // M26 · W1 · M26-TRI-01: not `as num?`; none stays none ("no confidence").
+    final conf =
+        finiteNumberOrNull(ex['ai_confidence'], 'exercises.ai_confidence')?.toInt();
     final cc = conf == null ? _muted : (conf >= 90 ? _pass : (conf >= 70 ? _warn : _fail));
     List<String> arr(dynamic v) => v is List ? v.map((e) => e.toString()).toList() : const [];
     return Column(children: [

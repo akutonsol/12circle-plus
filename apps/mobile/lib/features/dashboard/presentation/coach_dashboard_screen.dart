@@ -2,12 +2,16 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/time/local_day.dart' show localWeekStart;
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../../core/realtime/realtime.dart';
+import '../../../core/realtime/reopen_when_done.dart';
+export '../../../core/realtime/reopen_when_done.dart' show reopenWhenDone;
 import '../../checkins/domain/checkin_provider.dart' hide heldFor, ownedRead;
 import '../../messaging/data/messaging_service.dart';
 import '../../messaging/domain/messaging_provider.dart';
@@ -20,6 +24,7 @@ import '../../coach/presentation/coach_business_screen.dart';
 import '../../coach/presentation/coach_availability_screen.dart';
 import 'client_detail_screen.dart';
 import '../../../core/widgets/named_icon_button.dart';
+import '../../../core/widgets/app_top_nav.dart' show unreadDetail;
 import '../domain/coach_triage_provider.dart';
 import 'widgets/needs_you_today.dart';
 import '../../checkins/domain/checkin_columns.dart';
@@ -27,6 +32,12 @@ import '../domain/checked_in_week.dart';
 import '../domain/still_reading.dart';
 import '../domain/session_as_log.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
+import '../../../core/utils/email_input.dart';
+import '../../../core/utils/read_all_rows.dart';
+import '../../admin/presentation/admin_chrome.dart' show AdminDialogControllers;
+import '../../../core/widgets/spread_wrap.dart';
+import '../../../core/widgets/line_width.dart';
+import '../../../core/widgets/avatar_initial.dart';
 
 const _bg      = Color(0xFF030303);
 const _card    = Color(0xFF0E0B16);
@@ -41,10 +52,6 @@ const _error   = Color(0xFFFFB4AB);
 // ── Providers ─────────────────────────────────────────────────────────────────
 final _supabase = Supabase.instance.client;
 
-/// How soon a notifications stream that ended is opened again, doubling while
-/// it keeps failing (the same back-off as the client's NotificationService).
-const _notifFirstRetry = Duration(seconds: 2);
-const _notifMaxRetry = Duration(minutes: 1);
 
 /// The signed-in coach's notifications, live.
 ///
@@ -83,55 +90,8 @@ final coachNotificationsProvider = StreamProvider<List<Map<String, dynamic>>>((r
   });
 });
 
-/// [open]'s stream, opened again each time it ends: after [first], doubling
-/// while it keeps ending without data, capped at [max], and back to [first]
-/// once data arrives. Every error is reported under [origin] and passed on —
-/// never swallowed into an empty value. Cancelling stops the retries.
-@visibleForTesting
-Stream<T> reopenWhenDone<T>(
-  Stream<T> Function() open, {
-  required String origin,
-  Duration first = _notifFirstRetry,
-  Duration max = _notifMaxRetry,
-}) {
-  late final StreamController<T> out;
-  StreamSubscription<T>? sub;
-  Timer? retry;
-  var delay = first;
-  void fail(Object e, StackTrace st) {
-    reportError(origin, e, st);
-    if (!out.isClosed) out.addError(e, st);
-  }
-
-  void subscribe() {
-    try {
-      sub = open().listen(
-        (value) {
-          delay = first;
-          if (!out.isClosed) out.add(value);
-        },
-        onError: fail,
-        onDone: () {
-          if (out.isClosed) return;
-          retry = Timer(delay, subscribe);
-          delay = delay * 2 > max ? max : delay * 2;
-        },
-      );
-    } catch (e, st) {
-      fail(e, st);
-    }
-  }
-
-  out = StreamController<T>(
-    onListen: subscribe,
-    onCancel: () {
-      retry?.cancel();
-      out.close();
-      return sub?.cancel();
-    },
-  );
-  return out.stream;
-}
+// `reopenWhenDone` lives in core/realtime/reopen_when_done.dart (Mission 18 ·
+// MC-1: the chat uses it too); re-exported above for existing importers.
 
 /// Unread notifications for the bell. `null` = unknown: the read failed, and
 /// a failure must not be shown as "0 unread" (P0-FL-14). While the first read
@@ -143,10 +103,57 @@ Stream<T> reopenWhenDone<T>(
 /// answered then meant "zero unread", a number nobody had read. A number comes
 /// only from rows read for the signed-in coach. Whether the unknown is a
 /// failure (the bell's muted dot) is [unreadNotificationCheckFailedProvider].
+///
+/// M25 · PS-I4-08 · the live list holds only the newest
+/// [coachNotificationsShown]. While it is full, older ones may be unread too,
+/// and counting the list alone showed no badge for a coach whose newest were
+/// all read: the count is then the server's ([_coachUnreadCountProvider]),
+/// never less than the list's own. A list that is not full holds them all.
 final unreadNotificationCountProvider = Provider<int?>((ref) {
   final async = ref.watch(_unreadNotificationsHeldProvider);
   if (async.hasError || !async.hasValue) return null;
-  return async.requireValue.where((n) => n['read'] == false).length;
+  final rows = async.requireValue;
+  final listed = rows.where((n) => n['read'] == false).length;
+  if (rows.length < coachNotificationsShown) return listed;
+  final count = heldFor(
+      hasAuthClient
+          ? ref.watch(currentUserProvider.select((u) => u?.id))
+          : null,
+      ref.watch(_coachUnreadCountProvider));
+  // REVIEW_W3 F1: a failed re-count keeps the LAST count as its value
+  // (Riverpod carries it through an error), so "9+" stayed after all were
+  // read. A failed count is no count: the window's, as documented below.
+  final counted = count.hasError ? null : count.valueOrNull?.firstOrNull;
+  return counted == null || counted < listed ? listed : counted;
+});
+
+/// M25 · PS-I4-08 · how many of the signed-in coach's notifications are
+/// unread, counted by the server (one HEAD, no rows), as a one-element list
+/// so it is marked as theirs like the other reads ([ownedRead]). Read again
+/// whenever the live list changes, and only while that list is full: a list
+/// that is not full holds every notification, so nothing is asked.
+///
+/// A count that cannot be read is reported, and the bell keeps the list's own
+/// count, as before: the list itself was read, so it is not "couldn't check".
+final _coachUnreadCountProvider = FutureProvider<List<int>>((ref) async {
+  final owner = ref.watch(currentUserProvider.select((u) => u?.id));
+  final held = ref.watch(_unreadNotificationsHeldProvider);
+  if (owner == null || held.hasError || !held.hasValue) return const [];
+  if (held.requireValue.length < coachNotificationsShown) return const [];
+  return ownedRead(owner, () async {
+    try {
+      return [
+        await _supabase
+            .from('notifications')
+            .count(CountOption.exact)
+            .eq('recipient_id', owner)
+            .eq('read', false)
+      ];
+    } catch (e, st) {
+      reportError('coachUnreadNotificationCount', e, st);
+      rethrow;
+    }
+  });
 });
 
 /// True when the signed-in coach's own notifications read failed (P0-FL-14):
@@ -168,13 +175,32 @@ final _unreadNotificationsHeldProvider =
 // "no workouts" — a coach told their whole roster had vanished. `clientIds
 // .isEmpty` is still an early empty list, because having no clients IS a real
 // answer and must stay distinguishable from the read having failed.
+/// The status SENT INVITES shows for [inv] at [now].
+///
+/// Mission 15 (coach–client D4): the server never writes 'expired'. An invite
+/// past its `expires_at` stays 'pending', and accept_coach_invite (migration
+/// 218) refuses it (`expires_at <= now()`). Drawn as stored, an invite that can
+/// no longer be accepted read "Pending" for ever. Only that case is derived; an
+/// expiry that cannot be read is not guessed, and NULL never expires.
+@visibleForTesting
+String inviteStatusShown(Map<String, dynamic> inv, DateTime now) {
+  final status = inv['status'] as String? ?? 'pending';
+  if (status != 'pending') return status;
+  final raw = inv['expires_at'];
+  final expires = raw is String ? DateTime.tryParse(raw) : null;
+  if (expires != null && !expires.isAfter(now)) return 'expired';
+  return status;
+}
+
 final coachClientsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
   // QAX-SES-01: recompute for whoever is signed in now, not whoever was.
   // P0-FL-59f: by id only, and the rows are marked as theirs (here and in the
   // two weekly reads below).
   final uid = ref.watch(currentUserProvider.select((u) => u?.id));
-  // Live: re-fetch when a relationship changes (new client, status flip).
-  ref.watch(tableTickerProvider('coach_client_relationships'));
+  // Live: re-fetch when a relationship changes (new client, status flip) —
+  // and not on the ticker's initial 0, which read the whole list a second
+  // time on open (mission 16; as streakProvider).
+  watchTableChanges(ref, 'coach_client_relationships');
   return ownedRead(uid, () async {
     final coachId = _supabase.auth.currentUser?.id;
     if (coachId == null) return [];
@@ -185,6 +211,11 @@ final coachClientsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) as
         .eq('coach_id', coachId)
         .eq('status', 'active');
     final clientIds = (rels as List).map((r) => r['client_id'] as String).toList();
+    // REVIEW_W2b R2: each next read only while that coach is still signed in,
+    // as the week's workouts read (W2b G) and `_stillMine`.
+    if (accountLeft(uid)) {
+      throw StateError('coach roster: the signed-in account changed');
+    }
     if (clientIds.isEmpty) return [];
     // Every field the dashboard reads from a roster row, fetched. The select
     // named six columns while the risk counts read `risk_level`, the retention
@@ -196,6 +227,9 @@ final coachClientsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) as
         .select('id, first_name, last_name, email, avatar_url, role, '
             'risk_level, coaching_mode, created_at')
         .inFilter('id', clientIds);
+    if (accountLeft(uid)) {
+      throw StateError('coach roster: the signed-in account changed');
+    }
     // `program_name` is no column (no migration adds one): a client has a
     // program when they have an ACTIVE assignment (`assignProgram`).
     final assigned = await _supabase
@@ -247,7 +281,7 @@ final coachAiSignalsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) 
   // QAX-SES-01: the RPC answers for `auth.uid()`; recompute for whoever is
   // signed in now, not the coach whose clients' risk this last showed.
   ref.watch(currentUserProvider.select((u) => u?.id));
-  ref.watch(tableTickerProvider('coach_client_relationships'));
+  watchTableChanges(ref, 'coach_client_relationships');
   // P0-FL-62c: the rows (and a failure) are marked as the coach's whose token
   // asked — the auth client's id as the request goes out, which a provider
   // that has not heard of a switch yet would get wrong. Riverpod keeps them
@@ -289,9 +323,14 @@ final clientCheckinsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) 
   final uid = ref.watch(currentUserProvider.select((u) => u?.id));
   // #163 · Live: a client submitting this week's check-in shows without reopening
   // the dashboard (weekly_checkins is published for realtime).
-  ref.watch(tableTickerProvider('weekly_checkins'));
+  watchTableChanges(ref, 'weekly_checkins');
   return ownedRead(uid, () async {
     final ids = await _coachClientIds();
+    // REVIEW_W2b R2: the week's check-ins only while that coach is still
+    // signed in (after the client-ids read, as the week's workouts read).
+    if (accountLeft(uid)) {
+      throw StateError('coach week check-ins: the signed-in account changed');
+    }
     if (ids.isEmpty) return []; // no clients → no data (was showing ALL platform check-ins)
     // PD-B01: there is no daily check-in. This read `checkins`, which has never
     // existed, so the coach's check-in panel was permanently empty. It now reads
@@ -326,9 +365,30 @@ final clientCheckinsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) 
 /// to ask it: `100_rls_harden_client_data.sql` grants
 /// `USING (user_id = auth.uid() OR public.is_active_coach_of(user_id))`
 /// FOR SELECT. That helper binds `coach_id` to `auth.uid()` and requires an
-/// active relationship row, and `113:223` revokes `authenticated` from
-/// `coach_client_relationships` entirely — so unlike F-21's shape, the caller
-/// cannot forge the relationship that would satisfy it.
+/// active relationship row. What guards that row (M21 · C-11: this said
+/// `113:223` revoked `authenticated` from `coach_client_relationships`
+/// entirely, so the row could not be forged — 113 re-grants it in the same
+/// file):
+///
+///   * 113 revokes everything at :222-223, then re-grants `authenticated`
+///     column-level SELECT, INSERT and UPDATE on every column except
+///     `invite_token` / `invite_id` (:232-246). DELETE is not re-granted.
+///   * 113's insert policy (:271) lets a CLIENT insert its own row as
+///     `pending` or `active`, naming any coach (its own data, its consent),
+///     and a COACH insert only a `pending` row it initiated. Its update
+///     policy (:292) lets a coach leave a row `active` only when the client
+///     initiated it, and `trg_relationship_integrity` (:175) stops the
+///     parties or `initiated_by` being rewritten. So a coach cannot open an
+///     active relationship with a client who never asked for one.
+///   * But that update policy lets the coach write `active` on a
+///     client-initiated row from ANY earlier status, so a coach the client
+///     ended can restore the relationship, and this read with it (M21 C-01).
+///     203 (`trg_relationship_transitions`) closes that. It is authored and
+///     locally verified, NOT applied to QA:
+///     `supabase/expected_applied.json` lists 203 as pending. 203 also leaves
+///     what acts for someone else to its own rules: the SECURITY DEFINER
+///     invite acceptance, and the Stripe webhook, which runs as the service
+///     role (no signed-in user: 203's `v_uid IS NULL` path).
 ///
 /// Both tables are written on the same completion — `active_workout_screen`
 /// calls `logWorkout()` at :649 and `completeSession()` at :653 — so nothing
@@ -350,27 +410,49 @@ final clientWorkoutLogsProvider = FutureProvider<List<Map<String, dynamic>>>((re
   final uid = ref.watch(currentUserProvider.select((u) => u?.id));
   // #163 · Live: a client finishing a workout shows without reopening the dashboard
   // (workout_sessions is published for realtime).
-  ref.watch(tableTickerProvider('workout_sessions'));
+  watchTableChanges(ref, 'workout_sessions');
   return ownedRead(uid, () async {
     final ids = await _coachClientIds();
+    // REVIEW_W3b G2: and page 1 too only while that coach is still signed in
+    // (after the client-ids read, as `_stillMine` and compliance_service).
+    if (accountLeft(uid)) {
+      throw StateError('coach week workouts: the signed-in account changed');
+    }
     if (ids.isEmpty) return []; // no clients → no data (was showing ALL platform workouts)
     final now = DateTime.now();
-    final startOfWeek = now.subtract(Duration(days: now.weekday - 1));
-    final start = DateTime(startOfWeek.year, startOfWeek.month, startOfWeek.day);
-    final data = await _supabase
-        .from('workout_sessions')
-        .select('user_id, workout_title, completed_at, duration_seconds')
-        .inFilter('user_id', ids)
-        .eq('status', 'completed')
-        // The instant of local Monday midnight. A zoneless string is read as
-        // UTC, so the week began at Monday 00:00 UTC, not the coach's Monday.
-        .gte('completed_at', start.toUtc().toIso8601String())
-        .order('completed_at', ascending: false);
+    // M18 · WEEK: by the calendar (a 24-hour step back lost Monday late on the
+    // Sunday the clocks go back).
+    final start = localWeekStart(now);
+    // M25 · PS-I4-11: every row, a page at a time. One read stopped at
+    // PostgREST's 1000 rows (about 145 clients x 7), without an error, and
+    // the rows dropped were the oldest of the week: the total and some
+    // clients' counts read short. `id` is selected and ordered last, as
+    // readAllRows needs.
+    // REVIEW_W3 F4: each page after the first only while the coach who
+    // started the read is still signed in, as the other paged coach reads
+    // (coach_triage_provider `_stillMine`; M24 · M22-C08-F6).
+    final data = await readAllRows(
+        () => _supabase
+            .from('workout_sessions')
+            .select('id, user_id, workout_title, completed_at, duration_seconds')
+            .inFilter('user_id', ids)
+            .eq('status', 'completed')
+            // The instant of local Monday midnight. A zoneless string is read
+            // as UTC, so the week began at Monday 00:00 UTC, not the coach's
+            // Monday.
+            .gte('completed_at', start.toUtc().toIso8601String())
+            .order('completed_at', ascending: false)
+            .order('id', ascending: true),
+        beforeNextPage: () {
+      if (accountLeft(uid)) {
+        throw StateError('coach week workouts: the signed-in account changed');
+      }
+    });
     // `duration_seconds` here; `duration_minutes` on the old table. Converted
     // at the boundary so the four call sites below are untouched.
     return [
-      for (final row in data as List)
-        sessionAsWorkoutLog(Map<String, dynamic>.from(row as Map))
+      for (final row in data)
+        sessionAsWorkoutLog(Map<String, dynamic>.from(row))
     ];
   });
 });
@@ -385,6 +467,26 @@ class CoachDashboardScreen extends ConsumerStatefulWidget {
 class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabs;
+
+  /// J5 · requests whose answer is on its way. Such a request takes no second
+  /// answer: Accept tapped twice, or Accept then Decline, sent both, and the
+  /// second (which matched no pending row) said "Couldn't …" after the first
+  /// had said it worked.
+  final Set<String> _answering = {};
+
+  Future<void> _answerOnce(String relId, Future<void> Function() answer) async {
+    if (_answering.contains(relId)) return;
+    setState(() => _answering.add(relId));
+    try {
+      await answer();
+    } finally {
+      if (mounted) {
+        setState(() => _answering.remove(relId));
+      } else {
+        _answering.remove(relId);
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -403,6 +505,28 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
 
   @override
   void dispose() { _tabs.dispose(); super.dispose(); }
+
+  /// The header above the Clients tab's roster (Needs you today, Client
+  /// Intelligence). M17 · UX-9 · `All N clients` scrolls past it to the
+  /// roster; it went to this screen, so nothing happened.
+  final _rosterHeader = GlobalKey();
+
+  void _showRoster() {
+    // The list is found from its own header, not through a controller of
+    // its own: a list with its own controller is not the screen's primary
+    // one, and on iOS a tap on the status bar no longer scrolled it to the
+    // top (review of UX-9, F5).
+    final headerCtx = _rosterHeader.currentContext;
+    final header = headerCtx?.findRenderObject();
+    final list = headerCtx == null ? null : Scrollable.maybeOf(headerCtx);
+    if (header is! RenderBox || list == null) return;
+    final p = list.position;
+    // The list's 16 dp top padding stays above the first client.
+    p.animateTo(
+        header.size.height.clamp(p.minScrollExtent, p.maxScrollExtent),
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOutCubic);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -501,7 +625,9 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
             border: Border(bottom: BorderSide(color: _border))),
           child: Column(children: [
             Row(children: [
-              GestureDetector(
+              // Mission 17 · UX-7 · named (it announced an unlabelled image).
+              NamedIconButton(
+                label: 'Profile',
                 onTap: () => context.push('/profile'),
                 child: Container(
                   width: 44, height: 44,
@@ -560,9 +686,17 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
               NamedIconButton(
                 // P0-FL-14 (UX-1) · the muted dot is visual only; a screen
                 // reader hears that the unread count is unknown.
+                // M25 · FIX4 · M25-A11Y-03: while the badge draws a count,
+                // the bell says it, in the member bell's words
+                // ([unreadDetail], app_scaffold): "Notifications, 3 unread".
+                // No badge, no count said: "Notifications", as before.
                 label: ref.watch(unreadNotificationCheckFailedProvider)
                     ? "Notifications — couldn't check for new ones"
-                    : 'Notifications',
+                    : switch (ref.watch(unreadNotificationCountProvider)) {
+                        final unread? when unread > 0 =>
+                          'Notifications, ${unreadDetail(unread)}',
+                        _ => 'Notifications',
+                      },
                 onTap: () => _showNotificationsSheet(context),
                 child: Stack(
                   clipBehavior: Clip.none,
@@ -591,11 +725,18 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                         case final unread? when unread > 0)
                       Positioned(
                         top: -2, right: -2,
+                        // M25 · EA-I4-15: at least 16 x 16 (16 x 16 at 1x, as
+                        // before), and as large as its count at large text:
+                        // a fixed box cut "9+" off. Fully rounded: the circle
+                        // it was while square, a pill when the count is wider
+                        // or taller (the member's bell, app_scaffold, grows
+                        // the same way).
                         child: Container(
-                          width: 16, height: 16,
+                          constraints:
+                              const BoxConstraints(minWidth: 16, minHeight: 16),
                           decoration: BoxDecoration(
                             color: _error,
-                            shape: BoxShape.circle,
+                            borderRadius: BorderRadius.circular(999),
                             border: Border.all(color: _card, width: 1.5)),
                           alignment: Alignment.center,
                           child: Text(
@@ -608,7 +749,10 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
               const SizedBox(width: 8),
               // All coach tools live behind one menu — keeps the header clean
               // and overflow-proof on any width.
-              GestureDetector(
+              // Mission 17 · UX-7 · named, after the sheet it opens; it was
+              // a bare GestureDetector a screen reader could not name.
+              NamedIconButton(
+                label: 'Coach Tools',
                 onTap: () => _showCoachToolsSheet(context, ref),
                 child: Container(
                   width: 36, height: 36,
@@ -721,6 +865,7 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                   ref.invalidate(coachClientsProvider);
                   ref.invalidate(clientCheckinsProvider);
                   ref.invalidate(clientWorkoutLogsProvider);
+                  ref.invalidate(coachTriageSignalsProvider);
                 },
                 accent: _primary,
                 textColor: _white,
@@ -735,6 +880,8 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
             children: [
               _buildClientsTab(clientList, checkinList, workoutList,
                   failed: failed, reading: clientsReading,
+                  checkinsReading: checkinsReading,
+                  workoutsReading: workoutsReading,
                   owner: ownerOfHeld(clients)),
               _buildRequestsTab(),
               _buildCheckinsTab(checkinList, clientList,
@@ -824,55 +971,116 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
             child: Text('Coach Tools',
               style: const TextStyle(color: _white, fontSize: 18, fontWeight: FontWeight.w800))),
           const SizedBox(height: 16),
-          GridView.count(
-            crossAxisCount: 3,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            childAspectRatio: 0.95,
-            children: [
-              _toolTile(sheetCtx, Icons.calendar_month_rounded, 'Availability', const Color(0xFF6FFBBE),
+          // M17 · UX-8 · a 3-column grid of fixed-shape tiles: from 1.3× text,
+          // or a label wider than its tile (320 dp), the tiles overflowed or
+          // broke a word. The grid is kept while every label fits its tile on
+          // one line; otherwise the tools are full-width rows.
+          // `box`'s context is the sheet's, popped before a tool runs: the
+          // tools use the screen's [context].
+          LayoutBuilder(builder: (boxCtx, box) {
+            final tools = <(IconData, String, Color, VoidCallback)>[
+              (Icons.calendar_month_rounded, 'Availability', const Color(0xFF6FFBBE),
                 () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CoachAvailabilityScreen()))),
-              _toolTile(sheetCtx, Icons.business_center_rounded, 'Business', const Color(0xFFDDB7FF),
+              (Icons.business_center_rounded, 'Business', const Color(0xFFDDB7FF),
                 () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CoachBusinessScreen()))),
-              _toolTile(sheetCtx, Icons.fact_check_rounded, 'Compliance', const Color(0xFFFFD479),
+              (Icons.fact_check_rounded, 'Compliance', const Color(0xFFFFD479),
                 () => context.push('/compliance')),
-              _toolTile(sheetCtx, Icons.auto_awesome_rounded, 'Copilot', const Color(0xFFB76DFF),
+              (Icons.auto_awesome_rounded, 'Copilot', const Color(0xFFB76DFF),
                 () => context.push('/coach-copilot')),
-              _toolTile(sheetCtx, Icons.calendar_view_week_rounded, 'Program AI', const Color(0xFFA855F7),
+              (Icons.calendar_view_week_rounded, 'Program AI', const Color(0xFFA855F7),
                 () => context.push('/program-designer')),
-              _toolTile(sheetCtx, Icons.sync_rounded, 'Adapt', const Color(0xFF6FFBBE),
+              (Icons.sync_rounded, 'Adapt', const Color(0xFF6FFBBE),
                 () => context.push('/continuous-coaching')),
-              _toolTile(sheetCtx, Icons.rate_review_rounded, 'Reviews', const Color(0xFFFFD479),
+              (Icons.rate_review_rounded, 'Reviews', const Color(0xFFFFD479),
                 () => context.push('/weekly-review')),
-              _toolTile(sheetCtx, Icons.library_books_rounded, 'Programs', const Color(0xFFA855F7),
+              (Icons.library_books_rounded, 'Programs', const Color(0xFFA855F7),
                 () => context.push('/program-builder')),
-              _toolTile(sheetCtx, Icons.fitness_center_rounded, 'Exercises', const Color(0xFFB76DFF),
+              (Icons.fitness_center_rounded, 'Exercises', const Color(0xFFB76DFF),
                 () => context.push('/exercise-database')),
-              _toolTile(sheetCtx, Icons.workspace_premium_rounded, 'My Plan', const Color(0xFFFFD479),
+              (Icons.workspace_premium_rounded, 'My Plan', const Color(0xFFFFD479),
                 () => context.push('/coach-plan')),
-              _toolTile(sheetCtx, Icons.payments_rounded, 'Packages', const Color(0xFF6FFBBE),
+              (Icons.payments_rounded, 'Packages', const Color(0xFF6FFBBE),
                 () => context.push('/coach-packages')),
-              _toolTile(sheetCtx, Icons.account_balance_wallet_rounded, 'Payments', const Color(0xFF6FFBBE),
+              (Icons.account_balance_wallet_rounded, 'Payments', const Color(0xFF6FFBBE),
                 () => context.push('/coach-payments')),
-              _toolTile(sheetCtx, Icons.groups_rounded, 'Classes', const Color(0xFF60A5FA),
+              (Icons.groups_rounded, 'Classes', const Color(0xFF60A5FA),
                 () => context.push('/coach-classes')),
-              _toolTile(sheetCtx, Icons.refresh_rounded, 'Refresh', const Color(0xFFADC6FF), () {
+              (Icons.refresh_rounded, 'Refresh', const Color(0xFFADC6FF), () {
                 ref.invalidate(coachClientsProvider);
                 ref.invalidate(clientCheckinsProvider);
                 ref.invalidate(clientWorkoutLogsProvider);
                 ref.invalidate(coachSubmittedCheckinsProvider);
+                ref.invalidate(coachTriageSignalsProvider);
               }),
-            ]),
+            ];
+            final tileWidth = (box.maxWidth - 2 * 12) / 3;
+            final grid = !_largeText(boxCtx) && tools.every((t) =>
+                _lineWidth(boxCtx, t.$2, _toolLabelStyle) <= tileWidth - 12);
+            if (!grid) {
+              return Column(children: [
+                for (final t in tools) ...[
+                  _toolRow(sheetCtx, t.$1, t.$2, t.$3, t.$4),
+                  const SizedBox(height: 8),
+                ],
+              ]);
+            }
+            return GridView.count(
+              crossAxisCount: 3,
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              mainAxisSpacing: 12,
+              crossAxisSpacing: 12,
+              childAspectRatio: 0.95,
+              children: [
+                for (final t in tools) _toolTile(sheetCtx, t.$1, t.$2, t.$3, t.$4),
+              ]);
+          }),
         ]))),
     );
   }
 
+  static const _toolLabelStyle =
+      TextStyle(color: _white, fontSize: 12, fontWeight: FontWeight.w600);
+
+  /// M17 · UX-8 · a tool is a button named by its label: it was a bare
+  /// GestureDetector, heard as text.
+  Widget _toolButton(BuildContext sheetCtx, String label, VoidCallback onTap,
+      Widget child) {
+    void open() { Navigator.pop(sheetCtx); onTap(); }
+    return Semantics(
+      button: true,
+      label: label,
+      excludeSemantics: true,
+      onTap: open,
+      child: GestureDetector(
+        onTap: open,
+        behavior: HitTestBehavior.opaque,
+        child: child));
+  }
+
+  /// A tool as a full-width row (large text, or a label wider than a tile).
+  Widget _toolRow(BuildContext sheetCtx, IconData icon, String label, Color color, VoidCallback onTap) {
+    return _toolButton(sheetCtx, label, onTap, Container(
+      constraints: const BoxConstraints(minHeight: 56),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF08050F),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: _border)),
+      child: Row(children: [
+        Container(
+          width: 40, height: 40,
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(12)),
+          child: Icon(icon, color: color, size: 20)),
+        const SizedBox(width: 12),
+        Expanded(child: Text(label, style: _toolLabelStyle)),
+      ])));
+  }
+
   Widget _toolTile(BuildContext sheetCtx, IconData icon, String label, Color color, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: () { Navigator.pop(sheetCtx); onTap(); },
-      child: Container(
+    return _toolButton(sheetCtx, label, onTap, Container(
         decoration: BoxDecoration(
           color: const Color(0xFF08050F),
           borderRadius: BorderRadius.circular(16),
@@ -885,9 +1093,8 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
               borderRadius: BorderRadius.circular(14)),
             child: Icon(icon, color: color, size: 22)),
           const SizedBox(height: 8),
-          Text(label, style: const TextStyle(color: _white, fontSize: 12, fontWeight: FontWeight.w600)),
-        ])),
-    );
+          Text(label, style: _toolLabelStyle),
+        ])));
   }
 
   Widget _buildClientsTab(
@@ -896,6 +1103,11 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
     List<Map<String, dynamic>> workouts, {
     required bool failed,
     required bool reading,
+    // M18 · CW-5: the check-ins (workouts) still being read. Their empty
+    // stand-in is not "nobody checked in": no Missed CI count, no advice from
+    // it and no "No check-in" on the rows until the list arrives (D4).
+    bool checkinsReading = false,
+    bool workoutsReading = false,
     // P0-FL-59f: the coach whose rows these are, captured as they are built: a
     // tap may be delivered before the next coach's frame is drawn.
     required String? owner,
@@ -910,7 +1122,8 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
     }).length;
 
     // AI Recommendations (rule-based from aggregate data)
-    final aiRecs = _generateCoachRecs(clients, checkins, workouts);
+    final aiRecs = _generateCoachRecs(clients, checkins, workouts,
+        checkinsKnown: !checkinsReading, workoutsKnown: !workoutsReading);
 
     if (failed) {
       // NOT "No clients found". A coach whose roster read failed is being told
@@ -933,6 +1146,10 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
         ref.invalidate(coachClientsProvider);
         ref.invalidate(clientCheckinsProvider);
         ref.invalidate(clientWorkoutLogsProvider);
+        // Mission 15 (check-ins, round 2): the triage card is on this list
+        // (index 0); it was the one thing a pull did not re-read, so its
+        // failure stayed until the coach left the screen.
+        ref.invalidate(coachTriageSignalsProvider);
       },
       child: ListView.builder(
         padding: const EdgeInsets.all(16),
@@ -940,7 +1157,9 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
         itemBuilder: (_, i) {
           // ── Client Intelligence header (index 0) ──
           if (i == 0) {
-            return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            return Column(
+                key: _rosterHeader,
+                crossAxisAlignment: CrossAxisAlignment.start, children: [
               // ── FIT-032 · "Needs you today" ────────────────────────────
               // The board's triage surface, added ABOVE the roster rather
               // than replacing it: this screen carries a coach's only path
@@ -973,6 +1192,7 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                     totalClients: clients.length,
                     inactivityDays: 9,
                     blockEndHorizonDays: 7,
+                    onAllClients: _showRoster,
                   ),
                 ),
               ),
@@ -982,16 +1202,17 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                 child: Row(children: [
                   const Icon(Icons.auto_awesome, color: _brand, size: 14),
                   const SizedBox(width: 6),
-                  const Text('CLIENT INTELLIGENCE',
+                  // UX-59: the title wraps at large text, not off the row.
+                  const Flexible(child: Text('CLIENT INTELLIGENCE',
                     style: TextStyle(color: _brand, fontSize: 11,
-                      fontWeight: FontWeight.w700, letterSpacing: 1)),
+                      fontWeight: FontWeight.w700, letterSpacing: 1))),
                 ])),
               // Metrics row — 5 chips: Total, At-Risk, High Risk, Missed Check-Ins, AI Recs
               Wrap(spacing: 6, runSpacing: 6, children: [
                 _IntelChip('Total',        '${clients.length}',  Icons.people_outline,              _primary),
                 _IntelChip('At-Risk',      '$atRisk',            Icons.report_problem_outlined,      _error),
                 _IntelChip('High Risk',    '$highRisk',          Icons.health_and_safety_outlined,   const Color(0xFFFFB4AB)),
-                _IntelChip('Missed CI',    '$missedCheckin',     Icons.event_busy_outlined,          _muted),
+                _IntelChip('Missed CI',    checkinsReading ? '—' : '$missedCheckin', Icons.event_busy_outlined, _muted),
                 _IntelChip('AI Recs',      '${aiRecs.length}',   Icons.auto_awesome,                _brand),
               ]),
               const SizedBox(height: 12),
@@ -1086,9 +1307,9 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                     Row(children: [
                       const Icon(Icons.auto_awesome, color: _brand, size: 13),
                       const SizedBox(width: 6),
-                      const Text('AI RECOMMENDATIONS',
+                      const Flexible(child: Text('AI RECOMMENDATIONS',
                         style: TextStyle(color: _brand, fontSize: 10,
-                          fontWeight: FontWeight.w700, letterSpacing: 0.5)),
+                          fontWeight: FontWeight.w700, letterSpacing: 0.5))),
                     ]),
                     const SizedBox(height: 8),
                     ...aiRecs.map((rec) => Padding(
@@ -1124,17 +1345,22 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
           final needsAttention = hasCheckedIn && !reviewedByCoach(checkin) &&
               (energy <= 2 || stress >= 4);
 
+          // M17 · UX-10 · [tab]: the card opens Overview; its "Progress"
+          // button, which had no handler (a tap fell through to the card),
+          // opens Progress.
+          void openClient({int tab = 0}) {
+            if (stoppedFor(owner ?? unknownOwner, 'CoachDashboard.openClient',
+                'open client')) {
+              return;
+            }
+            final name = '${client['first_name'] ?? ''} ${client['last_name'] ?? ''}'.trim();
+            Navigator.push(context, MaterialPageRoute(builder: (_) =>
+              ClientDetailScreen(clientId: userId, clientName: name.isEmpty ? 'Client' : name,
+                owner: owner, initialTab: tab)));
+          }
+
           return GestureDetector(
-            onTap: () {
-              if (stoppedFor(owner ?? unknownOwner, 'CoachDashboard.openClient',
-                  'open client')) {
-                return;
-              }
-              final name = '${client['first_name'] ?? ''} ${client['last_name'] ?? ''}'.trim();
-              Navigator.push(context, MaterialPageRoute(builder: (_) =>
-                ClientDetailScreen(clientId: userId, clientName: name.isEmpty ? 'Client' : name,
-                  owner: owner)));
-            },
+            onTap: openClient,
             child: Container(
             margin: const EdgeInsets.only(bottom: 12),
             padding: const EdgeInsets.all(16),
@@ -1146,7 +1372,10 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                   ? _error.withValues(alpha: 0.4)
                   : _border)),
             child: Column(children: [
-              Row(children: [
+              // UX-59: at large text the badge is held to 45% of the row (it
+              // wraps there) so the name keeps the rest; at 1x it is smaller
+              // than that and nothing moves.
+              LayoutBuilder(builder: (_, row) => Row(children: [
                 // Avatar
                 Container(
                   width: 46, height: 46,
@@ -1155,7 +1384,7 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                     color: _brand.withValues(alpha: 0.15),
                     border: Border.all(color: _brand.withValues(alpha: 0.3))),
                   alignment: Alignment.center,
-                  child: Text(
+                  child: AvatarInitial(
                     ((client['first_name'] as String? ?? 'C').isNotEmpty
                       ? client['first_name'] as String
                       : 'C')[0].toUpperCase(),
@@ -1173,7 +1402,9 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                         fontSize: 11)),
                   ])),
                 // Status badges
-                Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: row.maxWidth * 0.45),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                   if (needsAttention)
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1194,7 +1425,7 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                       child: const Text("✓ Checked In",
                         style: TextStyle(color: _tertiary, fontSize: 9,
                           fontWeight: FontWeight.w700)))
-                  else
+                  else if (!checkinsReading)
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
@@ -1204,8 +1435,8 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                       child: Text("No check-in",
                         style: TextStyle(color: _muted.withValues(alpha: 0.5),
                           fontSize: 9, fontWeight: FontWeight.w600))),
-                ]),
-              ]),
+                ])),
+              ])),
               if (hasCheckedIn) ...[
                 const SizedBox(height: 12),
                 Container(
@@ -1213,8 +1444,7 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                   decoration: BoxDecoration(
                     color: Colors.black.withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(12)),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  child: _StatWrap(
                     children: [
                       _MiniStat("Mood",   "${checkin['mood'] ?? '-'}/5",    Icons.sentiment_satisfied_outlined, _primary),
                       _MiniStat("Energy", "${energy}/5",                      Icons.bolt,                         energy <= 2 ? _error : _tertiary),
@@ -1224,8 +1454,9 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                     ])),
               ],
               const SizedBox(height: 12),
-              Row(children: [
-                Expanded(
+              // Review of UX-10, F6: buttons named by their words, 44 dp.
+              _ButtonPair(labels: const ['Message', 'Progress'],
+                  first: MergeSemantics(child: Semantics(button: true,
                   child: GestureDetector(
                     onTap: () async {
                       final clientId  = client['id'] as String;
@@ -1256,6 +1487,8 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                       context.go('/chat');
                     },
                     child: Container(
+                      // Review of UX-10, F6: a 44 dp target.
+                      constraints: const BoxConstraints(minHeight: 44),
                       padding: const EdgeInsets.symmetric(vertical: 8),
                       decoration: BoxDecoration(
                         color: _brand.withValues(alpha: 0.12),
@@ -1265,12 +1498,14 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                       child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                         Icon(Icons.chat_bubble_outline, color: _brand, size: 14),
                         const SizedBox(width: 5),
-                        Text("Message", style: TextStyle(color: _brand,
-                          fontSize: 12, fontWeight: FontWeight.w600)),
-                      ])))),
-                const SizedBox(width: 8),
-                Expanded(
+                        Flexible(child: Text("Message", style: TextStyle(color: _brand,
+                          fontSize: 12, fontWeight: FontWeight.w600))),
+                      ]))))),
+                  second: MergeSemantics(child: Semantics(button: true,
+                  child: GestureDetector(
+                  onTap: () => openClient(tab: 3),
                   child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     decoration: BoxDecoration(
                       color: Colors.white.withValues(alpha: 0.04),
@@ -1280,10 +1515,10 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                     child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                       Icon(Icons.bar_chart, color: _muted.withValues(alpha: 0.6), size: 14),
                       const SizedBox(width: 5),
-                      Text("Progress", style: TextStyle(color: _muted.withValues(alpha: 0.6),
-                        fontSize: 12, fontWeight: FontWeight.w600)),
-                    ]))),
-              ]),
+                      Flexible(child: Text("Progress", style: TextStyle(color: _muted.withValues(alpha: 0.6),
+                        fontSize: 12, fontWeight: FontWeight.w600))),
+                    ]))))),
+              ),
             ])));
         }));
   }
@@ -1353,6 +1588,7 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                 // the branch stays until Q-H1 is decided. Not built when empty.
                 final subtitle = goal.isEmpty ? profile['email'] as String? ?? '' : _goalLabel(goal);
                 final msg = req['request_message'] as String?;
+                final answering = _answering.contains(req['id']);
                 return Container(
                   margin: const EdgeInsets.only(bottom: 12),
                   padding: const EdgeInsets.all(16),
@@ -1361,12 +1597,13 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(color: _brand.withValues(alpha: 0.3))),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Row(children: [
+                    // UX-59: the badge is held to 45% of the row at large text.
+                    LayoutBuilder(builder: (_, row) => Row(children: [
                       Container(
                         width: 44, height: 44,
                         decoration: BoxDecoration(shape: BoxShape.circle, color: _brand.withValues(alpha: 0.15)),
                         alignment: Alignment.center,
-                        child: Text(name.isNotEmpty ? name[0].toUpperCase() : 'C',
+                        child: AvatarInitial(name.isNotEmpty ? name[0].toUpperCase() : 'C',
                           style: const TextStyle(color: _brand, fontSize: 18, fontWeight: FontWeight.w800))),
                       const SizedBox(width: 12),
                       Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1375,14 +1612,16 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                         if (subtitle.isNotEmpty) Text(subtitle,
                           style: const TextStyle(color: _muted, fontSize: 12)),
                       ])),
-                      Container(
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: row.maxWidth * 0.45),
+                        child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
                           color: _tertiary.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(20),
                           border: Border.all(color: _tertiary.withValues(alpha: 0.3))),
-                        child: const Text('Pending', style: TextStyle(color: _tertiary, fontSize: 10, fontWeight: FontWeight.w700))),
-                    ]),
+                        child: const Text('Pending', style: TextStyle(color: _tertiary, fontSize: 10, fontWeight: FontWeight.w700)))),
+                    ])),
                     if (msg != null && msg.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       Container(
@@ -1393,9 +1632,15 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                         child: Text('"$msg"', style: const TextStyle(color: _muted, fontSize: 13, fontStyle: FontStyle.italic))),
                     ],
                     const SizedBox(height: 12),
-                    Row(children: [
+                    Opacity(
+                     opacity: answering ? 0.4 : 1,
+                     child: Row(children: [
                       Expanded(child: GestureDetector(
-                        onTap: () => _declineRequest(req['id'] as String, req['client_id'] as String, owner),
+                        onTap: answering
+                            ? null
+                            : () => _answerOnce(req['id'] as String,
+                                () => _declineRequest(req['id'] as String,
+                                    req['client_id'] as String, owner)),
                         child: Container(
                           padding: const EdgeInsets.symmetric(vertical: 10),
                           decoration: BoxDecoration(
@@ -1406,7 +1651,11 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                           child: const Text('Decline', style: TextStyle(color: _error, fontSize: 13, fontWeight: FontWeight.w700))))),
                       const SizedBox(width: 10),
                       Expanded(child: GestureDetector(
-                        onTap: () => _approveRequest(req['id'] as String, req['client_id'] as String, owner),
+                        onTap: answering
+                            ? null
+                            : () => _answerOnce(req['id'] as String,
+                                () => _approveRequest(req['id'] as String,
+                                    req['client_id'] as String, owner)),
                         child: Container(
                           padding: const EdgeInsets.symmetric(vertical: 10),
                           decoration: BoxDecoration(
@@ -1414,7 +1663,7 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                             borderRadius: BorderRadius.circular(10)),
                           alignment: Alignment.center,
                           child: const Text('Accept', style: TextStyle(color: _white, fontSize: 13, fontWeight: FontWeight.w700))))),
-                    ]),
+                    ])),
                   ]),
                 );
               }),
@@ -1480,7 +1729,7 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
               const SizedBox(height: 8),
               ...invites.map((inv) {
                 final email = inv['invitee_email'] as String? ?? '';
-                final status = inv['status'] as String? ?? 'pending';
+                final status = inviteStatusShown(inv, DateTime.now());
                 final raw = inv['created_at'] as String?;
                 final dt = raw != null ? DateTime.tryParse(raw)?.toLocal() : null;
                 final age = dt != null ? DateTime.now().difference(dt) : Duration.zero;
@@ -1531,6 +1780,9 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
     const origin = 'CoachDashboard._approveRequest';
     final asCoach = owner ?? unknownOwner;
     if (stoppedFor(asCoach, origin, 'accept request')) return;
+    // M26 · W2 · M26-TRI-04: taken before the await; the list is re-read for
+    // [owner] (refreshForAccount), this dashboard open or not.
+    final container = ProviderScope.containerOf(context, listen: false);
     try {
       // P0-FL-62b: sent as [asCoach] at every step, never as whoever is
       // signed in when a step runs.
@@ -1550,8 +1802,13 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
       // Never an AccountChangedError's text (P0-RM-1: fails closed).
       final said = refusalToSay(e,
           "Couldn't accept the request — check your connection and try again.");
+      if (said != null) {
+        // M26 · W2 · M26-TRI-04: in [owner]'s generation NOW (`mounted`
+        // skipped it after A -> B -> A); nothing for another account.
+        refreshForAccount(container, owner,
+            (live) => live.invalidate(pendingRequestsProvider));
+      }
       if (said != null && mounted && !accountLeft(owner)) {
-        ref.invalidate(pendingRequestsProvider);
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(said)));
       }
@@ -1562,9 +1819,13 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
       recordOutcomeNotShown(origin, 'accept request');
       return;
     }
+    // M26 · W2 · M26-TRI-04: in [owner]'s generation NOW (`if (!mounted)`
+    // skipped them after A -> B -> A).
+    refreshForAccount(container, owner, (live) {
+      live.invalidate(pendingRequestsProvider);
+      live.invalidate(coachClientsProvider);
+    });
     if (!mounted) return;
-    ref.invalidate(pendingRequestsProvider);
-    ref.invalidate(coachClientsProvider);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Client accepted!'), backgroundColor: _brand));
   }
@@ -1573,6 +1834,9 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
     const origin = 'CoachDashboard._declineRequest';
     final asCoach = owner ?? unknownOwner;
     if (stoppedFor(asCoach, origin, 'decline request')) return;
+    // M26 · W2 · M26-TRI-04: taken before the await; the list is re-read for
+    // [owner] (refreshForAccount), this dashboard open or not.
+    final container = ProviderScope.containerOf(context, listen: false);
     try {
       // P0-FL-62b: sent as [asCoach] at every step, never as whoever is
       // signed in when a step runs.
@@ -1592,8 +1856,13 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
       // Never an AccountChangedError's text (P0-RM-1: fails closed).
       final said = refusalToSay(e,
           "Couldn't decline the request — check your connection and try again.");
+      if (said != null) {
+        // M26 · W2 · M26-TRI-04: in [owner]'s generation NOW (`mounted`
+        // skipped it after A -> B -> A); nothing for another account.
+        refreshForAccount(container, owner,
+            (live) => live.invalidate(pendingRequestsProvider));
+      }
       if (said != null && mounted && !accountLeft(owner)) {
-        ref.invalidate(pendingRequestsProvider);
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(said)));
       }
@@ -1604,8 +1873,12 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
       recordOutcomeNotShown(origin, 'decline request');
       return;
     }
+    // M26 · W2 · M26-TRI-04: in [owner]'s generation NOW (`if (!mounted)`
+    // skipped them after A -> B -> A).
+    refreshForAccount(container, owner, (live) {
+      live.invalidate(pendingRequestsProvider);
+    });
     if (!mounted) return;
-    ref.invalidate(pendingRequestsProvider);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Request declined'), backgroundColor: Color(0xFF333333)));
   }
@@ -1617,14 +1890,20 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
     if (stoppedFor(boundTo(owner), 'CoachDashboard.openInvite', 'open invite')) return;
     final emailCtrl = TextEditingController();
     bool sending = false;
+    // J3: said under the field, before anything is written.
+    String? emailError;
     showModalBottomSheet(
       context: context,
       backgroundColor: _card,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (_) => OpenedByAccount(owner: owner, child: StatefulBuilder(builder: (ctx, setSt) => Padding(
+      // M25 · I4A-10: [emailCtrl] is disposed with the sheet's own subtree,
+      // after its closing animation (H-14's helper); it leaked one per sheet.
+      builder: (_) => AdminDialogControllers(controllers: [emailCtrl], child: OpenedByAccount(owner: owner, child: StatefulBuilder(builder: (ctx, setSt) => Padding(
         padding: EdgeInsets.fromLTRB(20, 24, 20, MediaQuery.of(ctx).viewInsets.bottom + 24),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        // UX-6: scrolls when the keyboard leaves too little room (a short
+        // phone, large text): it overflowed and cut off Send Invite.
+        child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('Invite a Client', style: TextStyle(color: _white, fontSize: 18, fontWeight: FontWeight.w700)),
           const SizedBox(height: 6),
           const Text("We'll send them an email with your invite link", style: TextStyle(color: _muted, fontSize: 13)),
@@ -1633,8 +1912,12 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
             controller: emailCtrl,
             keyboardType: TextInputType.emailAddress,
             style: const TextStyle(color: _white),
+            onChanged: (_) {
+              if (emailError != null) setSt(() => emailError = null);
+            },
             decoration: InputDecoration(
               hintText: 'client@email.com', hintStyle: const TextStyle(color: _muted),
+              errorText: emailError,
               prefixIcon: const Icon(Icons.email_outlined, color: _muted),
               filled: true, fillColor: _bg,
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: _border)),
@@ -1644,7 +1927,15 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
           const SizedBox(height: 16),
           SizedBox(width: double.infinity, child: ElevatedButton(
             onPressed: sending ? null : () async {
-              if (emailCtrl.text.isEmpty) return;
+              // J3: a blank tap did nothing at all, and any other text was
+              // written as a Pending invite.
+              final typed = emailCtrl.text.trim();
+              if (!isPlausibleEmail(typed)) {
+                setSt(() => emailError = typed.isEmpty
+                    ? "Enter your client's email address."
+                    : "That doesn't look like an email address.");
+                return;
+              }
               if (stoppedFor(owner, 'CoachDashboard.sendInvite', 'send invite')) {
                 emailCtrl.clear();
                 return;
@@ -1652,6 +1943,11 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
               setSt(() => sending = true);
               final coachId = owner ?? '';
               final messenger = ScaffoldMessenger.of(context);
+              // M25 · FIX4 · M25-SEC-01: taken before the wait, as the I4A-04
+              // sites do. The coach tabs are a plain ShellRoute, so another
+              // tab disposes this screen, and its `ref` threw after the send
+              // before "Invite sent!" was said.
+              final container = ProviderScope.containerOf(context, listen: false);
               try {
                 await ref.read(coachRelServiceProvider).sendInvite(coachId, emailCtrl.text.trim());
               } catch (e) {
@@ -1660,14 +1956,26 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                 reportError('CoachDashboard.sendInvite', e);
                 if (!stillSignedIn(owner)) return;
                 if (ctx.mounted) setSt(() => sending = false);
-                messenger.showSnackBar(const SnackBar(
-                    content: Text("Couldn't send the invite — check your connection and try again.")));
+                // M25 · FIX4 · M25-SEC-01 (I4A-X3-F6): A -> B -> A passes the
+                // identity check, but A's first tree, and this messenger,
+                // went with the switch to B.
+                if (messenger.mounted) {
+                  messenger.showSnackBar(const SnackBar(
+                      content: Text("Couldn't send the invite — check your connection and try again.")));
+                }
                 return;
               }
               if (stoppedFor(owner, 'CoachDashboard.sendInvite', 'report sent invite')) return;
-              ref.invalidate(sentInvitesProvider);
-              if (ctx.mounted) {
-                Navigator.pop(ctx);
+              // M25 · FIX5: [owner]'s generation's container now (A -> B ->
+              // A: not this one, disposed).
+              refreshForAccount(
+                  container, owner, (c) => c.invalidate(sentInvitesProvider));
+              // M25 · I4A-08: said even when the sheet was closed during the
+              // send, through the messenger captured before it (as a failure
+              // is). It was said only while the sheet was open, so a coach
+              // who had closed it heard nothing and sent the invite again.
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (messenger.mounted) {
                 messenger.showSnackBar(
                   const SnackBar(content: Text('Invite sent!'), backgroundColor: _brand));
               }
@@ -1680,8 +1988,8 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
               ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: _white, strokeWidth: 2))
               : const Text('Send Invite', style: TextStyle(fontWeight: FontWeight.w700)),
           )),
-        ]),
-      ))),
+        ])),
+      )))),
     );
   }
 
@@ -1768,7 +2076,8 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(color: isAtRisk ? const Color(0xFFFFB4AB).withValues(alpha: 0.3)
                       : i < 3 ? _brand.withValues(alpha: 0.2) : _border)),
-                child: Row(children: [
+                // UX-59: the points are held to 45% of the row at large text.
+                child: LayoutBuilder(builder: (_, row) => Row(children: [
                   Text(medal, style: const TextStyle(fontSize: 20)),
                   const SizedBox(width: 12),
                   Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1776,14 +2085,16 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                       style: const TextStyle(color: _white, fontSize: 14, fontWeight: FontWeight.w600)),
                     if (isAtRisk) const Text('⚠️ Needs attention', style: TextStyle(color: Color(0xFFFFB4AB), fontSize: 11)),
                   ])),
-                  Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: row.maxWidth * 0.45),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                     Text('$total pts', style: TextStyle(
                       color: isAtRisk ? const Color(0xFFFFB4AB) : i < 3 ? _tertiary : _primary,
                       fontSize: 16, fontWeight: FontWeight.w800)),
                     Text('W:${e['workout_points'] ?? 0} N:${e['nutrition_points'] ?? 0} H:${e['habits_points'] ?? 0}',
                       style: const TextStyle(color: _muted, fontSize: 10)),
-                  ]),
-                ]),
+                  ])),
+                ])),
               );
             }),
           ],
@@ -1856,7 +2167,7 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                     ? _error.withValues(alpha: 0.15)
                     : _brand.withValues(alpha: 0.15)),
                 alignment: Alignment.center,
-                child: Text(name[0].toUpperCase(),
+                child: AvatarInitial(name[0].toUpperCase(),
                   style: TextStyle(
                     color: needsAttention ? _error : _brand,
                     fontSize: 15, fontWeight: FontWeight.w800))),
@@ -1875,7 +2186,7 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                   color: _primary.withValues(alpha: 0.5), size: 16),
             ]),
             const SizedBox(height: 10),
-            Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+            _StatWrap(children: [
               _MiniStat("Mood",   "${c['mood'] ?? '-'}/5",          Icons.sentiment_satisfied_outlined, _primary),
               _MiniStat("Energy", "${energy}/5",                     Icons.bolt,     energy <= 2 ? _error : _tertiary),
               _MiniStat("Stress", "${stress}/5",                     Icons.psychology_outlined, stress >= 4 ? _error : _muted),
@@ -1923,7 +2234,11 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
         final dt = w['completed_at'] != null
           ? DateTime.parse(w['completed_at']).toLocal()
           : DateTime.now();
-        final timeAgo = DateTime.now().difference(dt);
+        var timeAgo = DateTime.now().difference(dt);
+        // M25 · NUM-10: `completed_at` is the member's device clock; one
+        // running fast put the workout in the future here ("-3m ago"). A
+        // negative age reads as zero, as a workout just finished does.
+        if (timeAgo.isNegative) timeAgo = Duration.zero;
         final timeStr = timeAgo.inHours < 1
           ? "${timeAgo.inMinutes}m ago"
           : timeAgo.inHours < 24
@@ -1944,7 +2259,7 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
                 color: _brand.withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(12)),
               alignment: Alignment.center,
-              child: Text(name[0].toUpperCase(),
+              child: AvatarInitial(name[0].toUpperCase(),
                 style: const TextStyle(color: _brand, fontSize: 16,
                   fontWeight: FontWeight.w800))),
             const SizedBox(width: 12),
@@ -1978,14 +2293,22 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
 List<String> generateCoachRecs(
   List<Map<String, dynamic>> clients,
   List<Map<String, dynamic>> checkins,
-  List<Map<String, dynamic>> workouts,
-) => _generateCoachRecs(clients, checkins, workouts);
+  List<Map<String, dynamic>> workouts, {
+  bool checkinsKnown = true,
+  bool workoutsKnown = true,
+}) => _generateCoachRecs(clients, checkins, workouts,
+    checkinsKnown: checkinsKnown, workoutsKnown: workoutsKnown);
 
+/// M18 · CW-5: [checkinsKnown] / [workoutsKnown] false while that list is
+/// still being read: an advice drawn from its empty stand-in ("N clients have
+/// not submitted a check-in", "No client workouts logged") is left out.
 List<String> _generateCoachRecs(
   List<Map<String, dynamic>> clients,
   List<Map<String, dynamic>> checkins,
-  List<Map<String, dynamic>> workouts,
-) {
+  List<Map<String, dynamic>> workouts, {
+  bool checkinsKnown = true,
+  bool workoutsKnown = true,
+}) {
   final recs = <String>[];
   final total = clients.length;
   if (total == 0) return recs;
@@ -2003,12 +2326,12 @@ List<String> _generateCoachRecs(
   final programRate = clients.where((c) => c['program_name'] != null).length / total * 100;
 
   if (highRisk > 0) recs.add('$highRisk client${highRisk > 1 ? 's' : ''} are HIGH RISK — review PAR-Q and get medical clearance before programming.');
-  if (missedCI > 0) recs.add('$missedCI client${missedCI > 1 ? 's' : ''} have not submitted a check-in — send a follow-up message.');
+  if (checkinsKnown && missedCI > 0) recs.add('$missedCI client${missedCI > 1 ? 's' : ''} have not submitted a check-in — send a follow-up message.');
   if (noProgram > 0) recs.add('$noProgram coached client${noProgram > 1 ? 's' : ''} still unassigned a program — assign one to improve engagement.');
   if (highStress > 1) recs.add('$highStress clients showing high stress this week — consider scheduling a deload or recovery focus.');
   if (lowEnergy > 1) recs.add('$lowEnergy clients reporting low energy — check nutrition targets and sleep habits.');
   if (programRate < 50 && total >= 3) recs.add('Only ${programRate.toStringAsFixed(0)}% of clients have a program assigned — increase to improve compliance scores.');
-  if (workouts.isEmpty && total > 0) recs.add('No client workouts logged this week — check in on motivation and adherence.');
+  if (workoutsKnown && workouts.isEmpty && total > 0) recs.add('No client workouts logged this week — check in on motivation and adherence.');
 
   return recs.take(5).toList();
 }
@@ -2051,9 +2374,9 @@ class _CoachSuccessMetrics extends StatelessWidget {
         Row(children: [
           const Icon(Icons.bar_chart_outlined, color: _brand, size: 13),
           const SizedBox(width: 6),
-          const Text('COACH SUCCESS METRICS',
+          const Flexible(child: Text('COACH SUCCESS METRICS',
             style: TextStyle(color: _brand, fontSize: 10,
-              fontWeight: FontWeight.w700, letterSpacing: 0.5)),
+              fontWeight: FontWeight.w700, letterSpacing: 0.5))),
         ]),
         const SizedBox(height: 10),
         Row(children: [
@@ -2133,6 +2456,55 @@ class _SummaryChip extends StatelessWidget {
         Text(label, style: TextStyle(color: _muted.withValues(alpha: 0.7),
           fontSize: 9, fontWeight: FontWeight.w600)),
       ])));
+}
+
+/// UX-59: the stats spread across the row as before while they fit (a
+/// spaceAround Wrap with no spacing places them as the spaceAround Row did),
+/// and wrap onto a further line at large text instead of overflowing.
+class _StatWrap extends StatelessWidget {
+  final List<Widget> children;
+  const _StatWrap({required this.children});
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+      width: double.infinity,
+      child: Wrap(
+          alignment: WrapAlignment.spaceAround,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          runSpacing: 8,
+          children: children));
+}
+
+/// UX-59: two buttons side by side while both labels fit in half the row, one
+/// above the other when the member's text size leaves no room for that.
+class _ButtonPair extends StatelessWidget {
+  final List<String> labels;
+  final Widget first, second;
+  const _ButtonPair(
+      {required this.labels, required this.first, required this.second});
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) {
+        const label = TextStyle(fontSize: 12, fontWeight: FontWeight.w600);
+        // A 14 dp icon, a 5 dp gap and the 1 dp border either side.
+        final half = (c.maxWidth - 8) / 2;
+        final fits =
+            labels.every((l) => 21 + lineWidth(context, l, label) <= half);
+        if (fits) {
+          return Row(children: [
+            Expanded(child: first),
+            const SizedBox(width: 8),
+            Expanded(child: second),
+          ]);
+        }
+        return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              first,
+              const SizedBox(height: 8),
+              second,
+            ]);
+      });
 }
 
 class _MiniStat extends StatelessWidget {
@@ -2297,17 +2669,27 @@ class _NotificationsSheetState extends ConsumerState<_NotificationsSheet> {
   /// failure is reported and said here, and the list keeps showing what is
   /// stored (nothing was changed locally). [onNoRow], when given, is said
   /// instead of a failure for a 0-row answer, and the list is re-read.
+  ///
+  /// M26 · FOLLOW1: the list is re-read after a confirmed write on the coach's
+  /// container of now, this sheet gone or not (A -> B -> A). With
+  /// [rereadShown] false only a gone sheet re-reads here: the row swiped from
+  /// a sheet still shown is re-read by its `onDismissed`.
   Future<bool> _run(String key, String origin, String what,
-      _SheetWrite write, {String? onNoRow}) async {
+      _SheetWrite write, {String? onNoRow, bool rereadShown = true}) async {
     if (_busy.contains(key)) return false;
     if (accountLeft(_owner)) {
       reportError('CoachNotificationsSheet.$origin',
           StateError('$what: the signed-in account changed'));
       return false;
     }
+    final container = ProviderScope.containerOf(context, listen: false);
+    final writer = signedInUid();
+    void reread() => refreshForAccount(container, writer,
+        (live) => live.invalidate(coachNotificationsProvider));
     setState(() => _busy.add(key));
     try {
       await write();
+      if (rereadShown || !mounted) reread();
       if (_owner != null &&
           stoppedFor(_owner, 'CoachNotificationsSheet.$origin', 'report $what')) {
         return false;
@@ -2321,6 +2703,8 @@ class _NotificationsSheetState extends ConsumerState<_NotificationsSheet> {
       // changed nothing.
       reportError('CoachNotificationsSheet.$origin', e, st);
       final noRow = onNoRow != null && e is _NoRowChanged;
+      // Re-read, so what the server holds is what the list shows.
+      if (noRow) reread();
       if (mounted && !accountLeft(_owner)) {
         setState(() {
           _busy.remove(key);
@@ -2331,38 +2715,24 @@ class _NotificationsSheetState extends ConsumerState<_NotificationsSheet> {
                   ? 'check your connection and try again.'
                   : 'try again in a moment. If it keeps happening, contact support.'}";
         });
-        // Re-read, so what the server holds is what the sheet shows.
-        if (noRow) ref.invalidate(coachNotificationsProvider);
       }
       return false;
     }
   }
 
-  Future<void> _markRead(String id) async {
-    if (await _run('read:$id', 'markRead', 'mark this notification as read',
-        () => widget.onMarkRead(id))) {
-      ref.invalidate(coachNotificationsProvider);
-    }
-  }
+  Future<void> _markRead(String id) => _run('read:$id', 'markRead',
+      'mark this notification as read', () => widget.onMarkRead(id));
 
   /// UX-3 · 0 rows is not always a failure here — another device may have
   /// marked them read first — so it is said as "nothing changed" and the
   /// list is re-read; never as done, never as "Couldn't".
-  Future<void> _markAllRead() async {
-    if (await _run('all-read', 'markAllRead', 'mark your notifications as read',
-        widget.onMarkAllRead,
-        onNoRow: 'Nothing was marked read — your list may have changed. '
-            'Refreshing it now.')) {
-      ref.invalidate(coachNotificationsProvider);
-    }
-  }
+  Future<void> _markAllRead() => _run('all-read', 'markAllRead',
+      'mark your notifications as read', widget.onMarkAllRead,
+      onNoRow: 'Nothing was marked read — your list may have changed. '
+          'Refreshing it now.');
 
-  Future<void> _clearAll() async {
-    if (await _run('clear', 'clearAll', 'clear your notifications',
-        widget.onClearAll)) {
-      ref.invalidate(coachNotificationsProvider);
-    }
-  }
+  Future<void> _clearAll() => _run(
+      'clear', 'clearAll', 'clear your notifications', widget.onClearAll);
 
   /// A header action (UX-1): a >= 44x44 target, a button with an enabled
   /// state, disabled and dimmed while its write is in flight (no double
@@ -2386,7 +2756,8 @@ class _NotificationsSheetState extends ConsumerState<_NotificationsSheet> {
   /// The swipe is let through only once the server confirmed the delete; a
   /// refused or failed one springs the row back into place.
   Future<bool> _confirmDelete(String id) => _run('delete:$id', 'delete',
-      'delete this notification', () => widget.onDelete(id));
+      'delete this notification', () => widget.onDelete(id),
+      rereadShown: false);
 
   String _timeAgo(String? isoDate) {
     if (isoDate == null) return '';
@@ -2450,11 +2821,12 @@ class _NotificationsSheetState extends ConsumerState<_NotificationsSheet> {
               borderRadius: BorderRadius.circular(2))),
 
           // Header. A Wrap, so on a narrow phone (or large text) the actions
-          // drop under the title instead of overflowing (UX-1).
+          // drop under the title instead of overflowing (UX-1). M17 · UX-25:
+          // a SpreadWrap — in this centring Column a bare Wrap was only as
+          // wide as its items, and the header sat in the middle of the sheet.
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 8, 12, 0),
-            child: Wrap(
-              alignment: WrapAlignment.spaceBetween,
+            child: SpreadWrap(
               crossAxisAlignment: WrapCrossAlignment.center,
               spacing: 8,
               children: [
@@ -2629,4 +3001,22 @@ class _NotificationsSheetState extends ConsumerState<_NotificationsSheet> {
                   })),
         ])));
   }
+}
+
+// ── Fit helpers (M17 · UX-8, as Home's, Activity's and Directory's) ─────────
+
+/// Text is scaled past 1.3×.
+bool _largeText(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(12) > 12 * 1.3;
+
+/// How wide [text] is on one line, as it will be drawn (style and scale).
+double _lineWidth(BuildContext context, String text, TextStyle style) {
+  final p = TextPainter(
+    text: TextSpan(text: text,
+      style: Theme.of(context).textTheme.bodyMedium?.merge(style) ?? style),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context))..layout();
+  final w = p.width;
+  p.dispose();
+  return w;
 }

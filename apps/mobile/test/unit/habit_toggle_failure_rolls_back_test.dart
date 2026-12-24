@@ -34,6 +34,10 @@ class _Habits extends CoachProgramService {
   Future<List<Map<String, dynamic>>> getTodayHabitLogs() async => const [];
   @override
   Future<Map<String, int>> getHabitStreaks() async => const {};
+  // M19 · WN-1/WN-2: the habit list now reads the history (days + streak).
+  @override
+  Future<Map<String, ({Set<String> days, int streak})>> getHabitHistory() async =>
+      const {};
   @override
   Future<void> logHabit(String habitId, {double value = 1, bool completed = true}) async {
     if (fails) throw const PostgrestException(message: 'offline', code: '500');

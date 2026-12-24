@@ -240,7 +240,19 @@ void main() {
       // Through the app's container, not `ref`: the screen can be left while
       // the save is in flight, and `ref` then throws before reaching this
       // (workout_finish_after_leaving_test.dart).
-      expect(method, contains('app.invalidate(assignedWorkoutsProvider)'));
+      // M25 · FIX6 · M25-FIN-02 (re-pin, not a weakening): the re-read moved
+      // from the captured `app` into [_refreshWhatAFinishChanged], which
+      // runs through refreshForAccount on the finisher's live container (a
+      // captured container is a dead generation after A→B→A). Still never
+      // `ref`; behaviour pinned by
+      // m25_fix6_fin02_finish_program_rereads_follow_account_test.dart.
+      expect(method,
+          contains('refreshForAccount(app, _owner, _refreshWhatAFinishChanged)'));
+      expect(method, isNot(contains('ref.invalidate(assignedWorkoutsProvider)')));
+      final helper = src.substring(
+          src.indexOf('void _refreshWhatAFinishChanged(ProviderContainer live)'));
+      expect(helper.substring(0, helper.indexOf('\n}\n')),
+          contains('live.invalidate(assignedWorkoutsProvider)'));
     });
   });
 }

@@ -23,6 +23,18 @@ class RestTimerWidget extends StatefulWidget {
   final VoidCallback? onOvertimePenaltyTick;
   final int penaltyIntervalSeconds;
 
+  /// Penalty intervals of this rest's overrun already seen (WR-3): a banner
+  /// built again for the same rest — the Zone left and re-entered — starts
+  /// from here rather than from 0, so it does not fire for an interval that
+  /// was already charged.
+  final int penalizedIntervals;
+
+  /// Reports each new count of penalty intervals seen, so the rest's owner
+  /// can keep it, and answers whether the interval is new FOR THE REST: only
+  /// then is [onOvertimePenaltyTick] fired. Another banner for the same rest
+  /// may have seen it first (WR-3 review). Null: every new interval ticks.
+  final bool Function(int intervals)? onIntervalsSeen;
+
   const RestTimerWidget({
     super.key,
     required this.endTime,
@@ -33,6 +45,8 @@ class RestTimerWidget extends StatefulWidget {
     this.onOvertime,
     this.onOvertimePenaltyTick,
     this.penaltyIntervalSeconds = 20,
+    this.penalizedIntervals = 0,
+    this.onIntervalsSeen,
   });
 
   @override
@@ -52,6 +66,7 @@ class _RestTimerWidgetState extends State<RestTimerWidget> {
   @override
   void initState() {
     super.initState();
+    _intervalsPenalized = widget.penalizedIntervals;
     final diff = widget.endTime.difference(DateTime.now()).inMilliseconds / 1000.0;
     _remaining = diff > 0 ? diff.ceil() : 0;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -93,7 +108,9 @@ class _RestTimerWidgetState extends State<RestTimerWidget> {
           : 0;
       if (due > _intervalsPenalized) {
         _intervalsPenalized = due;
-        widget.onOvertimePenaltyTick?.call();
+        if (widget.onIntervalsSeen?.call(due) ?? true) {
+          widget.onOvertimePenaltyTick?.call();
+        }
       }
       setState(() {
         _remaining = 0;

@@ -7,6 +7,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../observability/app_failure.dart';
 import '../observability/network_failure.dart';
+import '../../features/dashboard/domain/still_reading.dart'
+    show hasAuthClient, stillSignedIn;
 
 // ── Who is signed in ────────────────────────────────────────────────────────
 
@@ -157,6 +159,64 @@ class AccountGeneration {
 final accountGenerationProvider =
     Provider<AccountGeneration>((_) => const AccountGeneration());
 
+// ── After a write ───────────────────────────────────────────────────────────
+
+/// The [AccountScope] that made a container.
+final _scopeOf = Expando<_AccountScopeState>('AccountScope');
+
+/// Refreshes, after a write [owner] started, what [captured] held: [act] runs
+/// on the container that is [owner]'s NOW (M25 · FIX5: M25-SEC-04, M25-DI-06,
+/// REVIEW_W7 N8).
+///
+/// [captured] is the container taken before the write's first await
+/// (P0-FL-59d). When the account changed and came back meanwhile (A -> B ->
+/// A), [AccountScope] has disposed it and holds a new one for [owner]; a
+/// refresh through [captured] did nothing, and [owner]'s new screens kept
+/// what they had read before the write landed.
+///
+/// * [owner] is not signed in now ([stillSignedIn]): nothing.
+/// * [captured] is an [AccountScope]'s: [act] runs on that scope's current
+///   container, only while that generation is [owner]'s. Never on a disposed
+///   container, never on another account's.
+/// * A container no [AccountScope] made: [act] runs on it unless it is
+///   disposed.
+/// * No auth client at all ([hasAuthClient] false) happens only in a test
+///   that never initialises Supabase. The running app always has one: `main`
+///   awaits `Supabase.initialize` before `runApp`, and [AccountScope] reads
+///   the auth client as it starts, so no container it made exists without
+///   one. In such a test nobody can be asked about and the [owner] check is
+///   skipped (M25 · TIDY3, REVIEW_FIX5 N5): a site that folded its own
+///   `stillSignedIn(owner)` into this helper then refreshes that test's
+///   container where it used to skip (a local re-read only). Checks a site
+///   kept for itself still apply.
+///
+/// [act] only refreshes local providers; it never writes. A read it causes is
+/// [owner]'s, made as [owner].
+void refreshForAccount(ProviderContainer captured, String? owner,
+    void Function(ProviderContainer container) act) {
+  // `hasAuthClient` is always true in the app (above); false only in a test
+  // without Supabase.
+  if (hasAuthClient && !stillSignedIn(owner)) return;
+  final scope = _scopeOf[captured];
+  if (scope == null) {
+    if (!_disposed(captured)) act(captured);
+    return;
+  }
+  final live = scope._currentFor(owner);
+  if (live != null) act(live);
+}
+
+/// Whether [container] has been disposed (riverpod 2.6.1 has no getter; a
+/// read of a disposed container throws before it touches anything).
+bool _disposed(ProviderContainer container) {
+  try {
+    container.read(accountGenerationProvider);
+    return false;
+  } on StateError {
+    return true;
+  }
+}
+
 /// The app's state belongs to one account (P0-FL-59a, A-28).
 ///
 /// Holds ONE provider container — and with it one router, one navigator stack,
@@ -235,11 +295,22 @@ class _AccountScopeState extends State<AccountScope> {
     _run('AccountScope.onLaunch', () => widget.onLaunch?.call());
   }
 
-  ProviderContainer _newContainer(AccountGeneration generation) =>
-      ProviderContainer(overrides: [
-        accountGenerationProvider.overrideWithValue(generation),
-        ...widget.overrides,
-      ]);
+  ProviderContainer _newContainer(AccountGeneration generation) {
+    final container = ProviderContainer(overrides: [
+      accountGenerationProvider.overrideWithValue(generation),
+      ...widget.overrides,
+    ]);
+    _scopeOf[container] = this;
+    return container;
+  }
+
+  /// Set when this scope is disposed, with its container.
+  bool _gone = false;
+
+  /// The container of the generation [owner] owns now; null when the current
+  /// generation is another account's, or the scope is gone ([refreshForAccount]).
+  ProviderContainer? _currentFor(String? owner) =>
+      _gone || _owner != owner ? null : _container;
 
   void _follow(String? uid) {
     final left = _owner;
@@ -274,6 +345,7 @@ class _AccountScopeState extends State<AccountScope> {
 
   @override
   void dispose() {
+    _gone = true;
     _auth.cancel();
     _disposeRetired();
     _container.dispose();

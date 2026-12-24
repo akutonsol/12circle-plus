@@ -168,12 +168,47 @@ final currentFirstNameProvider = Provider<String>((ref) {
   return user?.email?.split('@').first ?? '';
 });
 
+/// `Coach <first> <last>`: the coach dashboard's header, and the name stamped
+/// into a check-in reply and the client's notice of it.
+///
+/// M18 · OA-4: it read the sign-up metadata only, which nothing updates: a
+/// name corrected in Personal Info (it writes `user_profiles`) kept the
+/// sign-up name, and a coach who signed up with Google or Apple (no
+/// `first_name` in the metadata) was "Coach" on every reply. It now reads as
+/// [currentFirstNameProvider] and the top bar do: the profile confirmed for
+/// this member first, then the metadata (incl. the OAuth keys).
 final currentUserDisplayNameProvider = Provider<String>((ref) {
   final user = ref.watch(currentUserProvider);
   if (user == null) return 'Coach';
+  // P0-FL-45b: only a row read for this member (never the previous one's).
+  final profile = ref.watch(confirmedCurrentProfileProvider);
   final meta = user.userMetadata ?? {};
-  final fn = meta['first_name'] as String? ?? '';
-  final ln = meta['last_name'] as String? ?? '';
+  String pick(List<Object?> candidates) {
+    for (final c in candidates) {
+      final v = c is String ? c.trim() : '';
+      if (v.isNotEmpty) return v;
+    }
+    return '';
+  }
+
+  final fullName = (meta['full_name'] ?? meta['name']) as String?;
+  final words = (fullName ?? '').trim().split(RegExp(r'\s+'))
+    ..removeWhere((w) => w.isEmpty);
+  final fn = pick([
+    profile?['first_name'],
+    meta['first_name'],
+    meta['given_name'],
+    words.isEmpty ? null : words.first,
+  ]);
+  // review_post PL-8: a first name taken from the full name takes the rest of
+  // it as the last name ("Mary Ann Smith" was "Coach Mary").
+  final fromFullName = words.isNotEmpty && fn == words.first;
+  final ln = pick([
+    profile?['last_name'],
+    meta['last_name'],
+    meta['family_name'],
+    if (fromFullName) words.skip(1).join(' '),
+  ]);
   final name = 'Coach $fn $ln'.trim().replaceAll(RegExp(r'\s+'), ' ');
   return name == 'Coach' ? 'Coach' : name;
 });

@@ -220,15 +220,20 @@ final accountReadFailureNotifier =
     ValueNotifier<({String userId, Object error})?>(null);
 
 /// Redeems a remembered coach invite (owner decision 4, PendingInvite) for the
-/// signed-in account, and refreshes what a new coach changes. [live] is false
-/// once this router's account has left: there is nothing to refresh then.
-void _redeemInvite(Ref ref, bool Function() live) {
+/// signed-in account, and refreshes what a new coach changes, for that account:
+/// on its container of now, this router's gone or not (M26 · FOLLOW1,
+/// A -> B -> A), and on nobody else's ([refreshForAccount]).
+void _redeemInvite(Ref ref) {
+  final container = ref.container;
+  // Read as [PendingInvite.redeem] reads it, with nothing in between.
+  final account = Supabase.instance.client.auth.currentUser?.id;
   PendingInvite.redeem(Supabase.instance.client).then((outcome) {
-    if (outcome == InviteOutcome.linked && live()) {
-      ref.invalidate(assignedCoachProvider);
-      ref.invalidate(myCoachesProvider);
-      ref.invalidate(clientPlanProvider);
-    }
+    if (outcome != InviteOutcome.linked) return;
+    refreshForAccount(container, account, (live) {
+      live.invalidate(assignedCoachProvider);
+      live.invalidate(myCoachesProvider);
+      live.invalidate(clientPlanProvider);
+    });
   });
 }
 
@@ -268,7 +273,7 @@ class _RouterNotifier extends ChangeNotifier {
       // ShellRoute nested-navigator disposal assertion.
       if (!hadSession && session != null) {
         // A coach invite opened before signing in is redeemed now.
-        _redeemInvite(_ref, () => live);
+        _redeemInvite(_ref);
         _notifySoon();
       }
     });
@@ -348,7 +353,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           await PendingInvite.capture(token);
           // Only as the account that opened it.
           if (uid != null && uid == signedInUid() && notifier.live) {
-            _redeemInvite(ref, () => notifier.live);
+            _redeemInvite(ref);
           }
         }
       }
@@ -501,7 +506,8 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(path: '/meal-plan',          builder: (_, __) => const MealPlanScreen()),
           GoRoute(path: '/grocery-list',       builder: (_, __) => const GroceryListScreen()),
           GoRoute(path: '/habits',             builder: (_, __) => const HabitScreen()),
-          GoRoute(path: '/progress',           builder: (_, __) => const ProgressScreen()),
+          GoRoute(path: '/progress',           builder: (_, s) => ProgressScreen(
+            initialTab: ProgressScreen.tabFor(s.uri.queryParameters['tab']))),
           GoRoute(path: '/checkins',           builder: (_, __) => const CheckinScreen()),
           GoRoute(path: '/daily-checkin',      builder: (_, __) => const DailyCheckinScreen()),
           GoRoute(path: '/insights',           builder: (_, __) => const PaywallGate(

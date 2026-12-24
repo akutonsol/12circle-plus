@@ -100,14 +100,19 @@ List<GroceryCategory> parseGroceryList(String raw) {
 /// [listFailed] is the notifier saying so outright — see `ai_text.dart`. The
 /// empty-parse rule is kept as a **second** net: the request can succeed and
 /// still return something unreadable, and that used to render as a blank.
+///
+/// [listPlan] (M18 · AW-8) is the plan the list was built from: a list built
+/// from a different plan than [mealPlan] is not built yet for this one.
 GroceryOutcome groceryOutcome({
   required String? mealPlan,
   required String? rawList,
   bool listFailed = false,
+  String? listPlan,
 }) {
   if (mealPlan == null) return const GroceryNeedsMealPlan();
   if (listFailed) return const GroceryFailed();
   if (rawList == null) return const GroceryNotBuilt();
+  if (listPlan != null && listPlan != mealPlan) return const GroceryNotBuilt();
   final categories = parseGroceryList(rawList);
   if (categories.isEmpty) return const GroceryFailed();
   return GroceryReady(categories);

@@ -2,12 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/observability/network_failure.dart';
+import '../../../core/widgets/chip_strip.dart';
+import '../../../core/widgets/line_width.dart';
 import '../../../core/widgets/named_icon_button.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../checkins/domain/checkin_provider.dart' show heldFor;
 import '../../coach/domain/coach_provider.dart';
 import '../../community/domain/community_provider.dart';
 import '../../payments/presentation/paywall_gate.dart' show confirmedRoleRead;
+import '../../notifications/presentation/notifications_screen.dart'
+    show notificationsBackFallback;
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../domain/messaging_provider.dart';
 import 'connect_sections_view.dart';
@@ -19,7 +23,6 @@ const _brand   = Color(0xFFA855F7);
 const _white   = Colors.white;
 const _muted   = Color(0xFFCFC2D6);
 const _primary = Color(0xFFDDB7FF);
-const _green   = Color(0xFF22C55E);
 
 class MessagingScreen extends ConsumerWidget {
   const MessagingScreen({super.key});
@@ -70,7 +73,22 @@ class MessagingScreen extends ConsumerWidget {
               _HeaderAction(
                 icon: Icons.arrow_back,
                 label: 'Back',
-                onTap: () => context.go('/home')),
+                // Mission 17 · RM-3 · Messages is opened with `go`, so there
+                // was nothing to pop and Back was always `/home`, the CLIENT
+                // home: a coach left the coach app. As Notifications' Back:
+                // pop, or this member's own home; an unconfirmed role keeps
+                // `/home`.
+                onTap: () {
+                  if (context.canPop()) {
+                    context.pop();
+                    return;
+                  }
+                  final role = confirmedRoleRead(
+                          ref.read(currentUserProfileProvider),
+                          ref.read(currentUserProvider))
+                      ?.role;
+                  context.go(notificationsBackFallback(role));
+                }),
               const SizedBox(width: 12),
               const Expanded(
                 child: Text("Messages",
@@ -209,7 +227,7 @@ class _ConversationTile extends StatelessWidget {
     final role = participant?['role'] as String? ?? 'client';
     final lastMsg = conv['last_message'] as String? ?? 'Start the conversation';
     final lastAt = conv['last_message_at'] as String?;
-    final timeStr = lastAt != null ? _formatTime(DateTime.parse(lastAt).toLocal()) : '';
+    final timeStr = lastAt != null ? inboxTimeLabel(DateTime.parse(lastAt).toLocal()) : '';
 
     // FIT-005 declares "Open message" for this row. It is NOT used as the
     // accessible name: the name has to contain the visible label (WCAG 2.5.3),
@@ -234,41 +252,51 @@ class _ConversationTile extends StatelessWidget {
           borderRadius: BorderRadius.circular(20),
           border: Border.all(color: _border)),
         child: Row(children: [
-          // Avatar
-          Stack(children: [
-            Container(
-              width: 52, height: 52,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: _brand.withValues(alpha: 0.15),
-                border: Border.all(color: _brand.withValues(alpha: 0.4), width: 1.5)),
-              alignment: Alignment.center,
-              child: Text(
-                name.isNotEmpty ? name[0].toUpperCase() : '?',
-                style: const TextStyle(color: _brand, fontSize: 20, fontWeight: FontWeight.w800))),
-            Positioned(bottom: 1, right: 1,
-              child: Container(
-                width: 13, height: 13,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: _green,
-                  border: Border.all(color: _card, width: 2)))),
-          ]),
+          // Avatar. M15 · it carried a green "online" dot on every row, always:
+          // nothing tracks presence (the same claim F-28 took out of the chat
+          // header — see `chatSubtitle`), so it is not drawn.
+          // M17 · UX-51: grows with its letter (a fixed 52 cut it off
+          // from 2x).
+          TextFitSquare(
+            base: 52,
+            padding: 8,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _brand.withValues(alpha: 0.15),
+              border: Border.all(color: _brand.withValues(alpha: 0.4), width: 1.5)),
+            text: name.isNotEmpty ? name[0].toUpperCase() : '?',
+            style: const TextStyle(color: _brand, fontSize: 20, fontWeight: FontWeight.w800)),
           const SizedBox(width: 12),
           // Content
           Expanded(child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(children: [
-                Expanded(
-                  child: Text(name,
-                    style: const TextStyle(color: _white, fontSize: 15, fontWeight: FontWeight.w700))),
-                Text(timeStr,
-                  style: TextStyle(color: _muted.withValues(alpha: 0.5), fontSize: 11)),
-              ]),
+              // M17 · UX-18: the time stays beside the name while it needs
+              // at most 35% of the row, else goes under it (beside it, it
+              // overflowed at 3x on 320 dp).
+              LayoutBuilder(builder: (context, box) {
+                final nameText = Text(name,
+                  style: const TextStyle(color: _white, fontSize: 15, fontWeight: FontWeight.w700));
+                final time = Text(timeStr, style: _timeStyle);
+                // M18 · R2-F5: as drawn (merged over the inherited style).
+                final timeWidth = lineWidth(context, timeStr, _timeStyle);
+                if (timeWidth > box.maxWidth * 0.35) {
+                  return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    nameText,
+                    time,
+                  ]);
+                }
+                return Row(children: [
+                  Expanded(child: nameText),
+                  const SizedBox(width: 8),
+                  time,
+                ]);
+              }),
               const SizedBox(height: 3),
               Row(children: [
-                Container(
+                // M17 · UX-51: may wrap rather than overflow beside an
+                // avatar that grows with its letter (3x on 320 dp).
+                Flexible(child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   decoration: BoxDecoration(
                     color: _brand.withValues(alpha: 0.12),
@@ -276,7 +304,7 @@ class _ConversationTile extends StatelessWidget {
                     border: Border.all(color: _brand.withValues(alpha: 0.25))),
                   child: Text(
                     role[0].toUpperCase() + role.substring(1),
-                    style: const TextStyle(color: _primary, fontSize: 9, fontWeight: FontWeight.w600))),
+                    style: const TextStyle(color: _primary, fontSize: 9, fontWeight: FontWeight.w600)))),
               ]),
               const SizedBox(height: 5),
               Text(lastMsg,
@@ -286,18 +314,35 @@ class _ConversationTile extends StatelessWidget {
             ])),
         ]))));
   }
+}
 
-  String _formatTime(DateTime dt) {
-    final diff = DateTime.now().difference(dt);
-    if (diff.inMinutes < 1) return 'now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    if (diff.inDays == 1) return 'Yesterday';
-    return '${diff.inDays}d ago';
-  }
+/// The inbox tile's time for a conversation's last message at [dt].
+///
+/// M19 · MP-1: under 24 h it is elapsed time; from 24 h on the day words
+/// were elapsed 24-hour blocks too, so Monday 22:00 read on Wednesday 07:00
+/// (33 h) was "Yesterday". They are now local calendar days, counted as
+/// `workoutDaysAgo` counts them (through UTC dates, so a DST change between
+/// does not shorten a day).
+@visibleForTesting
+String inboxTimeLabel(DateTime dt, {DateTime? now}) {
+  final at = now ?? DateTime.now();
+  final diff = at.difference(dt);
+  if (diff.inMinutes < 1) return 'now';
+  if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+  if (diff.inHours < 24) return '${diff.inHours}h ago';
+  final a = dt.toLocal(), b = at.toLocal();
+  final days = DateTime.utc(b.year, b.month, b.day)
+      .difference(DateTime.utc(a.year, a.month, a.day))
+      .inDays;
+  // 24 h or more within one date: only on a 25-hour (DST) day.
+  if (days <= 0) return '${diff.inHours}h ago';
+  if (days == 1) return 'Yesterday';
+  return '${days}d ago';
 }
 
 /// A named 36 dp chip in the Messages header with a 44 dp target around it.
+final _timeStyle = TextStyle(color: _muted.withValues(alpha: 0.5), fontSize: 11);
+
 class _HeaderAction extends StatelessWidget {
   final IconData icon;
   final String label;

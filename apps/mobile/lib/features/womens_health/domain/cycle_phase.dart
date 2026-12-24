@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/time/local_day.dart';
 
 enum CyclePhase { menstrual, follicular, ovulation, luteal, unknown }
 
@@ -27,9 +28,10 @@ class CycleStatus {
   bool get hasData => phase != CyclePhase.unknown && lastPeriodStart != null;
   int? get daysUntilNextPeriod {
     if (nextPeriodStart == null) return null;
-    final d = DateTime.now();
-    return DateTime(nextPeriodStart!.year, nextPeriodStart!.month, nextPeriodStart!.day)
-        .difference(DateTime(d.year, d.month, d.day)).inDays;
+    // M18 · AW-1: counted by the calendar (UTC-midnight copies), not in
+    // 24-hour units, which are a day out across a clock change.
+    final d = localNow();
+    return _calendarDaysBetween(d, nextPeriodStart!);
   }
 }
 
@@ -38,15 +40,18 @@ CycleStatus computeCycleStatus({
   DateTime? lastPeriodStart,
   int cycleLength = 28,
   int periodLength = 5,
+  DateTime? now,
 }) {
   if (lastPeriodStart == null) {
     return CycleStatus(
       phase: CyclePhase.unknown, cycleDay: 0,
       cycleLength: cycleLength, periodLength: periodLength);
   }
-  final today = DateTime.now();
+  // M18 · AW-1 (F-15): days are counted and dates stepped by the calendar;
+  // `now` is injectable (F-16), defaulting to the app's local-day clock.
+  final today = now ?? localNow();
   final start = DateTime(lastPeriodStart.year, lastPeriodStart.month, lastPeriodStart.day);
-  final daysSince = DateTime(today.year, today.month, today.day).difference(start).inDays;
+  final daysSince = _calendarDaysBetween(start, today);
   final cl = cycleLength.clamp(21, 40);
   final pl = periodLength.clamp(2, 10);
   // Day within the current cycle (modulo handles an un-logged new cycle).
@@ -66,10 +71,10 @@ CycleStatus computeCycleStatus({
   }
 
   // Predicted next period = the start of the cycle we're currently in + cycle length.
-  final currentCycleStart = start.add(Duration(days: (daysSince ~/ cl) * cl));
-  final nextStart = currentCycleStart.add(Duration(days: cl));
-  final fertileStart = currentCycleStart.add(Duration(days: ovulation - 3));
-  final fertileEnd = currentCycleStart.add(Duration(days: ovulation + 1));
+  final currentCycleStart = _plusDays(start, (daysSince ~/ cl) * cl);
+  final nextStart = _plusDays(currentCycleStart, cl);
+  final fertileStart = _plusDays(currentCycleStart, ovulation - 3);
+  final fertileEnd = _plusDays(currentCycleStart, ovulation + 1);
 
   return CycleStatus(
     phase: phase, cycleDay: cycleDay, cycleLength: cl, periodLength: pl,
@@ -139,3 +144,13 @@ const Map<CyclePhase, PhaseGuide> phaseGuides = {
     nutrition: 'Once tracking, you\'ll see nutrition guidance for each phase of your cycle.',
   ),
 };
+
+/// Whole calendar days from [from]'s date to [to]'s date. Counted on UTC
+/// midnights, where every day is 24 hours (M18 · AW-1).
+int _calendarDaysBetween(DateTime from, DateTime to) =>
+    DateTime.utc(to.year, to.month, to.day)
+        .difference(DateTime.utc(from.year, from.month, from.day))
+        .inDays;
+
+/// [d]'s date moved [n] calendar days, at local midnight (M18 · AW-1).
+DateTime _plusDays(DateTime d, int n) => DateTime(d.year, d.month, d.day + n);

@@ -1,3 +1,5 @@
+import 'package:circle_fitness/core/widgets/app_top_nav.dart'
+    show greetingClock;
 import 'package:circle_fitness/features/auth/domain/auth_provider.dart';
 import 'package:circle_fitness/features/coach/domain/coach_provider.dart';
 import 'package:circle_fitness/features/dashboard/presentation/directory_screen.dart';
@@ -20,6 +22,11 @@ import '../support/two_member_postgrest.dart';
 
 const _long = 'Bartholomew-Alexandros';
 
+// M19 FL-7 / review F-3: the greeting follows the hour (greetingForNow).
+// The clock is held at 14:00 so every run checks the widest greeting,
+// "Good afternoon", whatever the time of day.
+const _hello = 'Good afternoon';
+
 void main() {
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -29,6 +36,8 @@ void main() {
   Future<void> show(WidgetTester t,
       {double width = 390, double scale = 1, String name = 'Sam'}) async {
     fitWindow(t, width, 6000, scale);
+    greetingClock = () => DateTime(2026, 12, 7, 14);
+    addTearDown(() => greetingClock = DateTime.now);
     t.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
@@ -63,7 +72,7 @@ void main() {
           expect(overflowsIn(t, seen, header), isEmpty,
               reason: 'THE defect: ${seen.join('\n\n')}');
           final bar = t.getRect(header);
-          for (final (text, size) in [('Good Morning', 10.0), (name, 20.0)]) {
+          for (final (text, size) in [(_hello, 10.0), (name, 20.0)]) {
             final f = find.text(text);
             expect(f, findsOneWidget);
             expect(renderedFontSize(t, f), closeTo(size * s, 0.01));
@@ -101,7 +110,7 @@ void main() {
     await show(t);
     expect(find.descendant(of: header, matching: find.text('Sam')),
         findsOneWidget);
-    expect(find.descendant(of: header, matching: find.text('Good Morning')),
+    expect(find.descendant(of: header, matching: find.text(_hello)),
         findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });

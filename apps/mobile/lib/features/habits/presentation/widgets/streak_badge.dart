@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/count_label.dart';
 
 class StreakBadge extends StatelessWidget {
   final int streak;
@@ -35,9 +36,12 @@ class StreakBadge extends StatelessWidget {
         children: [
           Text(_badgeLabel, style: TextStyle(fontSize: isLarge ? 16 : 12)),
           const SizedBox(width: 4),
-          Text(
-            '$streak days',
-            style: TextStyle(color: _badgeColor, fontSize: isLarge ? 14 : 11, fontWeight: FontWeight.w600),
+          // M17 · UX-28: the days wrap at large text on a narrow card.
+          Flexible(
+            child: Text(
+              countLabel(streak, 'day'),
+              style: TextStyle(color: _badgeColor, fontSize: isLarge ? 14 : 11, fontWeight: FontWeight.w600),
+            ),
           ),
         ],
       ),

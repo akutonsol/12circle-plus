@@ -44,7 +44,12 @@ IconData _statusIcon(QaStatus s) => switch (s) {
     };
 
 class QaCenterScreen extends StatefulWidget {
-  const QaCenterScreen({super.key});
+  const QaCenterScreen({super.key, this.debugTools = kDebugMode});
+
+  /// Whether the tools are drawn. M23 · H-15: a seam (tests run in debug, so
+  /// the placeholder is otherwise unreachable); the default keeps kDebugMode.
+  final bool debugTools;
+
   @override
   State<QaCenterScreen> createState() => _QaCenterScreenState();
 }
@@ -168,10 +173,15 @@ class _QaCenterScreenState extends State<QaCenterScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (!kDebugMode) {
-      return const Scaffold(
+    // `!kDebugMode` first: a constant, so profile/release builds still drop
+    // the tools below; the seam only adds a way to reach the placeholder.
+    if (!kDebugMode || !widget.debugTools) {
+      // M23 · H-15: an AppBar, so the placeholder has a way back (the route
+      // is open in profile builds). No title: no new copy.
+      return Scaffold(
         backgroundColor: _bg,
-        body: Center(child: Text('QA Center is available in debug builds only.',
+        appBar: AppBar(backgroundColor: _bg, foregroundColor: _text),
+        body: const Center(child: Text('QA Center is available in debug builds only.',
             style: TextStyle(color: _muted))),
       );
     }
@@ -265,7 +275,10 @@ class _QaCenterScreenState extends State<QaCenterScreen> {
           final fail = _categoryHasFail(e.value);
           final cc = score == null ? _skip : (fail ? _fail : (score >= 99.99 ? _pass : _warn));
           final selected = _focusGroups != null && _focusGroups!.containsAll(e.value.toSet());
-          return GestureDetector(
+          // M26 · W1 · EA-I4-08: the focus is said, not only drawn (a toggle:
+          // tapped again it clears, so no mutually exclusive group).
+          return MergeSemantics(child: Semantics(button: true, selected: selected,
+            child: GestureDetector(
             onTap: () => setState(() =>
                 _focusGroups = selected ? null : e.value.toSet()),
             child: Container(
@@ -282,13 +295,14 @@ class _QaCenterScreenState extends State<QaCenterScreen> {
                 const SizedBox(width: 8),
                 Expanded(child: Text(e.key,
                     style: const TextStyle(color: _text, fontSize: 13, fontWeight: FontWeight.w600))),
-                // Mini progress bar.
-                SizedBox(width: 90, child: ClipRRect(
+                // Mini progress bar. M26 · FIXR4 · R4X-2: drawn only; the figure
+                // beside it says the score, and "—" is not a 0.
+                ExcludeSemantics(child: SizedBox(width: 90, child: ClipRRect(
                   borderRadius: BorderRadius.circular(4),
                   child: LinearProgressIndicator(
                     value: (score ?? 0) / 100, minHeight: 5,
                     backgroundColor: _panel2, color: cc),
-                )),
+                ))),
                 const SizedBox(width: 10),
                 SizedBox(width: 44, child: Text(score == null ? '—' : '${score.toStringAsFixed(0)}%',
                     textAlign: TextAlign.right,
@@ -296,7 +310,7 @@ class _QaCenterScreenState extends State<QaCenterScreen> {
                 const Icon(Icons.chevron_right_rounded, size: 16, color: _muted),
               ]),
             ),
-          );
+          )));
         }),
         if (ran)
           Padding(

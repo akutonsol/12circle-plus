@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
+import '../../../core/utils/storage_path_segment.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 
 // ── Palette ───────────────────────────────────────────────────────────────────
@@ -34,6 +35,12 @@ class _CoachVideoResponseScreenState extends State<CoachVideoResponseScreen> {
   final _db = Supabase.instance.client;
   final _noteCtrl = TextEditingController();
   XFile? _videoFile;
+  /// M25 · PS-I4-15: the upload of [_videoFile] that succeeded, by this
+  /// coach. A send whose response row then failed left it in storage with no
+  /// row, and sending again uploaded the same video a second time under a new
+  /// name. Send again reuses it; it is let go when the response is sent, the
+  /// video is removed or another chosen, or the account changes.
+  ({XFile file, String path})? _uploaded;
   bool _uploading = false;
   /// The camera or the gallery is open.
   bool _choosing = false;
@@ -72,6 +79,7 @@ class _CoachVideoResponseScreenState extends State<CoachVideoResponseScreen> {
       _hidden = hidden;
       _signedOut = signedOut;
       _videoFile = null;
+      _uploaded = null;
       _noteCtrl.clear();
       _uploading = false;
       _done = false;
@@ -107,7 +115,10 @@ class _CoachVideoResponseScreenState extends State<CoachVideoResponseScreen> {
         source: source,
         maxDuration: source == ImageSource.camera ? const Duration(minutes: 5) : null);
       if (video != null && mounted && _uid == _owner && !_hidden) {
-        setState(() => _videoFile = video);
+        setState(() {
+          _videoFile = video;
+          _uploaded = null;
+        });
       }
     } catch (e, st) {
       reportError('CoachVideoResponseScreen.$method', e, st);
@@ -134,7 +145,10 @@ class _CoachVideoResponseScreenState extends State<CoachVideoResponseScreen> {
     return couldntMessage(what, e);
   }
 
-  void _removeVideo() => setState(() => _videoFile = null);
+  void _removeVideo() => setState(() {
+        _videoFile = null;
+        _uploaded = null;
+      });
 
   void _err(String m) {
     if (!mounted) return;
@@ -154,10 +168,20 @@ class _CoachVideoResponseScreenState extends State<CoachVideoResponseScreen> {
     try {
       String? videoUrl;
 
-      if (_videoFile != null) {
+      final held = _uploaded;
+      if (_videoFile != null && held != null && identical(held.file, _videoFile)) {
+        // Uploaded by an earlier Send whose response failed: that object.
+        videoUrl = held.path;
+      } else if (_videoFile != null) {
         final file = _videoFile!;
         // Read bytes + uploadBinary so it works on web AND mobile (no dart:io).
-        final ext = file.name.contains('.') ? file.name.split('.').last.toLowerCase() : 'mp4';
+        final tail = file.name.contains('.') ? file.name.split('.').last.toLowerCase() : 'mp4';
+        // M26 · FOLLOW2 · M26-W3R-F1: the key is sent through `Uri.parse`, so
+        // a `\` or `%2e` at the end of a picked name put this upload (an
+        // upsert) into another folder. The end is kept when it is a plain
+        // segment (letters, digits, `-`, `_`), as before; anything else goes
+        // up as mp4, the key of a name with no extension. No file is refused.
+        final ext = isUrlStableSegment('v.$tail') ? tail : 'mp4';
         final mime = ext == 'mov' ? 'video/quicktime' : ext == 'webm' ? 'video/webm' : 'video/mp4';
         final bytes = await file.readAsBytes();
         final path = 'coach-videos/$uid/${widget.clientId}/${DateTime.now().millisecondsSinceEpoch}.$ext';
@@ -183,6 +207,7 @@ class _CoachVideoResponseScreenState extends State<CoachVideoResponseScreen> {
         // pretending the feature works.
         videoUrl = path;
         if (!mounted) return;
+        _uploaded = (file: file, path: path);
         setState(() => _progress = 0.7);
         if (_accountChanged('Sending a response')) return;
       }
@@ -195,6 +220,8 @@ class _CoachVideoResponseScreenState extends State<CoachVideoResponseScreen> {
         'notes': note.isEmpty ? null : note,
         'created_at': DateTime.now().toUtc().toIso8601String(),
       });
+      // Sent: the upload is this response's now.
+      _uploaded = null;
 
       // P0-FL-53b · best-effort, and reported: the response above is saved.
       // A failed notification thrown from here read as "Failed to send", and

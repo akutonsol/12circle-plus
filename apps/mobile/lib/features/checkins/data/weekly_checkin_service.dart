@@ -4,6 +4,7 @@ import '../../notifications/data/notification_service.dart';
 import '../../coach/data/score_service.dart';
 import '../../scoring/data/score_engine.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/finite_number.dart';
 import '../domain/checkin_columns.dart';
 import '../domain/checkin_hub.dart';
 import '../domain/nutrition_compliance.dart';
@@ -21,19 +22,34 @@ typedef StillHolds = bool Function();
 /// (ERR-G1) reads a declaration's parameters up to the first closing bracket.
 typedef CheckinSaved = void Function(bool coachNotified);
 
+/// The check-in week [date] falls in: its Monday, and that Monday's ISO-8601
+/// week number.
+///
+/// J9: the number used to be counted from [date] in [date]'s own calendar
+/// year, so one week that crosses 1 January (Monday 2026-12-28 .. Sunday
+/// 2027-01-03) was "Week 53" on its first days and "Week 1" on its last, for
+/// the same row (rows are keyed by `week_start_date`). Counting from the
+/// Monday gives one number per week. Every week of 2026 keeps the number it
+/// had (2026 began on a Thursday, where the two counts agree).
+({int weekNumber, DateTime weekStart}) checkinWeekInfo(DateTime date) {
+  final day = DateTime(date.year, date.month, date.day);
+  final monday = DateTime(day.year, day.month, day.day - (day.weekday - 1));
+  // ISO-8601: the week belongs to the year of its Thursday; week 1 is the
+  // week holding that year's first Thursday. Calendar arithmetic only, so a
+  // daylight-saving change cannot shift the count.
+  final thursday = DateTime(monday.year, monday.month, monday.day + 3);
+  final jan1 = DateTime(thursday.year, 1, 1);
+  final dayOfYear = DateTime.utc(thursday.year, thursday.month, thursday.day)
+          .difference(DateTime.utc(jan1.year, 1, 1))
+          .inDays;
+  return (weekNumber: dayOfYear ~/ 7 + 1, weekStart: monday);
+}
+
 class WeeklyCheckinService {
   final _supabase = Supabase.instance.client;
 
-  ({int weekNumber, DateTime weekStart}) _weekInfo(DateTime date) {
-    final jan1 = DateTime(date.year, 1, 1);
-    final daysSinceJan1 = date.difference(jan1).inDays;
-    final weekNumber = ((daysSinceJan1 + jan1.weekday - 1) / 7).floor() + 1;
-    final weekStart = date.subtract(Duration(days: date.weekday - 1));
-    return (
-      weekNumber: weekNumber,
-      weekStart: DateTime(weekStart.year, weekStart.month, weekStart.day),
-    );
-  }
+  ({int weekNumber, DateTime weekStart}) _weekInfo(DateTime date) =>
+      checkinWeekInfo(date);
 
   /// The client's weekly check-in history.
   ///
@@ -349,19 +365,56 @@ class WeeklyCheckinService {
     final userId = _supabase.auth.currentUser?.id;
     if (userId == null) return 0;
     try {
-      final data = await _supabase
-          .from('weekly_checkins')
-          .select('week_start_date')
-          .eq('user_id', userId)
-          // A week the coach has replied to was still checked in: replying
-          // moves it to `reviewed`, and that took it out of the streak.
-          .inFilter('status', const ['submitted', 'reviewed'])
-          .order('week_start_date', ascending: false)
-          .limit(60);
-      return weeklyStreak(
-        [for (final r in data as List) DateTime.parse(r['week_start_date'] as String)],
-        DateTime.now(),
-      );
+      // M25 · W6 · PS-I4-09: newest first, a page of 60 weeks at a time, until
+      // the run has ended inside what was read (as progress_screen's
+      // _readPhotoStreak): it was counted over the newest 60 only.
+      const page = 60;
+      final now = DateTime.now();
+      final monday = DateTime(now.year, now.month, now.day - (now.weekday - 1));
+      final weeks = <DateTime>[];
+      (DateTime, DateTime)? ends; // the last page's first and last week
+      for (var from = 0;; from += page) {
+        // The next page is A's weeks asked for on whoever is signed in now.
+        if (from > 0 && !_stillSignedIn(userId)) {
+          throw StateError('getCheckinStreak: the signed-in account changed');
+        }
+        final data = await _supabase
+            .from('weekly_checkins')
+            .select('week_start_date')
+            .eq('user_id', userId)
+            // A week the coach has replied to was still checked in: replying
+            // moves it to `reviewed`, and that took it out of the streak.
+            .inFilter('status', const ['submitted', 'reviewed'])
+            .order('week_start_date', ascending: false)
+            .range(from, from + page - 1);
+        final got = [
+          for (final r in data as List) DateTime.parse(r['week_start_date'] as String)
+        ];
+        // One row per week (weekly_checkins_user_week_unique): a page that
+        // begins and ends with the last page's weeks is that page again (a
+        // server not honouring the range), which would be asked for without
+        // end. W6b (REVIEW_W6 F4), readAllRows-style but not its exact rule
+        // (TIDY2, REVIEW_W6b N1): readAllRows compares the `id`s of full
+        // pages only; this compares the same (first, last) weeks of every
+        // page with rows. A week checked in ahead of the read between two
+        // pages only shifts the next one by a week, and that read is correct
+        // (weeklyStreak counts the repeated week once).
+        if (got.isNotEmpty) {
+          if ((got.first, got.last) == ends) {
+            throw StateError('paged read did not advance: the page at offset '
+                '$from repeats the one before it');
+          }
+          ends = (got.first, got.last);
+        }
+        weeks.addAll(got);
+        final streak = weeklyStreak(weeks, now);
+        if (got.length < page || streak == 0) return streak;
+        // The run is over once a week before its first week has been read.
+        if (got.last.isBefore(
+            DateTime(monday.year, monday.month, monday.day - 7 * streak))) {
+          return streak;
+        }
+      }
     } catch (e) {
       reportError('WeeklyCheckinService.getCheckinStreak', e);
       return null;
@@ -505,7 +558,12 @@ class WeeklyCheckinService {
       status: status,
       responses: responses,
       feedback: feedback,
-      overallScore: (row['overall_score'] as num?)?.toDouble() ?? 0,
+      // M25 · W6 · NUM-X3-R1: unreadable ('NaN', ±Infinity) is no score,
+      // recorded (as the coach's review screen, M24 · NUM-02). Cast, one such
+      // week failed the member's whole history.
+      overallScore: finiteNumberOrNull(row['overall_score'],
+              'weekly_checkins.overall_score ${row['id']}') ??
+          0,
       submittedAt: row['submitted_at'] != null
           ? DateTime.parse(row['submitted_at'])
           : null,

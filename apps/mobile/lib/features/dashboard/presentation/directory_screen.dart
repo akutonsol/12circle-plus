@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/widgets/app_top_nav.dart' show greetingForNow;
+import '../../../core/widgets/named_icon_button.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../coach/domain/coach_provider.dart';
 import '../../dashboard/domain/dashboard_provider.dart';
@@ -12,6 +14,8 @@ import '../../workout/data/models/workout_model.dart' show Workout;
 import '../../workout/domain/workout_provider.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../../workout/presentation/zone_entry.dart';
+import '../../../core/utils/count_label.dart';
+import '../../classes/domain/class_badge.dart';
 
 // ── Colors (matches Stitch design system) ────────────────────────────────────
 class _C {
@@ -109,11 +113,14 @@ class _DirectoryScreenState extends ConsumerState<DirectoryScreen> {
     const nameStyle = TextStyle(color: _C.onSurface, fontSize: 20, fontWeight: FontWeight.w700);
     const barTaken = 20 + 40 + 12 + 8 + 44 + 4 + 44 + 20; // padding, buttons, gaps
     final barRoom = MediaQuery.sizeOf(context).width - barTaken;
+    // M19 FL-7: by the hour, as the top bar and Activity (M18 BK-10) greet
+    // (was a literal "Good Morning" at every hour).
+    final hello = greetingForNow();
     final greetingInBar = !_largeText(context) &&
-        _lineWidth(context, 'Good Morning', helloStyle) <= barRoom &&
+        _lineWidth(context, hello, helloStyle) <= barRoom &&
         _lineWidth(context, userName, nameStyle) <= barRoom;
     final greeting = Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('Good Morning', style: helloStyle),
+      Text(hello, style: helloStyle),
       Text(userName, style: nameStyle),
     ]);
 
@@ -168,7 +175,10 @@ class _DirectoryScreenState extends ConsumerState<DirectoryScreen> {
                       color: _C.bg.withValues(alpha: 0.6),
                       border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.1)))),
                     child: Row(children: [
-                      GestureDetector(
+                      // Mission 17 · UX-7 · named, as Activity's own
+                      // avatar is; the target is 44 around the 40 disc.
+                      NamedIconButton(
+                        label: 'Open your profile',
                         onTap: () => context.go('/profile'),
                         child: Container(
                           width: 40, height: 40,
@@ -352,7 +362,7 @@ class _DirectoryNotificationsPanel extends ConsumerWidget {
                       // `name` or `capacity`, so every row read "Class · 0 spots".
                       title: c['title'] as String? ?? 'Class',
                       subtitle: _fmtDate(c['scheduled_at'] as String?),
-                      badge: '${c['max_capacity'] as int? ?? 0} spots',
+                      badge: upcomingClassBadge(c),
                       onTap: () { Navigator.pop(context); context.go('/appointments'); },
                     )),
                   ]);
@@ -561,14 +571,14 @@ class _FeaturedCard extends ConsumerWidget {
     final String btnLabel;
     if (inProgress != null) {
       title = inProgress.title as String;
-      description = 'Resume your session — ${inProgress.exercises.length} exercises · ~${inProgress.estimatedDuration} min.';
+      description = 'Resume your session — ${countLabel(inProgress.exercises.length, 'exercise')} · ~${inProgress.estimatedDuration} min.';
       badgeText = 'In Progress';
       progress = totalSetsInProgress > 0 ? (loggedSets / totalSetsInProgress).clamp(0.0, 1.0) : null;
       btnLabel = 'Resume Workout';
     } else if (hasProgram) {
       final next = workouts.first;
       title = next.title;
-      description = '${workouts.length} workouts in your plan · ${next.exercises.length} exercises · ~${next.estimatedDuration} min next.';
+      description = '${countLabel(workouts.length, 'workout')} in your plan · ${countLabel(next.exercises.length, 'exercise')} · ~${next.estimatedDuration} min next.';
       badgeText = completedCount >= workouts.length ? 'Complete' : 'Ready';
       progress = workouts.isNotEmpty ? (completedCount / workouts.length).clamp(0.0, 1.0) : null;
       btnLabel = 'Start Workout';

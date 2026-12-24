@@ -2,10 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/identity/landed_writes.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../../vendor/presentation/event_agenda_screen.dart';
 import '../../payments/data/payment_service.dart';
+import '../../../core/utils/decimal_input.dart' show dollarText;
+import '../../../core/utils/finite_number.dart';
 
 // ── Palette ───────────────────────────────────────────────────────────────────
 const _bg    = Color(0xFF030303);
@@ -48,6 +51,19 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
   /// credential, and goes with the member it belongs to.
   StreamSubscription<AuthState>? _authSub;
 
+  /// M27 · D-02: a registration made by another copy of this screen is read
+  /// again when it lands (that copy may be gone: closed, or an account switch
+  /// A -> B -> A).
+  late final StreamSubscription<void> _landed;
+
+  /// M27 · D-02: one landed while the registration was being read (that read
+  /// may predate it): it is read once more when that read is done.
+  bool _checkAgain = false;
+
+  /// M27 · REVIEW_B2 F3: the registration read on its way (with the one more
+  /// it may take, [_checkAgain]), for whoever waits for its answer.
+  Future<void>? _check;
+
   @override
   void initState() {
     super.initState();
@@ -56,11 +72,20 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
         onError: (Object e, StackTrace st) =>
             reportError('EventTicketScreen.onAuthStateChange', e, st));
     _checkRegistration();
+    _landed = onLanded(LandedData.eventTicket, () {
+      if (!mounted) return;
+      if (_checking) {
+        _checkAgain = true;
+      } else {
+        _checkRegistration();
+      }
+    }, self: this);
   }
 
   @override
   void dispose() {
     _authSub?.cancel();
+    _landed.cancel();
     super.dispose();
   }
 
@@ -78,6 +103,7 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
       _checked = false;
       _checking = false;
       _checkError = null;
+      _checkAgain = false;
     });
     _checkRegistration();
   }
@@ -132,10 +158,17 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
   void _say(String message) => ScaffoldMessenger.of(context)
       .showSnackBar(SnackBar(content: Text(message)));
 
-  Future<void> _checkRegistration() async {
+  /// Reads [_owner]'s registration. While a read is on its way no second one
+  /// starts: the caller waits for that one's answer (REVIEW_B2 F3).
+  Future<void> _checkRegistration() {
+    if (_checking) return _check ?? Future<void>.value();
+    return _check = _readRegistration();
+  }
+
+  Future<void> _readRegistration() async {
     final uid = _owner;
     final epoch = _epoch;
-    if (uid == null || _checking) return;
+    if (uid == null) return;
     setState(() => _checking = true);
     try {
       final reg = await _db
@@ -164,6 +197,10 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
         _checkError = e;
       });
     }
+    if (_checkAgain) {
+      _checkAgain = false;
+      await _checkRegistration();
+    }
   }
 
   Future<void> _register() async {
@@ -180,6 +217,8 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
         'qr_code': code,
         'status': 'confirmed',
       });
+      // M27 · D-02: other copies read it; this one shows it below.
+      sayLanded(LandedData.eventTicket, uid, from: this);
       if (!mounted) return;
       if (!_stillOn(epoch, uid)) return _accountChanged('register');
       setState(() { _registered = true; _ticketCode = code; });
@@ -195,10 +234,18 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
       // `_registered` stays false and the build falls through to the register
       // affordance.
       reportError('EventTicketScreen.register', e, st);
+      final taken = e is PostgrestException && e.code == '23505';
+      // M27 · D-02: "already registered" is read again below; so do the
+      // other copies.
+      if (taken) sayLanded(LandedData.eventTicket, uid, from: this);
       if (!_stillOn(epoch, uid)) return;
       // "Already registered" (23505) is answered by the registration itself:
       // read it again, so the ticket shown is the one that exists.
-      if (e is PostgrestException && e.code == '23505') {
+      if (taken) {
+        // REVIEW_B2 F3: a read already on its way (started by another copy's
+        // registration) may predate this answer: it is read once more, and
+        // this waits for both.
+        if (_checking) _checkAgain = true;
         await _checkRegistration();
         if (!_stillOn(epoch, uid)) return;
         if (_registered || !_checked) return; // the ticket, or the failure, shows
@@ -222,9 +269,16 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
 
     // Hosted redirect only — Stripe Checkout can't run in an iframe.
     Object? error;
+    CheckoutRefused? refused;
     try {
       final ok = await svc.startCheckout(kind: 'event_ticket', eventId: eventId);
       if (!ok) throw StateError('the ticket checkout did not start');
+    } on CheckoutRefused catch (e) {
+      // M19 · MP-4: create-checkout's refusal (a ticket payment still
+      // clearing, or a ticket already bought) is an answer, not a fault —
+      // "try again" never works. Its words are said, as every other checkout
+      // caller does; nothing is recorded.
+      refused = e;
     } catch (e, st) {
       reportError('EventTicketScreen.buyTicket', e, st);
       error = e;
@@ -234,7 +288,10 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
     // signed in meanwhile.
     if (!_stillOn(epoch, uid)) return _accountChanged('buyTicket');
     setState(() => _loading = false);
-    if (error != null) {
+    if (refused != null) {
+      _say(refused.message);
+      _checkRegistration(); // the ticket may exist by now
+    } else if (error != null) {
       _say(couldntMessage('start checkout', error));
     } else {
       _checkRegistration();
@@ -286,7 +343,10 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
                     ? 'Checking your registration'
                     : isFree ? 'Registering' : 'Starting checkout'))
             : Text(
-                isFree ? 'Register & Get Ticket' : 'Buy Ticket — \$$price',
+                // M18 · VM-3: as money ("$20", "$12.50"), not the raw 20.0.
+                isFree
+                    ? 'Register & Get Ticket'
+                    : 'Buy Ticket — ${price is num ? dollarText(price) : '\$$price'}',
                 style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
       )),
     ];
@@ -343,13 +403,17 @@ class _EventTicketScreenState extends State<EventTicketScreen> {
               _InfoRow(Icons.calendar_today_rounded, '${_day(dt)}, ${dt.day} ${_month(dt)} ${dt.year}'),
               const SizedBox(height: 6),
               _InfoRow(Icons.access_time_rounded, '${dt.hour.toString().padLeft(2,'0')}:${dt.minute.toString().padLeft(2,'0')}'),
-              if (event['location'] != null) ...[
+              // M18 · VM-6: a blank location is no location.
+              if ((event['location'] as String?)?.trim().isNotEmpty ?? false) ...[
                 const SizedBox(height: 6),
                 _InfoRow(Icons.location_on_rounded, event['location'] as String),
               ],
-              if (event['price'] != null && event['price'] != 0) ...[
+              // M25 · W6 · NUM-12: a price that is not a finite number ('NaN',
+              // ±Infinity) is no price (recorded): the row drew "$NaN".
+              if (finiteNumberOrNull(price, 'events.price ${event['id']}')
+                  case final shown? when shown != 0) ...[
                 const SizedBox(height: 6),
-                _InfoRow(Icons.attach_money_rounded, '\$${event['price']}'),
+                _InfoRow(Icons.attach_money_rounded, dollarText(shown)),
               ],
             ]),
           ),
@@ -384,7 +448,8 @@ class _InfoRow extends StatelessWidget {
   Widget build(BuildContext context) => Row(children: [
     Icon(icon, color: _brand, size: 16),
     const SizedBox(width: 8),
-    Text(text, style: const TextStyle(color: _wht, fontSize: 13)),
+    // M17 · UX-36: wraps beside its icon.
+    Expanded(child: Text(text, style: const TextStyle(color: _wht, fontSize: 13))),
   ]);
 }
 

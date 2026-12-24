@@ -32,13 +32,32 @@ void main() {
   test('no row is no points', () => expect(cycleScoreOf(null, now: now), 0));
 
   test('guard: no screen reads current_cycle_score past the period check', () {
-    // Source guard over the four places that show the figure.
-    for (final p in [
+    // Every file under lib/, not a list: the coach's client score card
+    // (client_detail_screen) read the raw figure and was not on the old list
+    // (mission 15, 2026-12-06). Only cycleScoreOf may read it.
+    final read = RegExp(r"""\[\s*['"]current_cycle_score['"]\s*\]""");
+    final scanned = <String>[];
+    final readers = <String>[];
+    for (final f in Directory('lib').listSync(recursive: true).whereType<File>()) {
+      if (!f.path.endsWith('.dart') ||
+          f.path.endsWith('scoring/domain/score_provider.dart')) {
+        continue;
+      }
+      scanned.add(f.path.replaceAll(r'\', '/'));
+      if (read.hasMatch(f.readAsStringSync())) readers.add(f.path);
+    }
+    expect(readers, isEmpty, reason: 'read through cycleScoreOf instead');
+    // The scan covers the original list (independent review: a bare
+    // existsSync proved nothing about what was scanned).
+    expect(scanned, containsAll([
       'lib/features/home/presentation/home_screen.dart',
       'lib/features/ai_coach/domain/ai_insights.dart',
       'lib/features/scoring/presentation/score_screen.dart',
-    ]) {
-      expect(File(p).readAsStringSync().contains("['current_cycle_score']"), isFalse, reason: p);
-    }
+      'lib/features/dashboard/presentation/client_detail_screen.dart',
+    ]));
+    // The pattern finds both quote styles and spacing (a check on the check).
+    expect(read.hasMatch("row['current_cycle_score']"), isTrue);
+    expect(read.hasMatch('row[ "current_cycle_score" ]'), isTrue);
+    expect(read.hasMatch("cycleScoreOf(row)"), isFalse);
   });
 }

@@ -79,7 +79,7 @@ class _Server extends http.BaseClient {
         request.url.path.endsWith('/coach_client_relationships')) {
       if (failNext) {
         failNext = false;
-        return _json({'message': 'boom'}, 500, request);
+        return _json({'code': '42501', 'message': 'boom'}, 403, request);
       }
       patches.add(request.url.queryParameters);
       return _json([{'id': 'rel-a'}], 200, request);

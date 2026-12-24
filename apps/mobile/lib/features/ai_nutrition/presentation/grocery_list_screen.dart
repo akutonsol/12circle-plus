@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/spread_wrap.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../domain/ai_nutrition_provider.dart';
 import '../domain/grocery_list.dart';
@@ -59,6 +60,7 @@ class _GroceryListScreenState extends ConsumerState<GroceryListScreen> {
       mealPlan: _mealPlan,
       rawList: list.content,
       listFailed: list.failed,
+      listPlan: _list.builtFrom, // M18 · AW-8
     );
 
     return Scaffold(
@@ -116,7 +118,9 @@ class _GroceryListScreenState extends ConsumerState<GroceryListScreen> {
                                   child: CircularProgressIndicator(
                                       color: Colors.white, strokeWidth: 2)),
                               SizedBox(width: 12),
-                              Text('Generating...'),
+                              // Mission 17 · UX-47: it overflowed at large
+                              // text; it wraps.
+                              Flexible(child: Text('Generating...')),
                             ],
                           )
                         : const Text('Generate Grocery List'),
@@ -128,8 +132,12 @@ class _GroceryListScreenState extends ConsumerState<GroceryListScreen> {
         GroceryReady(categories: final categories) => ListView(
             padding: const EdgeInsets.all(24),
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              // Mission 17 · UX-46: a Row with spaceBetween overflowed from 1x
+              // on every phone; Rebuild goes under the title when both do not
+              // fit.
+              SpreadWrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
                 children: [
                   const Text('Your Grocery List',
                       style: TextStyle(

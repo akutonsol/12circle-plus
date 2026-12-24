@@ -96,7 +96,11 @@ class SubscriptionScreen extends ConsumerWidget {
           decoration: const BoxDecoration(
             color: Color(0x99201F20),
             border: Border(bottom: BorderSide(color: Color(0x1A4B444F)))),
-          child: SizedBox(height: 56, child: Row(children: [
+          // M17 · UX-51: at least 56 high, and taller when the title wraps at
+          // large text (a fixed 56 cut a wrapped title off).
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 56),
+            child: Row(children: [
             IconButton(
               icon: const Icon(Icons.arrow_back_ios_new, color: _pri, size: 20),
               tooltip: 'Back',
@@ -219,44 +223,62 @@ class _TierCard extends StatelessWidget {
           color: isCurrent ? tier.color : const Color(0x0DFFFFFF),
           width: isCurrent ? 1.5 : 1)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Container(
-            width: 44, height: 44,
+        // M17 · UX-19: the name and its badge wrap, and CURRENT goes beside
+        // them when it would need more than 30% of the row (beside the card's
+        // content, unbounded, both overflowed from 1x on 320 dp).
+        LayoutBuilder(builder: (context, box) {
+          final pill = Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(
-              color: tier.color.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(12)),
-            child: Icon(tier.icon, color: tier.color, size: 22)),
-          const SizedBox(width: 14),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Text(tier.label, style: TextStyle(
-                color: tier.color, fontSize: 18, fontWeight: FontWeight.w800)),
-              if (tier.badge != null) ...[
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: tier.color.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(4)),
-                  child: Text(tier.badge!,
-                    style: TextStyle(color: tier.color, fontSize: 9,
-                      fontWeight: FontWeight.w800, letterSpacing: 1))),
-              ],
-            ]),
-            Text(tier.price, style: const TextStyle(
-              color: _out, fontSize: 13)),
-          ])),
-          if (isCurrent)
+              color: _tert.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: _tert.withValues(alpha: 0.3))),
+            child: const Text('CURRENT', style: _currentStyle));
+          final p = TextPainter(
+            text: const TextSpan(text: 'CURRENT', style: _currentStyle),
+            textDirection: TextDirection.ltr,
+            textScaler: MediaQuery.textScalerOf(context),
+            maxLines: 1)
+            ..layout();
+          final pillWidth = p.width + 2 * 10 + 2;
+          p.dispose();
+          final pillInTitle = isCurrent && pillWidth > box.maxWidth * 0.3;
+          return Row(children: [
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              width: 44, height: 44,
               decoration: BoxDecoration(
-                color: _tert.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: _tert.withValues(alpha: 0.3))),
-              child: const Text('CURRENT',
-                style: TextStyle(color: _tert, fontSize: 9,
-                  fontWeight: FontWeight.w700, letterSpacing: 1))),
-        ]),
+                color: tier.color.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12)),
+              child: Icon(tier.icon, color: tier.color, size: 22)),
+            const SizedBox(width: 14),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(tier.label, style: TextStyle(
+                    color: tier.color, fontSize: 18, fontWeight: FontWeight.w800)),
+                  if (tier.badge != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: tier.color.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(4)),
+                      child: Text(tier.badge!,
+                        style: TextStyle(color: tier.color, fontSize: 9,
+                          fontWeight: FontWeight.w800, letterSpacing: 1))),
+                  if (pillInTitle) pill,
+                ]),
+              Text(tier.price, style: const TextStyle(
+                color: _out, fontSize: 13)),
+            ])),
+            if (isCurrent && !pillInTitle) ...[
+              const SizedBox(width: 8),
+              pill,
+            ],
+          ]);
+        }),
         const SizedBox(height: 16),
         ...tier.perks.map((p) => Padding(
           padding: const EdgeInsets.only(bottom: 8),
@@ -269,6 +291,9 @@ class _TierCard extends StatelessWidget {
       ]));
   }
 }
+
+const _currentStyle = TextStyle(color: _tert, fontSize: 9,
+  fontWeight: FontWeight.w700, letterSpacing: 1);
 
 class _TierInfo {
   final String id, label, price;

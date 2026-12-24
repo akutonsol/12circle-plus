@@ -110,6 +110,18 @@ class CoachToolsServer extends TwoMemberPostgrest {
       }
       final row = <String, Object?>{'id': 'row-1', 'provider': 'x', 'exercise_id': 'ex-1'};
       final rows = zeroRows(s) ? const [] : [row];
+      // M25 · FIX6 · M25-FIN-09 (fidelity): one row asked for and none
+      // matched is PostgREST's 406 PGRST116, an error for `.single()`, as the
+      // repo's other fakes answer it. It answered the row. No test took this
+      // path before (zeroRows + an object write).
+      if (single && rows.isEmpty) {
+        return _json({
+          'code': 'PGRST116',
+          'message': 'JSON object requested, multiple (or no) rows returned',
+          'details': 'The result contains 0 rows',
+          'hint': null,
+        }, 406, r);
+      }
       return _json(single ? row : rows, s.method == 'POST' ? 201 : 200, r);
     }
     bool matches(Map<String, Object?> row, String col) {

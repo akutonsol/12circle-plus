@@ -192,6 +192,51 @@ void main() {
     addTearDown(resetFailureSink);
   });
 
+  // J6 (P5 app-journey audit, P3): "Create & build" and "Save workout" did
+  // nothing, silently, when the name / title was blank.
+  group('a blank name or title says why', () {
+    testWidgets('Create & build without a name says so under the field, '
+        'creates nothing, and clears once a name is typed', (t) async {
+      final svc = _FakeSvc();
+      await _pump(t, svc);
+      await t.tap(find.text('New Program'));
+      await _settle(t);
+
+      await t.tap(find.text('Create & build'));
+      await _settle(t);
+      expect(find.text('Enter a program name.'), findsOneWidget,
+          reason: 'THE defect: the tap did nothing and said nothing');
+      expect(find.text('Create & build'), findsOneWidget, reason: 'the sheet stays');
+      expect(svc.programs, isEmpty);
+
+      await t.enterText(_field('e.g. 12-Week Hypertrophy'), _program);
+      await _settle(t);
+      expect(find.text('Enter a program name.'), findsNothing);
+      await t.tap(find.text('Create & build'));
+      await _settle(t);
+      expect(svc.programs.single['name'], _program);
+    });
+
+    testWidgets('Save workout without a title says so and adds nothing',
+        (t) async {
+      final svc = _FakeSvc()..seedProgram('p1', _program, days: ['Monday']);
+      await _pump(t, svc);
+      await _openBuilder(t);
+      await t.tap(find.text('Add Workout'));
+      await _settle(t);
+
+      await t.tap(find.text('Save workout'));
+      await _settle(t);
+      expect(find.text('Enter a workout title.'), findsOneWidget,
+          reason: 'THE defect: the tap did nothing and said nothing');
+      expect(svc.workouts, hasLength(1));
+
+      await t.enterText(_field('e.g. Upper Body Push'), 'Full Body');
+      await _settle(t);
+      expect(find.text('Enter a workout title.'), findsNothing);
+    });
+  });
+
   group('creating a program', () {
     testWidgets('a failed insert is reported and said, and nothing is opened',
         (t) async {

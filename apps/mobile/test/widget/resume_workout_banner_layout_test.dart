@@ -122,6 +122,20 @@ void main() {
         expect(tester.takeException(), isNull);
       });
 
+      // J7 (P5 app-journey audit, P3): the x discards the workout, and was an
+      // unnamed 18 dp IconButton (no tooltip, empty constraints). Its name is
+      // the app's own word for what it does ("Couldn't discard the workout").
+      testWidgets('close is named "Discard workout" and is at least 44 dp',
+          (tester) async {
+        await _pump(tester, _Harness(), width);
+        expect(find.byTooltip('Discard workout'), findsOneWidget,
+            reason: 'THE defect: the x had no name');
+        final size = tester.getSize(_close);
+        expect(size.width, greaterThanOrEqualTo(44), reason: '$size');
+        expect(size.height, greaterThanOrEqualTo(44), reason: '$size');
+        expect(tester.takeException(), isNull);
+      });
+
       testWidgets('Resume and close are fully on screen', (tester) async {
         await _pump(tester, _Harness(), width);
 

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../../../core/utils/decimal_input.dart';
 import '../../../../core/theme/app_theme.dart';
 
 class SetTrackerRow extends StatefulWidget {
@@ -87,6 +88,11 @@ class _SetTrackerRowState extends State<SetTrackerRow>
   }
   bool _showNotes = false;
 
+  /// The text the weight field was filled with from [SetTrackerRow.savedWeightKg]
+  /// (rounded for display), in which unit, and the exact value it stands for.
+  /// Dropped at the member's first edit of the field: what they type is theirs.
+  ({String text, String unit, double kg})? _filledWeight;
+
   @override
   void initState() {
     super.initState();
@@ -94,6 +100,10 @@ class _SetTrackerRowState extends State<SetTrackerRow>
     // pre-fills the target — all three inputs start blank like weight/RPE).
     final savedWeightDisplay = (widget.savedWeightKg != null && widget.savedWeightKg! > 0)
         ? _fmt(widget._toDisplay(widget.savedWeightKg!)) : '';
+    if (savedWeightDisplay.isNotEmpty) {
+      _filledWeight =
+          (text: savedWeightDisplay, unit: widget.unit, kg: widget.savedWeightKg!);
+    }
     _repsController = TextEditingController(text: widget.savedReps?.toString() ?? '');
     _weightController = TextEditingController(text: savedWeightDisplay);
     _rpeController = TextEditingController(
@@ -134,7 +144,11 @@ class _SetTrackerRowState extends State<SetTrackerRow>
       }
       if (widget.savedWeightKg != old.savedWeightKg &&
           widget.savedWeightKg != null && widget.savedWeightKg! > 0) {
-        fill(_weightController, _fmt(widget._toDisplay(widget.savedWeightKg!)));
+        final shown = _fmt(widget._toDisplay(widget.savedWeightKg!));
+        if (_weightController.text.isEmpty) {
+          _filledWeight = (text: shown, unit: widget.unit, kg: widget.savedWeightKg!);
+        }
+        fill(_weightController, shown);
       }
       if (widget.savedNotes != old.savedNotes) {
         fill(_notesController, widget.savedNotes);
@@ -161,14 +175,60 @@ class _SetTrackerRowState extends State<SetTrackerRow>
       );
       return;
     }
-    final reps = int.tryParse(_repsController.text) ?? widget.targetReps;
-    final displayWeight =
-        double.tryParse(_weightController.text) ??
-            widget._toDisplay(widget.targetWeight ?? 0);
-    final weightKg = widget._toKg(displayWeight);
-    final rpe = double.tryParse(_rpeController.text);
+    // A field that cannot be read is not saved as a draft: an empty field means
+    // "as prescribed", and saving one that cannot be read would save the
+    // prescription in place of what the member typed.
+    if (_firstProblem() != null) return;
+    final v = _values();
+    cb(v.reps, v.weightKg, v.rpe, v.notes);
+  }
+
+  /// Why [controller]'s text cannot be logged, or null (empty or readable).
+  /// Reps: up to three digits; RPE: two digits and one decimal; load: four
+  /// digits and two decimals -- the limits the fields used to enforce by
+  /// silently dropping keystrokes.
+  String? _problem(TextEditingController controller) {
+    if (identical(controller, _repsController)) {
+      return numberInputProblem(controller.text, what: 'reps', whole: true, maxWhole: 3);
+    }
+    if (identical(controller, _rpeController)) {
+      return widget.showRpe
+          ? numberInputProblem(controller.text, what: 'RPE', maxWhole: 2, maxDecimals: 1)
+          : null;
+    }
+    return numberInputProblem(controller.text, what: 'weight');
+  }
+
+  String? _firstProblem() => _problem(_weightController) ??
+      _problem(_repsController) ??
+      _problem(_rpeController);
+
+  /// The set as entered; an EMPTY field is the prescription. Only called when
+  /// [_firstProblem] is null, so nothing here is a fallback for unreadable text.
+  ({int reps, double weightKg, double? rpe, String? notes}) _values() {
+    final reps = parseWholeNumberInput(_repsController.text, maxDigits: 3) ??
+        widget.targetReps;
+    // A field still holding the text it was filled with from the saved value
+    // is that value, exactly (mission 15, round 2): the text is rounded to one
+    // decimal for display, and parsing it back logged 41.3 for 41.25 kg, and
+    // 60.0103 kg for a 60 kg draft shown as "132.3" lb.
+    final filled = _filledWeight;
+    final untouched = filled != null &&
+        filled.unit == widget.unit &&
+        _weightController.text.trim() == filled.text;
+    // Field is in the display unit; convert back to kg for storage.
+    final displayWeight = parseDecimalInput(_weightController.text) ??
+        widget._toDisplay(widget.targetWeight ?? 0);
+    final rpe = widget.showRpe
+        ? parseDecimalInput(_rpeController.text, maxWhole: 2, maxDecimals: 1)
+        : null;
     final notes = _notesController.text.trim().isEmpty ? null : _notesController.text.trim();
-    cb(reps, weightKg, rpe, notes);
+    return (
+      reps: reps,
+      weightKg: untouched ? filled.kg : widget._toKg(displayWeight),
+      rpe: rpe,
+      notes: notes,
+    );
   }
 
   @override
@@ -298,16 +358,18 @@ class _SetTrackerRowState extends State<SetTrackerRow>
                 // Completion is one-way: a completed set has no tap handler, so
                 // it can't be deselected and its values can't be re-submitted.
                 onTap: widget.completed ? null : () {
-                  final reps = int.tryParse(_repsController.text) ?? widget.targetReps;
-                  // Field is in the display unit; convert back to kg for storage.
-                  final displayWeight = double.tryParse(_weightController.text)
-                      ?? widget._toDisplay(widget.targetWeight ?? 0);
-                  final weightKg = widget._toKg(displayWeight);
-                  final rpe = double.tryParse(_rpeController.text);
-                  final notes = _notesController.text.trim().isEmpty
-                      ? null
-                      : _notesController.text.trim();
-                  widget.onCompleted(reps, weightKg, rpe, notes);
+                  // A value that cannot be read is not logged (and not
+                  // replaced by the prescription): the member is told which,
+                  // quoting what they entered.
+                  final problem = _firstProblem();
+                  if (problem != null) {
+                    ScaffoldMessenger.maybeOf(context)
+                      ?..hideCurrentSnackBar()
+                      ..showSnackBar(SnackBar(content: Text(problem)));
+                    return;
+                  }
+                  final v = _values();
+                  widget.onCompleted(v.reps, v.weightKg, v.rpe, v.notes);
                 },
                 // The visual check stays 32 dp — the TARGET is what grew, the
                 // same treatment FIT-001's top nav and FIT-002's Zone controls
@@ -447,12 +509,24 @@ class _SetTrackerRowState extends State<SetTrackerRow>
     );
   }
 
+  // J7: load and RPE take a decimal ("62.5", or "62,5" from a comma
+  // keyboard); reps are whole. `TextInputType.number` had no decimal key on
+  // iOS, and a comma decimal fell back to the prescribed weight unannounced.
+  // Nothing is filtered: the field keeps exactly what was typed or pasted, and
+  // what cannot be read is outlined (and refused at Log set) -- formatters that
+  // dropped keystrokes turned "1,200" into 1.2 and "1.2" reps into 12.
   Widget _buildInput(TextEditingController controller, String hint, FocusNode focusNode) {
+    final whole = identical(controller, _repsController);
+    final unreadable = _problem(controller) != null;
     return TextField(
       controller: controller,
       focusNode: focusNode,
-      keyboardType: TextInputType.number,
-      onChanged: (_) => _scheduleEmit(),
+      keyboardType: whole ? TextInputType.number : decimalKeyboard,
+      onChanged: (_) {
+        if (identical(controller, _weightController)) _filledWeight = null;
+        setState(() {});
+        _scheduleEmit();
+      },
       onSubmitted: (_) => _emitChange(),
       style: const TextStyle(color: AppColors.white, fontSize: 14),
       textAlign: TextAlign.center,
@@ -464,9 +538,16 @@ class _SetTrackerRowState extends State<SetTrackerRow>
           borderRadius: BorderRadius.circular(8),
           borderSide: BorderSide.none,
         ),
+        enabledBorder: unreadable ? _unreadableBorder : null,
+        focusedBorder: unreadable ? _unreadableBorder : null,
         filled: true,
         fillColor: AppColors.surfaceDark,
       ),
     );
   }
+
+  static final _unreadableBorder = OutlineInputBorder(
+    borderRadius: BorderRadius.circular(8),
+    borderSide: const BorderSide(color: AppColors.error, width: 1.5),
+  );
 }

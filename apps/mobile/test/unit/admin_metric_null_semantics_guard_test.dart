@@ -86,8 +86,9 @@ void main() {
     const knownCoercions = <String, String>{
       "platform_settings_service.dart|double.tryParse('\${row?['value'] ?? ''}') ?? 0.10":
           'config default, matches create-checkout:259 — not a display coercion',
-      'admin_dashboard_screen.dart|valueOrNull ?? 0.10':
-          'config default, same 0.10 fallback as the server',
+      // M18 · AW-9 removed `valueOrNull ?? 0.10` from admin_dashboard_screen:
+      // an unread rate now shows '—'. The ratchet below requires its entry to
+      // go, so a reintroduction is an offender again.
       'observability_screen.dart|(v as num?)?.toInt() ?? 0':
           'DEBT — legacy observability figures render 0 when absent',
       'admin_dashboard_screen.dart|(stats[k] as num?)?.toInt() ?? 0':

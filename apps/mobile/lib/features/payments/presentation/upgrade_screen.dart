@@ -8,8 +8,10 @@ import '../domain/entitlements.dart';
 import '../domain/payment_provider.dart';
 import '../../coach/domain/coach_provider.dart';
 import '../../coach/presentation/coach_packages_view_sheet.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
+import '../../../core/widgets/line_width.dart';
 import '../../../core/widgets/named_icon_button.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import 'checkout_launcher.dart';
@@ -139,6 +141,10 @@ class UpgradeScreen extends ConsumerWidget {
   }
 }
 
+const _priceStyle =
+    TextStyle(color: _white, fontSize: 22, fontWeight: FontWeight.w800);
+const _cadenceStyle = TextStyle(color: _muted, fontSize: 12);
+
 class _PlanCard extends ConsumerStatefulWidget {
   /// The account this card was built for (P0-FL-60a).
   final String? account;
@@ -159,17 +165,20 @@ class _PlanCard extends ConsumerStatefulWidget {
 class _PlanCardState extends ConsumerState<_PlanCard> {
   bool _loading = false;
 
-  void _refresh() {
-    if (!mounted) return;
-    ref.invalidate(clientPlanProvider);
-    ref.invalidate(membershipTierProvider);
-    ref.invalidate(mySubscriptionsProvider);
-  }
+  /// M18 · MC-5 · a tap is being acted on. The Free path goes busy only after
+  /// its subscriptions read and its confirmation, so a second tap during the
+  /// read opened a second "Switch to Free?" and, confirmed, sent every
+  /// cancellation twice. A tap while one is being acted on does nothing; what
+  /// the card draws is unchanged.
+  bool _acting = false;
 
   Future<void> _onCta() async {
+    if (_acting) return;
+    _acting = true;
     try {
       await _act();
     } finally {
+      _acting = false;
       // Whatever ended it — also the account leaving, after which the same
       // card is A's again once A is back (A → B → A): not stuck on its spinner.
       if (mounted && _loading) setState(() => _loading = false);
@@ -193,6 +202,15 @@ class _PlanCardState extends ConsumerState<_PlanCard> {
     // await (embedded checkout can navigate this screen away mid-flow).
     final messenger = ScaffoldMessenger.of(context);
     final paymentSvc = ref.read(paymentServiceProvider);
+    // M26 · FOLLOW3 · REVIEW_FOLLOW1 F1: what a plan change is shown from is
+    // read again in [owner]'s generation NOW. Made through this card's `ref`
+    // and only while it was mounted, it was skipped after A -> B -> A.
+    final container = ProviderScope.containerOf(context, listen: false);
+    void refresh() => refreshForAccount(container, owner, (live) {
+          live.invalidate(clientPlanProvider);
+          live.invalidate(membershipTierProvider);
+          live.invalidate(mySubscriptionsProvider);
+        });
 
     // Coach-Guided is purchased per-coach via the marketplace.
     if (p.plan == ClientPlan.coachGuided) {
@@ -264,7 +282,7 @@ class _PlanCardState extends ConsumerState<_PlanCard> {
             await paymentSvc.cancelSubscriptionOutcome(m['id'] as String));
       }
       if (outcomeGone(freeOrigin, 'switch to Free')) return;
-      _refresh();
+      refresh();
       showOwnedSnackBar(messenger, owner,
           SnackBar(content: Text(switchToFreeMessage(outcomes))),
           origin: freeOrigin, flow: 'switch to Free');
@@ -285,7 +303,7 @@ class _PlanCardState extends ConsumerState<_PlanCard> {
       return;
     }
     if (result == 'changed') {
-      _refresh();
+      refresh();
       showOwnedSnackBar(messenger, owner,
           SnackBar(content: Text('Your plan is now ${p.name}.')),
           origin: changeOrigin, flow: 'plan change');
@@ -305,7 +323,7 @@ class _PlanCardState extends ConsumerState<_PlanCard> {
             'before trying again.',
         _ => "Couldn't change your plan. Try again.",
       })), origin: changeOrigin, flow: 'plan change');
-      _refresh();
+      refresh();
       return;
     }
     // OWNER DIRECTION, 2026-10-12: do not create a new checkout session after
@@ -330,7 +348,7 @@ class _PlanCardState extends ConsumerState<_PlanCard> {
     await launchCheckout(context, ref, kind: p.kind!, owner: owner);
     if (!mounted) return; // embedded checkout navigated away; success screen refreshes
     if (signedInUid() != owner) return;
-    _refresh();
+    refresh();
   }
 
   Future<bool?> _confirmDowngradeToFree() => showDialog<bool>(
@@ -397,52 +415,81 @@ class _PlanCardState extends ConsumerState<_PlanCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(p.name,
-                      style: TextStyle(
-                          color: p.accent,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800)),
-                  Text(p.tagline,
-                      style: const TextStyle(color: _muted, fontSize: 12)),
-                ],
-              ),
-              const Spacer(),
-              if (isCurrent)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: p.accent.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text('Current',
-                      style: TextStyle(
-                          color: p.accent,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700)),
-                )
-              else
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Text(p.price,
-                        style: const TextStyle(
-                            color: _white,
-                            fontSize: 22,
-                            fontWeight: FontWeight.w800)),
-                    Text(p.cadence,
-                        style: const TextStyle(color: _muted, fontSize: 12)),
-                  ],
-                ),
-            ],
-          ),
+          LayoutBuilder(builder: (context, row) {
+            // J12 · 320 dp: the name and tagline give way, and the price may
+            // wrap; nothing in this row could, and it overflowed. Flex 3 : 2,
+            // so the name is not held to half the row.
+            final name = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(p.name,
+                    style: TextStyle(
+                        color: p.accent,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800)),
+                Text(p.tagline,
+                    style: const TextStyle(color: _muted, fontSize: 12)),
+              ],
+            );
+            // UX-61: the price and "/mo" are one paragraph (on one baseline,
+            // as the Row put them): it wraps as a whole only when it does not
+            // fit ("/mo" could not give way, and overflowed the row at 3x).
+            // R7: it fills its share, so it ends the row as it did.
+            // M19 · L-5: laid out left to right in any layout ("$29/mo", not
+            // "mo/$29" in right to left), still ending on the outer edge.
+            final price = Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: p.price, style: _priceStyle),
+                  TextSpan(text: p.cadence, style: _cadenceStyle),
+                ]),
+                textDirection: TextDirection.ltr,
+                textAlign: Directionality.of(context) == TextDirection.rtl
+                    ? TextAlign.left
+                    : TextAlign.right);
+            // M18 · L-1 (lib review): the 3 : 2 split never stacked, so at
+            // large text the price's 2/5 was narrower than "$29" and the
+            // figure broke inside the number ("$2" / "9/mo"). When the price
+            // does not fit its share it goes under the name, on the card's
+            // whole width, still ending the card on the right.
+            const gap = 8.0;
+            final share = (row.maxWidth - gap) * 2 / 5;
+            final priceWidth = lineWidth(context, p.price, _priceStyle) +
+                lineWidth(context, p.cadence, _cadenceStyle);
+            if (!isCurrent && priceWidth > share) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [name, const SizedBox(height: 4), price],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(flex: 3, child: name),
+                const SizedBox(width: gap),
+                if (isCurrent)
+                  // UX-61: the LayoutBuilder holds "Current" to 40% of the
+                  // row (it overflowed at 3x on 320 dp); at 1x it is
+                  // narrower than that.
+                  ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: row.maxWidth * 0.4),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: p.accent.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text('Current',
+                            style: TextStyle(
+                                color: p.accent,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700)),
+                      ))
+                else
+                  Expanded(flex: 2, child: price),
+              ],
+            );
+          }),
           const SizedBox(height: 14),
           ...p.features.map((f) => Padding(
                 padding: const EdgeInsets.symmetric(vertical: 3),
@@ -613,8 +660,10 @@ class PlanLoadingRow extends StatelessWidget {
               height: 16,
               child: CircularProgressIndicator(strokeWidth: 2, color: _muted)),
           SizedBox(width: 10),
-          Text('Loading your plan…',
-              style: TextStyle(color: _muted, fontSize: 13)),
+          Flexible(
+            child: Text('Loading your plan…',
+                style: TextStyle(color: _muted, fontSize: 13)),
+          ),
         ]),
       ),
     );

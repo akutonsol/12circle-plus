@@ -125,8 +125,13 @@ class _PersistentNav extends ConsumerWidget {
 
     // ── Coach-specific bottom nav (coach-practical destinations) ──
     if (role == 'coach') {
+      // M24 · M18-L3: the bar's 10 dp top padding is in each item instead
+      // (`top` below), so the Row reaches the bar's top edge and the lifted
+      // FAB's top answers a tap. The bar's height and every item's place are
+      // as they were (each item and the bar grow by the same 10 dp).
+      const top = EdgeInsets.only(top: 10);
       return Container(
-        padding: EdgeInsets.only(left: 16, right: 16, top: 10, bottom: bottom + 8),
+        padding: EdgeInsets.only(left: 16, right: 16, bottom: bottom + 8),
         decoration: BoxDecoration(
           color: _surfC,
           border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.07))),
@@ -135,15 +140,18 @@ class _PersistentNav extends ConsumerWidget {
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            _NavItem(icon: Icons.people_alt_outlined, label: 'Clients',
-                active: _coachActive('/coach-dashboard'), onTap: () => context.go('/coach-dashboard')),
-            _NavItem(icon: Icons.fact_check_outlined, label: 'Compliance',
-                active: _coachActive('/compliance'), onTap: () => context.go('/compliance')),
-            _AnimatedFab(onTap: () => context.go('/coach-directory')),
-            _NavItem(icon: Icons.library_books_outlined, label: 'Programs',
-                active: _coachActive('/program-builder'), onTap: () => context.go('/program-builder')),
-            _NavItem(icon: Icons.rate_review_outlined, label: 'Check-ins',
-                active: _coachActive('/coach-checkin'), onTap: () => context.go('/coach-checkin-review')),
+            // UX-3: each item is 60 wide where there is room and shares the
+            // width where there is not (4 × 60 + the 72 FAB + 32 is 344: a
+            // 320 dp phone overflowed). The FAB keeps its size.
+            Flexible(child: Padding(padding: top, child: _NavItem(icon: Icons.people_alt_outlined, label: 'Clients',
+                active: _coachActive('/coach-dashboard'), onTap: () => context.go('/coach-dashboard')))),
+            Flexible(child: Padding(padding: top, child: _NavItem(icon: Icons.fact_check_outlined, label: 'Compliance',
+                active: _coachActive('/compliance'), onTap: () => context.go('/compliance')))),
+            Padding(padding: top, child: _AnimatedFab(onTap: () => context.go('/coach-directory'))),
+            Flexible(child: Padding(padding: top, child: _NavItem(icon: Icons.library_books_outlined, label: 'Programs',
+                active: _coachActive('/program-builder'), onTap: () => context.go('/program-builder')))),
+            Flexible(child: Padding(padding: top, child: _NavItem(icon: Icons.rate_review_outlined, label: 'Check-ins',
+                active: _coachActive('/coach-checkin'), onTap: () => context.go('/coach-checkin-review')))),
           ],
         ),
       );
@@ -192,11 +200,13 @@ class _PersistentNav extends ConsumerWidget {
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          _NavItem(icon: Icons.home_outlined,           label: 'Home',      active: idx == 0, onTap: () => context.go('/home')),
-          _NavItem(icon: Icons.fitness_center_outlined, label: 'Workouts',  active: idx == 1, onTap: () => context.go('/train')),
-          _NavItem(icon: Icons.restaurant_menu_outlined, label: 'Nutrition', active: idx == 2, onTap: () => context.go('/meals-dashboard')),
-          _NavItem(icon: Icons.check_circle_outline,    label: 'Check-In',  active: idx == 3, onTap: () => context.go('/daily-checkin')),
-          _NavItem(icon: Icons.chat_bubble_outline,     label: 'Connect',   active: idx == 4, onTap: () => context.go('/messages')),
+          // UX-3: 60 wide where there is room, shared where there is not
+          // (5 × 60 + 32 is 332: a 320 dp phone overflowed).
+          Flexible(child: _NavItem(icon: Icons.home_outlined,           label: 'Home',      active: idx == 0, onTap: () => context.go('/home'))),
+          Flexible(child: _NavItem(icon: Icons.fitness_center_outlined, label: 'Workouts',  active: idx == 1, onTap: () => context.go('/train'))),
+          Flexible(child: _NavItem(icon: Icons.restaurant_menu_outlined, label: 'Nutrition', active: idx == 2, onTap: () => context.go('/meals-dashboard'))),
+          Flexible(child: _NavItem(icon: Icons.check_circle_outline,    label: 'Check-In',  active: idx == 3, onTap: () => context.go('/daily-checkin'))),
+          Flexible(child: _NavItem(icon: Icons.chat_bubble_outline,     label: 'Connect',   active: idx == 4, onTap: () => context.go('/messages'))),
         ],
       ),
     );
@@ -336,8 +346,13 @@ class _NavItem extends StatelessWidget {
   final VoidCallback onTap;
   const _NavItem({required this.icon, required this.label, required this.active, required this.onTap});
 
+  // M18 · 5.2: a screen reader was told nothing of what this is (no button
+  // role, no "selected"). One node: the label, a button, on or off.
   @override
-  Widget build(BuildContext context) => GestureDetector(
+  Widget build(BuildContext context) => MergeSemantics(child: Semantics(
+    button: true,
+    selected: active,
+    child: GestureDetector(
     onTap: onTap,
     behavior: HitTestBehavior.opaque,
     child: SizedBox(
@@ -356,7 +371,7 @@ class _NavItem extends StatelessWidget {
           fontSize: 10, fontWeight: FontWeight.w600)),
       ]),
     ),
-  );
+  )));
 }
 
 // ── Animated 12-Circle FAB ────────────────────────────────────────────────────
@@ -392,12 +407,25 @@ class _AnimatedFabState extends State<_AnimatedFab> with TickerProviderStateMixi
   @override
   void dispose() { _pulse1.dispose(); _pulse2.dispose(); _spin.dispose(); super.dispose(); }
 
+  // M18 · 5.2: an unnamed tappable image to a screen reader. It is named
+  // with the title of the screen it opens (the coach bar goes to the Coach
+  // Directory), and the logo inside is not read separately.
+  // M18 · L-3: the 14 dp lift is applied OUTSIDE the node, so the screen
+  // reader's outline is where the FAB is drawn (it sat 14 dp below it, over
+  // the bar). The TAP area: a Transform hit-tests its child where it is
+  // drawn, but only inside its parents' bounds. Since M24 (M18-L3) the bar's
+  // Row and this FAB's Padding reach the bar's top edge, so the drawn logo
+  // answers a tap down from there; the few dp it is drawn ABOVE the bar
+  // still do not (the bar's own bounds; review_post PL-4; Mission 19).
   @override
-  Widget build(BuildContext context) => GestureDetector(
+  Widget build(BuildContext context) => Transform.translate(
+    offset: const Offset(0, -14),
+    child: MergeSemantics(child: Semantics(
+    button: true,
+    label: 'Coach Directory',
+    child: GestureDetector(
     onTap: widget.onTap,
-    child: Transform.translate(
-      offset: const Offset(0, -14),
-      child: SizedBox(width: 72, height: 72,
+    child: ExcludeSemantics(child: SizedBox(width: 72, height: 72,
         child: Stack(alignment: Alignment.center, children: [
           // Pulse ring 1
           AnimatedBuilder(animation: _pulse1, builder: (_, __) => Transform.scale(
@@ -434,8 +462,7 @@ class _AnimatedFabState extends State<_AnimatedFab> with TickerProviderStateMixi
                   Icons.fitness_center_rounded,
                   color: Colors.white, size: 24)))),
         ])),
-    ),
-  );
+    )))));
 }
 
 class _FabArcPainter extends CustomPainter {

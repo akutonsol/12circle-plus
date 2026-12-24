@@ -80,6 +80,11 @@ void main() {
       'lib/features/workout/presentation/workout_list_screen.dart',
       'lib/features/dashboard/presentation/directory_screen.dart',
       'lib/features/home/presentation/home_screen.dart',
+      // M15: the Train hub's and the workout review's Begin session. Their old
+      // form (`selectWorkout` / no selection, then the Zone) is pinned by
+      // m15_workout_begin_session_binds_test.dart.
+      'lib/features/workout/presentation/train_hub_screen.dart',
+      'lib/features/workout/presentation/workout_detail_screen.dart',
     ]) {
       final src = File(p).readAsStringSync();
       expect(RegExp(r"selectedWorkoutProvider\.notifier\)\.state = (workout|inProgress|w);\s*\n\s*context\.go\('/active-workout'\)")

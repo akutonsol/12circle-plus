@@ -6,7 +6,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/coach_program_service.dart';
+import '../domain/program_weeks.dart';
+import '../../../core/observability/app_failure.dart';
 import '../../../core/widgets/role_gate.dart';
+import '../../workout/presentation/widgets/section_load_failure.dart';
+import '../../../core/widgets/spread_wrap.dart';
 
 const _bg     = Color(0xFF0A0A0B);
 const _panel  = Color(0xFF14101E);
@@ -46,14 +50,28 @@ class _State extends ConsumerState<ContinuousCoachingScreen> {
     _programs = []; _program = null; _week = 1;
     _completion = 90; _recovery = 75; _energy = 70; _pain = false;
     _loading = true; _busy = false; _eval = null; _applied = null; _status = null;
+    _loadError = null;
   }
+
+  // M19 · AJ-2: a failed read of the programs was not caught — the spinner
+  // stayed for ever and nothing was recorded. It now says so, with Try again.
+  Object? _loadError;
 
   Future<void> _load() async {
     final session = _firstLoad.session;
-    final progs = await _svc.getMyPrograms();
+    final List<Map<String, dynamic>> progs;
+    try {
+      progs = await _svc.getMyPrograms();
+    } catch (e, st) {
+      if (!mounted || !_firstLoad.isCurrent(session)) return;
+      reportError('ContinuousCoaching.loadPrograms', e, st);
+      setState(() { _loading = false; _loadError = e; });
+      return;
+    }
     if (!mounted || !_firstLoad.isCurrent(session)) return;
     setState(() {
       _loading = false;
+      _loadError = null;
       _programs = progs.where((p) => p['engine_generated'] == true).toList();
       if (_programs.isEmpty) { _programs = progs; } // fall back to all
     });
@@ -69,10 +87,22 @@ class _State extends ConsumerState<ContinuousCoachingScreen> {
       'pain': _pain ? ['reported'] : [],
     });
     if (!_firstLoad.isCurrent(session)) return; // another member now
-    if (!ok) { if (mounted) setState(() { _busy = false; _status = 'Feedback save failed — apply migration 094.'; }); return; }
+    // M23 · C-10: a failed save told the coach to "apply migration 094" (a
+    // developer's step); now the app's own failure sentence. Recorded by the
+    // service (CC-1). M24 · M23-NF-10: with why it failed, so an offline save
+    // gets the connection hint, not "try again in a moment".
+    if (!ok) { final why = _svc.lastError; if (mounted) setState(() { _busy = false; _status = couldntMessage('save the feedback', why); }); return; }
     final e = await _svc.evaluateWeek(p['id'] as String, _week);
     if (!mounted || !_firstLoad.isCurrent(session)) return;
-    setState(() { _busy = false; _eval = e; });
+    setState(() {
+      _busy = false;
+      _eval = e;
+      // M17 · CC-1: a failed evaluation stopped the spinner and said nothing.
+      if (e == null) {
+        _status =
+            'Your feedback was saved, but the evaluation failed to load. Try again.';
+      }
+    });
   }
 
   Future<void> _apply({required bool approved}) async {
@@ -84,12 +114,17 @@ class _State extends ConsumerState<ContinuousCoachingScreen> {
     if (!mounted || !_firstLoad.isCurrent(session)) return;
     setState(() {
       _busy = false; _applied = r;
-      _status = switch (r?['status']) {
-        'applied' => 'Applied — future weeks regenerated (v${r?['version']}).',
-        'pending_approval' => 'Needs coach approval.',
-        'no_change' => 'On track — no change.',
-        _ => 'Regeneration unavailable — apply migration 094.',
-      };
+      // M17 · CC-1: a failed request is not "unavailable — apply migration".
+      _status = r == null
+          ? 'Regeneration failed. Try again.'
+          : switch (r['status']) {
+              'applied' =>
+                'Applied — future weeks regenerated (v${r['version']}).',
+              'pending_approval' => 'Needs coach approval.',
+              'no_change' => 'On track — no change.',
+              // M23 · C-10: an answer it does not know is no "apply migration".
+              _ => couldntMessage('regenerate the program', null),
+            };
     });
   }
 
@@ -112,6 +147,11 @@ class _State extends ConsumerState<ContinuousCoachingScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: _brand))
           : ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 40), children: [
+              if (_loadError != null)
+                SectionLoadFailure(what: 'your programs', error: _loadError, busy: false,
+                    accent: _brand, textColor: _text, mutedColor: _muted,
+                    onRetry: () { setState(() { _loading = true; _loadError = null; }); _load(); })
+              else
               _programPicker(),
               if (_program != null) ...[
                 const SizedBox(height: 14),
@@ -121,7 +161,8 @@ class _State extends ConsumerState<ContinuousCoachingScreen> {
                 if (_eval != null) ..._evalView(_eval!),
                 if (_status != null) Padding(padding: const EdgeInsets.only(top: 12),
                   child: Text(_status!, style: TextStyle(
-                      color: _status!.contains('failed') || _status!.contains('unavailable') ? _fail : _pass,
+                      color: _status!.contains('failed') || _status!.contains('unavailable') ||
+                              _status!.startsWith("Couldn't") ? _fail : _pass,
                       fontSize: 13, fontWeight: FontWeight.w700))),
               ],
             ]),
@@ -138,7 +179,11 @@ class _State extends ConsumerState<ContinuousCoachingScreen> {
       const SizedBox(height: 8),
       Wrap(spacing: 6, runSpacing: 6, children: [
         for (final p in _programs) GestureDetector(
-          onTap: () => setState(() { _program = p; _eval = null; _applied = null; _status = null; }),
+          onTap: () => setState(() {
+            _program = p; _eval = null; _applied = null; _status = null;
+            // M19 · AJ-1: the weeks are the program's own.
+            _week = weekWithin(_week, p);
+          }),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
@@ -157,25 +202,29 @@ class _State extends ConsumerState<ContinuousCoachingScreen> {
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(color: _panel, borderRadius: BorderRadius.circular(16)),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(children: [
+      // M17 · UX-43: one Row overflowed at every size; the label and its
+      // picker go under the title when they do not fit (as Weekly Review's).
+      SpreadWrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
         const Text("WEEK FEEDBACK", style: TextStyle(color: _muted, fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
-        const Spacer(),
-        Text('Completed week', style: const TextStyle(color: _muted, fontSize: 11)),
-        const SizedBox(width: 8),
-        DropdownButton<int>(
-          value: _week, dropdownColor: _panel2, style: const TextStyle(color: _text),
-          underline: const SizedBox(), items: [
-            for (var i = 1; i <= 12; i++) DropdownMenuItem(value: i, child: Text('W$i'))
-          ], onChanged: (v) => setState(() { _week = v ?? 1; _eval = null; })),
+        Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 8, children: [
+          Text('Completed week', style: const TextStyle(color: _muted, fontSize: 11)),
+          DropdownButton<int>(
+            value: _week, dropdownColor: _panel2, style: const TextStyle(color: _text),
+            underline: const SizedBox(), items: [
+              for (var i = 1; i <= programWeeks(_program); i++) DropdownMenuItem(value: i, child: Text('W$i'))
+            ], onChanged: (v) => setState(() { _week = v ?? 1; _eval = null; })),
+        ]),
       ]),
       _slider('Completion', _completion, (v) => setState(() => _completion = v)),
       _slider('Recovery', _recovery, (v) => setState(() => _recovery = v)),
       _slider('Energy', _energy, (v) => setState(() => _energy = v)),
-      Row(children: [
-        const Text('Pain reported', style: TextStyle(color: _text, fontSize: 13, fontWeight: FontWeight.w600)),
-        const Spacer(),
+      // M17 · UX-56: one switch named by its label (alone, a screen reader
+      // said "switch, off" with no name).
+      MergeSemantics(child: Row(children: [
+        // M17 · UX-43: beside a Spacer it overflowed from 2x; it wraps.
+        const Expanded(child: Text('Pain reported', style: TextStyle(color: _text, fontSize: 13, fontWeight: FontWeight.w600))),
         Switch(value: _pain, activeThumbColor: _fail, onChanged: (v) => setState(() => _pain = v)),
-      ]),
+      ])),
     ]),
   );
 

@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/read_all_rows.dart';
 import 'models/post_model.dart';
 import '../domain/post_type_choice.dart';
 import '../domain/reaction_choice.dart';
@@ -12,11 +13,6 @@ enum GroupLeave { left, noRow, failed }
 /// How many posts the community feed reads at a time (N5). "Load more posts"
 /// reads the next page, older than the last post shown.
 const communityFeedPageSize = 30;
-
-/// The most rows one PostgREST read returns on the hosted project (its
-/// `max_rows`). A read of more is cut short there WITHOUT an error, so a list
-/// that can be longer is read in chunks of this size until one comes back short.
-const _maxRowsPerRead = 1000;
 
 class LiveCommunityService {
   final _db = Supabase.instance.client;
@@ -37,7 +33,8 @@ class LiveCommunityService {
         .from('community_posts')
         .select('*, public_profiles!user_id(id, first_name, last_name, role, avatar_url)');
     if (before != null) {
-      final at = before.createdAt.toUtc().toIso8601String();
+      // M25 · PS-I4-19: the server's own string, verbatim (see createdAtRaw).
+      final at = before.createdAtRaw ?? before.createdAt.toUtc().toIso8601String();
       query = query.or('created_at.lt.$at,and(created_at.eq.$at,id.lt.${before.id})');
     }
     final data = await query
@@ -49,22 +46,24 @@ class LiveCommunityService {
 
     final postIds = data.map((p) => p['id'] as String).toList();
 
-    final reactions = await _readAll((from, to) => _db
+    // Every row past the server's per-read cap (`max_rows`, which cuts a
+    // read short WITHOUT an error), paged by readAllRows. M24 · REVIEW_W
+    // W-R3: its repeated-page guard stops a server that answers a later
+    // offset with the same page, which this file's own pager read forever.
+    final reactions = await readAllRows(() => _db
         .from('post_reactions')
         .select()
         .inFilter('post_id', postIds)
-        .order('id', ascending: true)
-        .range(from, to));
+        .order('id', ascending: true));
 
-    final comments = await _readAll((from, to) => _db
+    final comments = await readAllRows(() => _db
         .from('post_comments')
         .select('*, public_profiles!user_id(first_name, last_name)')
         .inFilter('post_id', postIds)
         // Oldest first, stated (C-APP-11): postgrest-dart orders DESCENDING
         // when `ascending` is omitted, so each thread read newest first.
         .order('created_at', ascending: true)
-        .order('id', ascending: true)
-        .range(from, to));
+        .order('id', ascending: true));
 
     return data.map<CommunityPost>((p) {
       final profile = p['public_profiles'] as Map<String, dynamic>? ?? {};
@@ -100,23 +99,10 @@ class LiveCommunityService {
           );
         }).toList(),
         createdAt: DateTime.parse(p['created_at'] as String),
+        createdAtRaw: p['created_at'] as String,
         moderationState: p['moderation_state'] as String? ?? 'visible',
       );
     }).toList();
-  }
-
-  /// Every row of a read that can be longer than the server's per-read cap,
-  /// in chunks of [_maxRowsPerRead]; a short chunk is the last one. A failed
-  /// chunk throws, as a failed read always did here.
-  Future<List<Map<String, dynamic>>> _readAll(
-      PostgrestTransformBuilder<List<Map<String, dynamic>>> Function(int from, int to) read) async {
-    final rows = <Map<String, dynamic>>[];
-    for (var from = 0;; from += _maxRowsPerRead) {
-      final chunk = List<Map<String, dynamic>>.from(
-          await read(from, from + _maxRowsPerRead - 1));
-      rows.addAll(chunk);
-      if (chunk.length < _maxRowsPerRead) return rows;
-    }
   }
 
   Future<CommunityPost> createPost(String content, {String postType = 'general', List<String> imageUrls = const []}) async {
@@ -325,8 +311,15 @@ class LiveCommunityService {
           .select()
           // A–Z, stated: a bare `order()` is descending in postgrest-dart.
           .order('name', ascending: true);
-      final members = List<Map<String, dynamic>>.from(
-          await _db.from('community_group_members').select('group_id, user_id'));
+      // Mission 16 · COM-3: every membership, paged in a stated order. One
+      // read is cut at the server's row cap without an error, so past 1000
+      // memberships the counts stopped and a member's own could be missed
+      // (shown as not joined, offering a Join that is already done).
+      // `id` is read so readAllRows can tell a repeated page (M24 · W-R3).
+      final members = await readAllRows(() => _db
+          .from('community_group_members')
+          .select('id, group_id, user_id')
+          .order('id', ascending: true));
       final myIds = uid == null
           ? <String>{}
           : members.where((m) => m['user_id'] == uid).map((m) => m['group_id'] as String).toSet();

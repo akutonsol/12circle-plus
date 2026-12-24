@@ -1,3 +1,5 @@
+import '../../../core/utils/storage_path_segment.dart' show isUrlStableSegment;
+
 /// The chat-media storage contract, as one pure, testable value.
 ///
 /// Migration 130 (DEC-3A-10, Option C) authorizes `chat-media` objects by the
@@ -75,4 +77,38 @@ class ChatMediaPath {
   /// `array_length(storage.foldername(name), 1) = 3`. The filename is not a
   /// folder segment.
   static const int folderDepth = 3;
+
+  /// M25 · PS-I4-18: [path] is a photo of conversation [conversationId]
+  /// uploaded by [senderId], exactly as [build] makes it:
+  /// `messages/<conversationId>/<senderId>/<file>`.
+  ///
+  /// A message row carries the path its sender wrote. Storage lets a
+  /// participant read any object of ANY conversation they are in, so a bubble
+  /// signs a path only when it is its own thread's photo by that message's
+  /// sender; anything else (another conversation, another uploader, another
+  /// depth or namespace) is not this message's photo.
+  ///
+  /// M25 · FIX4b · F2 (REVIEW_FIX4 F2): checked on the raw string, that let
+  /// through paths the request rewrites. A bubble signs with
+  /// `createSignedUrl`, whose URL goes through `Uri.parse`: `%2e` becomes
+  /// `.`, `\` becomes `/`, then dot segments are removed, so
+  /// `messages/<c>/<s>/..\..\<c2>\<s2>\<file>` signed another thread's
+  /// photo. Now every segment is URL-stable ([isUrlStableSegment]), which a
+  /// URL parse leaves exactly as it is, so the object signed is the path
+  /// checked. What [build] makes still passes. M26 · W3 · M25-FIN-04: the
+  /// segment rule is the shared one (core/utils/storage_path_segment.dart);
+  /// this path shape stays here.
+  static bool belongsTo(
+    String path, {
+    required String conversationId,
+    required String senderId,
+  }) {
+    if (conversationId.isEmpty || senderId.isEmpty) return false;
+    final s = path.split('/');
+    return s.length == folderDepth + 1 &&
+        s[0] == namespace &&
+        s[1] == conversationId &&
+        s[2] == senderId &&
+        s.every(isUrlStableSegment);
+  }
 }

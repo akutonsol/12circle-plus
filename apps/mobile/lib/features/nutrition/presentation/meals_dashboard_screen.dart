@@ -1,16 +1,20 @@
 import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
+import '../../../core/widgets/chip_strip.dart';
 import '../../../core/widgets/named_icon_button.dart';
 import 'widgets/nutrition_load_failed.dart';
 import 'widgets/pill_tab.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show AuthState, Supabase;
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/decimal_input.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../data/nutrition_service.dart';
 import '../data/models/food_model.dart';
+import '../domain/meal_row.dart' show mealTypeLabel, mealTypeOrder;
 import '../domain/nutrition_provider.dart' hide nutritionServiceProvider;
 import '../../coaching_mode/domain/coaching_mode_provider.dart';
 import 'widgets/food_added_dialog.dart';
@@ -19,6 +23,8 @@ import 'widgets/barcode_scan_view.dart';
 import 'nutrition_palette.dart';
 import 'widgets/meal_row_tile.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
+import '../../../core/widgets/spread_wrap.dart';
+import '../../../core/time/local_day.dart';
 
 // ── Colors ─────────────────────────────────────────────────────────────────
 // The palette moved to `nutrition_palette.dart` so `MealRowTile` could be
@@ -66,19 +72,31 @@ class _MealsDashboardScreenState
   static String? get _signedIn =>
       Supabase.instance.client.auth.currentUser?.id;
 
+  // M18 · NP-5: the day is the app's (`localDayProvider`, CL-9), not the
+  // one this screen opened on. Left open over midnight, Meals stayed on
+  // yesterday: no totals or water card (drawn only for today), no chip for
+  // the new day, a breakfast logged then not in the list shown. When the
+  // day moves, a screen that was showing today moves with it; a past day
+  // the member chose stays chosen.
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
-    _selectedDate = DateTime(now.year, now.month, now.day);
+    // Review F3: the app's day moves on a resume only, so an app kept in the
+    // foreground across midnight still holds yesterday. Meals opens on the
+    // clock's day and moves the app's day on — after this frame, as a
+    // provider is not written while widgets build.
+    final day = ProviderScope.containerOf(context, listen: false)
+        .read(localDayProvider.notifier);
+    final now = localDayOf(localNow());
+    _selectedDate = now;
+    if (day.state != now) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (day.state != now) day.state = now;
+      });
+    }
   }
 
-  bool get _isToday {
-    final now = DateTime.now();
-    return _selectedDate.year == now.year &&
-        _selectedDate.month == now.month &&
-        _selectedDate.day == now.day;
-  }
+  bool get _isToday => _selectedDate == ref.watch(localDayProvider);
 
   List<Widget> _innerChildren(BuildContext context) {
     // Drawn for the member signed in, and only what was read for them.
@@ -187,7 +205,7 @@ class _MealsDashboardScreenState
         .toList();
       items.add(meals.isEmpty
         ? _EmptyMeals(
-            mealType: _mealFilter,
+            mealType: mealTypeLabel(_mealFilter)!.toLowerCase(),
             onAdd: () => _showAddSheet(context))
         : Column(
             children: meals.map((m) => Padding(
@@ -200,6 +218,11 @@ class _MealsDashboardScreenState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<DateTime>(localDayProvider, (was, now) {
+      if (was != null && now != was && _selectedDate == was) {
+        setState(() => _selectedDate = now);
+      }
+    });
     return Scaffold(
       backgroundColor: _bg,
       body: SafeArea(
@@ -222,6 +245,9 @@ class _MealsDashboardScreenState
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       _DateStrip(
+                        // A new day is a new strip, ending on it (NP-5).
+                        key: ValueKey(ref.watch(localDayProvider)),
+                        today: ref.watch(localDayProvider),
                         selected: _selectedDate,
                         onSelect: (d) => setState(() {
                           _selectedDate = d;
@@ -281,16 +307,24 @@ class _MealsDashboardScreenState
   }
 
   void _showAddSheet(BuildContext context, {String mode = 'manual'}) {
+    // M26 · W4 · M26-TRI-04: taken before the meal is written. The refresh
+    // follows the account (refreshForAccount): after A -> B -> A this screen
+    // and the sheet are gone, and `if (mounted)` skipped A's new generation.
+    // Every open day's list is re-read: A's new screen draws its own day.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final owner = _signedIn;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => AddMealSheet(initialMode: mode, onLogged: () async {
+      // Opened on the tab the member is on: a meal added from Dinner is a dinner.
+      builder: (_) => AddMealSheet(
+          initialMode: mode, initialMealType: _mealFilter, onLogged: () async {
         await Future.delayed(const Duration(milliseconds: 300));
-        if (mounted) {
-          ref.invalidate(_logsForDateProvider(_selectedDate));
-          refreshAfterMealLogged(ref.invalidate);
-        }
+        refreshForAccount(container, owner, (live) {
+          live.invalidate(_logsForDateProvider);
+          refreshAfterMealLogged(live.invalidate);
+        });
       }));
   }
 }
@@ -357,9 +391,10 @@ class _Header extends StatelessWidget {
 
 // ── Date strip ─────────────────────────────────────────────────────────────
 class _DateStrip extends StatefulWidget {
-  final DateTime selected;
+  final DateTime today, selected;
   final ValueChanged<DateTime> onSelect;
-  const _DateStrip({required this.selected, required this.onSelect});
+  const _DateStrip({super.key, required this.today, required this.selected,
+    required this.onSelect});
 
   @override
   State<_DateStrip> createState() => _DateStripState();
@@ -379,10 +414,7 @@ class _DateStripState extends State<_DateStrip> {
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    _days = List.generate(_spanDays + 1,
-        (i) => today.subtract(Duration(days: _spanDays - i)));
+    _days = mealStripDays(widget.today, _spanDays);
     // Land on "today" (the right edge) on first paint.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_sc.hasClients) _sc.jumpTo(_sc.position.maxScrollExtent);
@@ -395,13 +427,18 @@ class _DateStripState extends State<_DateStrip> {
   bool _sameDay(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
 
+  String _label(DateTime d) => '${_months[d.month - 1]} ${d.day}';
+
   Future<void> _pickDate() async {
-    final now = DateTime.now();
+    // M19 · RS-N3: the calendar ends where the strip ends (the app's day,
+    // `localDayProvider`), not at `DateTime.now()`: left open over midnight it
+    // offered a day the strip then drew as past, with no totals.
+    final last = widget.today;
     final picked = await showDatePicker(
       context: context,
-      initialDate: widget.selected,
+      initialDate: widget.selected.isAfter(last) ? last : widget.selected,
       firstDate: DateTime(2020),
-      lastDate: DateTime(now.year, now.month, now.day),
+      lastDate: last,
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: const ColorScheme.dark(
@@ -416,12 +453,22 @@ class _DateStripState extends State<_DateStrip> {
 
   @override
   Widget build(BuildContext context) {
+    // Mission 17 · UX-48: a fixed 64 x 40 cut the date off at large text (it
+    // wrapped to two lines in a one-line box). Each chip is as wide as the
+    // widest date needs (bold, as the selected one is) and as tall as a line,
+    // never smaller than before.
+    const widest = TextStyle(fontSize: 13, fontWeight: FontWeight.w700);
+    var textW = 0.0;
+    for (final label in {for (final d in _days) _label(d)}) {
+      textW = max(textW, textLineSize(context, label, widest).width);
+    }
+    final itemW = max(_itemW, textW + 8 + 4);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(children: [
         Expanded(
           child: SizedBox(
-            height: 40,
+            height: chipStripHeight(context, base: 40, style: widest, padding: 8),
             child: ListView.builder(
               controller: _sc,
               scrollDirection: Axis.horizontal,
@@ -430,22 +477,26 @@ class _DateStripState extends State<_DateStrip> {
               itemBuilder: (_, i) {
                 final d = _days[i];
                 final active = _sameDay(d, widget.selected);
-                return GestureDetector(
+                // M19 · NP-11: a button; the day shown says so (it was
+                // shown by colour only).
+                return MergeSemantics(child: Semantics(
+                  button: true, selected: active,
+                  child: GestureDetector(
                   onTap: () => widget.onSelect(d),
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 200),
-                    width: _itemW,
+                    width: itemW,
                     margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
                     decoration: BoxDecoration(
                       color: active ? _brand : Colors.transparent,
                       borderRadius: BorderRadius.circular(22)),
                     alignment: Alignment.center,
                     child: Text(
-                      '${_months[d.month - 1]} ${d.day}',
+                      _label(d),
                       style: TextStyle(
                         color: active ? _white : _grey,
                         fontSize: 13,
-                        fontWeight: active ? FontWeight.w700 : FontWeight.w400))));
+                        fontWeight: active ? FontWeight.w700 : FontWeight.w400))))));
               }))),
         const SizedBox(width: 4),
         // Jump to any past date — history isn't limited to the visible strip.
@@ -464,6 +515,14 @@ class _DateStripState extends State<_DateStrip> {
 }
 
 // ── Meal type tabs ─────────────────────────────────────────────────────────
+// One tab per meal type `nutrition_logs.meal_type` allows. There were three
+// (Breakfast, Lunch, Dinner) while the add sheet offers all five, and the list
+// shows one tab's meals: a Snack or a Protein shake was logged, counted in the
+// day's totals and never listed anywhere.
+//
+// Equal widths filling the card, as the three were; where five labels do not
+// fit (a narrow phone, large text) each is as wide as the widest label and the
+// row scrolls, rather than squeezing a label into broken lines.
 class _MealTabs extends StatelessWidget {
   final String active;
   final ValueChanged<String> onSelect;
@@ -475,13 +534,19 @@ class _MealTabs extends StatelessWidget {
       color: _card,
       borderRadius: BorderRadius.circular(14)),
     padding: const EdgeInsets.all(4),
-    child: Row(children: [
-      _MealTab('Breakfast', 'breakfast', active, onSelect),
-      _MealTab('Lunch',     'lunch',     active, onSelect,
-        leftDivider: active != 'breakfast' && active != 'lunch'),
-      _MealTab('Dinner',    'dinner',    active, onSelect,
-        leftDivider: active != 'lunch' && active != 'dinner'),
-    ]));
+    child: LayoutBuilder(builder: (_, box) => SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minWidth: box.maxWidth),
+        child: IntrinsicWidth(
+          child: Row(children: [
+            for (var i = 0; i < mealTypeOrder.length; i++)
+              _MealTab(mealTypeLabel(mealTypeOrder[i])!, mealTypeOrder[i],
+                active, onSelect,
+                leftDivider: i > 0 &&
+                    active != mealTypeOrder[i - 1] &&
+                    active != mealTypeOrder[i]),
+          ]))))));
 }
 
 class _MealTab extends StatelessWidget {
@@ -499,12 +564,14 @@ class _MealTab extends StatelessWidget {
         if (leftDivider)
           Container(width: 1, height: 20,
             color: _grey.withValues(alpha: 0.35)),
+        // M18 · NP-11: a tab that says which is shown (as the Progress tabs).
         Expanded(
-          child: GestureDetector(
+          child: MergeSemantics(child: Semantics(button: true, selected: isActive,
+            child: GestureDetector(
             onTap: () => onSelect(value),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
-              padding: const EdgeInsets.symmetric(vertical: 11),
+              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 10),
               decoration: BoxDecoration(
                 gradient: isActive
                   ? const LinearGradient(
@@ -518,7 +585,7 @@ class _MealTab extends StatelessWidget {
                   fontSize: 14,
                   fontWeight: isActive
                     ? FontWeight.w700
-                    : FontWeight.w500))))),
+                    : FontWeight.w500))))))),
       ]));
   }
 }
@@ -532,38 +599,58 @@ class _CalorieCard extends StatelessWidget {
     required this.calGoal, required this.proteinGoal,
     required this.carbGoal, required this.fatGoal});
 
+  // M17 · UX-17: above 1.3× the figure goes under the ring and the macros
+  // under both (the figure overflowed the 120 dp ring from 2×, and the macro
+  // rows beside it had no room), as Home's score ring (UX-1).
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(20),
-    decoration: BoxDecoration(
-      color: _card,
-      borderRadius: BorderRadius.circular(20)),
-    child: Row(children: [
-      // Horseshoe ring
-      SizedBox(width: 120, height: 120,
-        child: Stack(alignment: Alignment.center, children: [
-          CustomPaint(
-            size: const Size(120, 120),
-            painter: _HorseshoeRing(
-              progress: calGoal == 0 ? 0 : (cal / calGoal).clamp(0.0, 1.0))),
-          Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(cal.toInt().toString(),
-              style: const TextStyle(color: _white, fontSize: 28,
-                fontWeight: FontWeight.w800, height: 1.0)),
-            const Text('kcal',
-              style: TextStyle(color: _grey, fontSize: 12)),
-          ]),
-        ])),
-      const SizedBox(width: 20),
-      // Macro bars
-      Expanded(child: Column(children: [
-        _MacroRow('Protein', protein, proteinGoal, 'g'),
-        const SizedBox(height: 16),
-        _MacroRow('Carbs',   carbs,   carbGoal,    'g'),
-        const SizedBox(height: 16),
-        _MacroRow('Fat',     fat,     fatGoal,     'g'),
-      ])),
-    ]));
+  Widget build(BuildContext context) {
+    final large = MediaQuery.textScalerOf(context).scale(12) > 12 * 1.3;
+    final figure = <Widget>[
+      // M18 · NP-3: rounded, as each meal row is (mealCalories): 379.6 read
+      // "380" in its row and "379" here.
+      Text(cal.round().toString(),
+        style: const TextStyle(color: _white, fontSize: 28,
+          fontWeight: FontWeight.w800, height: 1.0)),
+      const Text('kcal',
+        style: TextStyle(color: _grey, fontSize: 12)),
+    ];
+    final ring = SizedBox(width: 120, height: 120,
+      child: Stack(alignment: Alignment.center, children: [
+        CustomPaint(
+          size: const Size(120, 120),
+          painter: _HorseshoeRing(
+            progress: calGoal == 0 ? 0 : (cal / calGoal).clamp(0.0, 1.0))),
+        if (!large) Column(mainAxisSize: MainAxisSize.min, children: figure),
+      ]));
+    final macros = Column(children: [
+      _MacroRow('Protein', protein, proteinGoal, 'g'),
+      const SizedBox(height: 16),
+      _MacroRow('Carbs',   carbs,   carbGoal,    'g'),
+      const SizedBox(height: 16),
+      _MacroRow('Fat',     fat,     fatGoal,     'g'),
+    ]);
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: _card,
+        borderRadius: BorderRadius.circular(20)),
+      child: large
+          ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              // Horseshoe ring
+              Center(child: ring),
+              const SizedBox(height: 8),
+              ...figure.map((w) => Center(child: w)),
+              const SizedBox(height: 20),
+              macros,
+            ])
+          : Row(children: [
+              // Horseshoe ring
+              ring,
+              const SizedBox(width: 20),
+              // Macro bars
+              Expanded(child: macros),
+            ]));
+  }
 }
 
 class _MacroRow extends StatelessWidget {
@@ -575,10 +662,16 @@ class _MacroRow extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+      // M17 · UX-17: the figures go under the name when both do not fit (a
+      // Row: it overflowed, at 1× on 390 dp in the test font).
+      SpreadWrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 2,
+        children: [
         Text(label,
           style: const TextStyle(color: _white, fontSize: 13)),
-        Text('${value.toInt()}/${goal.toInt()}$unit',
+        Text('${value.round()}/${goal.round()}$unit',
           style: const TextStyle(color: _grey, fontSize: 12)),
       ]),
       const SizedBox(height: 6),
@@ -640,7 +733,11 @@ class _CoachCard extends StatelessWidget {
     required this.proteinGoal, required this.calGoal});
 
   String get _message {
-    final need = (proteinGoal - protein).clamp(0, proteinGoal).toInt();
+    // M24 · M23-NF-07: a negative upper bound threw ArgumentError here. The
+    // bound is floored at 0 (-0.0 too, REVIEW_M M-6); `need` is then the
+    // existing lower bound, 0.
+    final need = (proteinGoal - protein)
+        .clamp(0, proteinGoal > 0 ? proteinGoal : 0).round();
     if (protein < proteinGoal * 0.3) {
       return 'You still need ${need}g protein today. Try adding '
           'chicken, Greek yogurt, or a protein shake.';
@@ -666,12 +763,14 @@ class _CoachCard extends StatelessWidget {
           blurRadius: 20, spreadRadius: -4),
       ]),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      // M17 · UX-17: the title wraps (it overflowed from 1.3× on 360 dp).
       Row(children: const [
         Icon(Icons.auto_awesome, color: Color(0xFFA855F7), size: 16),
         SizedBox(width: 6),
-        Text('Nutrition Insight',
-          style: TextStyle(color: Color(0xFFA855F7), fontSize: 13,
-            fontWeight: FontWeight.w700, letterSpacing: 0.3)),
+        Flexible(
+          child: Text('Nutrition Insight',
+            style: TextStyle(color: Color(0xFFA855F7), fontSize: 13,
+              fontWeight: FontWeight.w700, letterSpacing: 0.3))),
       ]),
       const SizedBox(height: 6),
       Text(_message,
@@ -733,18 +832,20 @@ class _EmptyMeals extends StatelessWidget {
       Icon(Icons.restaurant_outlined,
         color: _brand.withValues(alpha: 0.4), size: 36),
       const SizedBox(height: 12),
-      Text('No ${mealType}s logged',
+      // M18 · NP-4: an appended "s" read "No lunchs logged".
+      Text('No ${mealType.endsWith('ch') ? '${mealType}es' : '${mealType}s'} logged',
         style: const TextStyle(color: _white, fontSize: 15,
           fontWeight: FontWeight.w600)),
       const SizedBox(height: 4),
       Text('Track your $mealType to hit your goals',
         style: TextStyle(color: _grey.withValues(alpha: 0.7), fontSize: 12)),
       const SizedBox(height: 14),
-      GestureDetector(
+      // M19 · NP-11: a button.
+      MergeSemantics(child: Semantics(button: true, child: GestureDetector(
         onTap: onAdd,
         child: Text('+ Log a meal',
           style: const TextStyle(color: _brand, fontSize: 13,
-            fontWeight: FontWeight.w600))),
+            fontWeight: FontWeight.w600))))),
     ]));
 }
 
@@ -758,6 +859,10 @@ class AddMealSheet extends ConsumerStatefulWidget {
   /// than asking the client to find the tab.
   final String initialMode;
 
+  /// The meal type the sheet opens on: the dashboard tab the member was on.
+  /// One `nutrition_logs.meal_type` does not allow opens on breakfast.
+  final String initialMealType;
+
   /// Injectable for widget tests; production passes null and the state
   /// constructs its own.
   @visibleForTesting
@@ -767,6 +872,7 @@ class AddMealSheet extends ConsumerStatefulWidget {
     super.key,
     required this.onLogged,
     this.initialMode = 'manual',
+    this.initialMealType = 'breakfast',
     this.service,
   });
   @override
@@ -779,7 +885,9 @@ class AddMealSheetState extends ConsumerState<AddMealSheet> {
   final _searchCtrl = TextEditingController();
   late String _inputMode = widget.initialMode;
   Food?  _selected;
-  String _mealType  = 'breakfast';
+  late String _mealType = mealTypeOrder.contains(widget.initialMealType)
+      ? widget.initialMealType
+      : 'breakfast';
   bool   _saving    = false;
 
   /// The product last scanned, when it does not give all its values: not
@@ -787,6 +895,11 @@ class AddMealSheetState extends ConsumerState<AddMealSheet> {
   ({Food known, String missing})? _incomplete;
   List<Food> _filtered = [];
   bool   _searchingOnline = false;
+
+  /// M17 · NUT-2: why the food database could not be searched for the text
+  /// in the field; null when it was (or nothing was asked). It looked like a
+  /// search that found nothing.
+  String? _searchFailed;
   Timer? _debounce;
   final _meals = ['breakfast', 'lunch', 'dinner', 'snack', 'protein_shake'];
   final _logged = <String>{};   // names of items logged this session
@@ -845,7 +958,10 @@ class AddMealSheetState extends ConsumerState<AddMealSheet> {
   void _onSearchChanged() {
     final q = _searchCtrl.text;
     // Instant local results from the common-foods list.
-    setState(() => _filtered = _svc.searchFoods(q));
+    setState(() {
+      _filtered = _svc.searchFoods(q);
+      _searchFailed = null;
+    });
     _debounce?.cancel();
     if (q.trim().length < 2) {
       setState(() => _searchingOnline = false);
@@ -862,11 +978,28 @@ class AddMealSheetState extends ConsumerState<AddMealSheet> {
         final seen = _filtered.map((f) => f.name.toLowerCase()).toSet();
         setState(() => _filtered = [..._filtered, ...more.where((f) => seen.add(f.name.toLowerCase()))]);
       }
-      merge(await _svc.searchFoodsCached(q));
+      // Each failure is recorded by the search. A failed cache read alone is
+      // not said: OpenFoodFacts' results include what the cache holds.
+      try {
+        merge(await _svc.searchFoodsCached(q));
+      } catch (_) {}
       if (!mounted || !_stillOwner('food search')) return;
-      final online = await _svc.searchFoodsOnline(q);
-      merge(online);
-      if (mounted && _searchCtrl.text == q) setState(() => _searchingOnline = false);
+      Object? failure;
+      try {
+        merge(await _svc.searchFoodsOnline(q));
+      } catch (e) {
+        failure = e;
+      }
+      if (mounted && _searchCtrl.text == q) {
+        setState(() {
+          _searchingOnline = false;
+          final error = failure;
+          if (error != null && _signedIn == _owner) {
+            _searchFailed = "Couldn't search the food database. "
+                '${foodDatabaseUnreachable(error) ? 'Check your connection and try again.' : 'Try again in a moment.'}';
+          }
+        });
+      }
     });
   }
 
@@ -895,6 +1028,12 @@ class AddMealSheetState extends ConsumerState<AddMealSheet> {
     // One tap, one meal (QAX-COR-05): _saving is set synchronously below, so a
     // second tap while the first save is in flight is ignored.
     if (_saving || !_stillOwner('meal')) return;
+    // M18 · CL-1: a food with a value the database does not give is never
+    // logged with it as 0; it is completed first (as a scanned product is).
+    if (_unknownValues(f)) {
+      _showAddCustomSheet(scanned: f);
+      return;
+    }
     setState(() => _saving = true);
     try {
       await _svc.logMeal(
@@ -906,18 +1045,24 @@ class AddMealSheetState extends ConsumerState<AddMealSheet> {
         fat:         f.fat      * servings,
         servingSize: f.servingSize * servings,
         servingUnit: f.servingUnit);
+      // M26 · W4 · M26-TRI-04: the meal is in. While its member is signed in,
+      // the screen's refresh runs whether this sheet is still open or not (it
+      // follows the account); what the sheet does next needs it open too.
+      if (_signedIn == _owner) widget.onLogged();
       if (!mounted || !_stillOwner('meal logged')) return;
-      widget.onLogged();
       setState(() { _saving = false; _selected = null; _logged.add(f.name); });
       await FoodAddedDialog.show(context, owner: _dialogOwner,
         foodName: f.name,
-        protein:  (f.protein * servings).toInt(),
-        carbs:    (f.carbs   * servings).toInt(),
-        fat:      (f.fat     * servings).toInt());
+        protein:  (f.protein * servings).round(),
+        carbs:    (f.carbs   * servings).round(),
+        fat:      (f.fat     * servings).round());
     } catch (e, st) {
       reportError('AddMealSheet._logFood', e, st);
       if (!mounted || !_stillOwner('meal')) return;
-      setState(() { _saving = false; _selected = null; });
+      // Mission 17 · CN-2 · the food, and the servings set for it, stay on
+      // screen: nothing was logged, so Log is one tap again. It used to drop
+      // back to the list and the member had to find the food again.
+      setState(() => _saving = false);
       _showMealError('Could not log meal.');
     }
   }
@@ -937,8 +1082,11 @@ class AddMealSheetState extends ConsumerState<AddMealSheet> {
         fat:         r.fat,
         servingSize: 1,
         servingUnit: 'serving');
+      // M26 · W4 · M26-TRI-04: the meal is in. While its member is signed in,
+      // the screen's refresh runs whether this sheet is still open or not (it
+      // follows the account); what the sheet does next needs it open too.
+      if (_signedIn == _owner) widget.onLogged();
       if (!mounted || !_stillOwner('meal logged')) return;
-      widget.onLogged();
       setState(() => _saving = false);
       // Navigator's context, not this route's — see nutrition_screen.dart for
       // the reasoning. Popping deactivates this element; the NavigatorState's
@@ -948,9 +1096,9 @@ class AddMealSheetState extends ConsumerState<AddMealSheet> {
       navigator.pop();
       FoodAddedDialog.show(navigator.context, owner: _dialogOwner,
         foodName: r.name,
-        protein:  r.protein.toInt(),
-        carbs:    r.carbs.toInt(),
-        fat:      r.fat.toInt());
+        protein:  r.protein.round(),
+        carbs:    r.carbs.round(),
+        fat:      r.fat.round());
     } catch (e, st) {
       reportError('AddMealSheet._logScanned', e, st);
       if (!mounted || !_stillOwner('meal')) return;
@@ -959,10 +1107,12 @@ class AddMealSheetState extends ConsumerState<AddMealSheet> {
     }
   }
 
-  Future<void> _logFromBarcode(Map<String, dynamic> food) async {
-    // One tap, one meal (QAX-COR-05): _saving is set synchronously below, so a
-    // second tap while the first save is in flight is ignored.
-    if (_saving || !_stillOwner('meal')) return;
+  /// Whether the product was taken (see [BarcodeFoundCallback]).
+  bool _logFromBarcode(Map<String, dynamic> food) {
+    // Nothing is logged here (see below); a scan while a meal is being saved
+    // does not replace the food on screen. Not taken: the scanner scans again
+    // (it waited for ever before: Mission 18, R6-F3).
+    if (_saving || !_stillOwner('meal')) return false;
     final name    = food['name'] as String? ?? 'Scanned Food';
     double? given(String key) => (food[key] as num?)?.toDouble();
     final cal     = given('calories');
@@ -990,44 +1140,29 @@ class AddMealSheetState extends ConsumerState<AddMealSheet> {
                 : '${missing.sublist(0, missing.length - 1).join(', ')} and '
                     '${missing.last}',
           ));
-      return;
+      return true; // shown as incomplete: the view is replaced
     }
-    setState(() => _saving = true);
-    try {
-      await _svc.logMeal(
-        mealType:    _mealType,
-        foodName:    name,
-        calories:    cal,
-        protein:     protein,
-        carbs:       carbs,
-        fat:         fat,
-        servingSize: 1,
-        servingUnit: 'serving');
-      if (!mounted || !_stillOwner('meal logged')) return;
-      widget.onLogged();
-      setState(() => _saving = false);
-      // Navigator's context, not this route's — see nutrition_screen.dart for
-      // the reasoning. Popping deactivates this element; the NavigatorState's
-      // context outlives the route it popped, and FoodAddedDialog reads no
-      // inherited widget through the context it is handed.
-      final navigator = Navigator.of(context);
-      navigator.pop();
-      FoodAddedDialog.show(navigator.context, owner: _dialogOwner,
-        foodName: name,
-        protein:  protein.toInt(),
-        carbs:    carbs.toInt(),
-        fat:      fat.toInt());
-    } catch (e, st) {
-      reportError('AddMealSheet._logScanned', e, st);
-      if (!mounted || !_stillOwner('meal')) return;
-      setState(() => _saving = false);
-      _showMealError('Could not log meal.');
-    }
+    // Its values are per 100 g (`lookupBarcode`). It was logged here, on the
+    // scan, as "1 serving" of them: no amount asked, and a 100 g figure
+    // recorded as a serving of any size. Picked instead, as a search result is
+    // — 100 g a serving — and logged by the Log button at the servings chosen.
+    setState(() {
+      _incomplete = null;
+      _inputMode = 'manual';
+      _selected = Food(
+          id: 'barcode', name: name, brand: 'Custom',
+          calories: cal, protein: protein, carbs: carbs, fat: fat,
+          fiber: 0, sugar: 0, servingSize: 100, servingUnit: 'g');
+    });
+    return true;
   }
 
   /// [scanned]: a product to complete (its values not given are NaN). It is
   /// picked once they are, ready to be logged.
-  void _showAddCustomSheet({Food? scanned}) {
+  ///
+  /// [name]: what the row offered to add ('Add "granola" manually') — it
+  /// opened with the name blank (M17 · CN-12).
+  void _showAddCustomSheet({Food? scanned, String? name}) {
     if (!_stillOwner('custom food')) return;
     showModalBottomSheet(
       context: context,
@@ -1036,11 +1171,21 @@ class AddMealSheetState extends ConsumerState<AddMealSheet> {
       builder: (_) => _CustomFoodSheet(
         mealType: _mealType,
         scanned: scanned,
+        name: name,
         onSaved: (f) {
           if (!mounted || !_stillOwner('custom food')) return;
           setState(() {
             _svc.addCustomFood(f);
-            _filtered = _svc.getSampleFoods();
+            // M17 · CN-4 · the list was reset to every sample food under the
+            // query still in the search box. It keeps what the search found,
+            // and the new food is listed last, to be picked.
+            // M18 · review_post PL-5: a search result completed here takes its
+            // incomplete row's place; it was listed twice (the "—" row kept,
+            // and both marked logged once it was).
+            final at = scanned == null
+                ? -1
+                : _filtered.indexWhere((x) => identical(x, scanned));
+            _filtered = at < 0 ? [..._filtered, f] : ([..._filtered]..[at] = f);
             if (scanned == null) return;
             _incomplete = null;
             _inputMode = 'manual';
@@ -1075,191 +1220,276 @@ class AddMealSheetState extends ConsumerState<AddMealSheet> {
         // Sheet content
         Container(
           color: const Color(0xFF0A0A18),
-          child: Column(children: [
-            const SizedBox(height: 12),
-
-            // ── Title row ──────────────────────────────────────────
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-              child: Row(children: [
-                const SizedBox(width: 36),
-                Expanded(
-                  child: const Text('Log Meal',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: _white, fontSize: 26,
-                      fontWeight: FontWeight.w800))),
-                // FIT-019 declares "Close". It was an unnamed 36 dp cross.
-                NamedIconButton(
-                  label: 'Close',
-                  onTap: () => Navigator.pop(context),
-                  child: Container(
-                    width: 36, height: 36,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Colors.white.withValues(alpha: 0.1),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.2))),
-                    child: const Icon(Icons.close,
-                      color: _white, size: 18))),
-              ])),
-            const SizedBox(height: 20),
-
-            // ── Manual / AI Scan toggle ─────────────────────────────
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Container(
-                height: 54,
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.04),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.08))),
-                // FIT-019 names these "Search", "Scan" and "Recent". The first
-                // two are label alignments to the locked design and describe
-                // what the tabs already do — the first searches foods, the
-                // second scans one.
-                //
-                // The third is NOT renamed. The design's slot is "Recent"; this
-                // one is Barcode, and they are different features. Renaming it
-                // would strand barcode scanning behind a label that promises
-                // something else, and deleting it would remove a shipped
-                // capability the design never said to remove. Recorded as
-                // OD-17 rather than resolved by guessing.
+          child: LayoutBuilder(builder: (context, box) {
+            final large = _largeText(context);
+            // A meal-type chip.
+            Widget mealChip(String m) {
+              final active = m == _mealType;
+              // M19 · NP-11: a button; the chosen type says so.
+              return MergeSemantics(child: Semantics(
+                button: true, selected: active,
+                child: GestureDetector(
+                onTap: () => setState(() => _mealType = m),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: active
+                      ? Colors.transparent
+                      : const Color(0xFF1A1A2E),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: active
+                        ? _brand
+                        : Colors.white.withValues(alpha: 0.12),
+                      width: active ? 1.5 : 1.0)),
+                  child: Text(_label(m),
+                    style: TextStyle(
+                      color: active ? _brand : _grey,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600))))));
+            }
+            final top = Column(mainAxisSize: MainAxisSize.min, children: [
+              // ── Title row ──────────────────────────────────────────
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                 child: Row(children: [
-                  Expanded(child: PillTab('Search',
-                    _inputMode == 'manual',
-                    () => setState(() => _inputMode = 'manual'))),
-                  Expanded(child: PillTab('Scan',
-                    _inputMode == 'ai_scan',
-                    () => setState(() => _inputMode = 'ai_scan'))),
-                  Expanded(child: PillTab('Barcode',
-                    _inputMode == 'barcode',
-                    () => setState(() => _inputMode = 'barcode'))),
-                ]))),
-            const SizedBox(height: 16),
-
-            // ── Meal type chips ─────────────────────────────────────
-            SizedBox(
-              height: 36,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                itemCount: _meals.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (_, i) {
-                  final m = _meals[i];
-                  final active = m == _mealType;
-                  return GestureDetector(
-                    onTap: () => setState(() => _mealType = m),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 7),
+                  const SizedBox(width: 36),
+                  Expanded(
+                    child: const Text('Log Meal',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: _white, fontSize: 26,
+                        fontWeight: FontWeight.w800))),
+                  // FIT-019 declares "Close". It was an unnamed 36 dp cross.
+                  NamedIconButton(
+                    label: 'Close',
+                    onTap: () => Navigator.pop(context),
+                    child: Container(
+                      width: 36, height: 36,
                       decoration: BoxDecoration(
-                        color: active
-                          ? Colors.transparent
-                          : const Color(0xFF1A1A2E),
-                        borderRadius: BorderRadius.circular(999),
+                        shape: BoxShape.circle,
+                        color: Colors.white.withValues(alpha: 0.1),
                         border: Border.all(
-                          color: active
-                            ? _brand
-                            : Colors.white.withValues(alpha: 0.12),
-                          width: active ? 1.5 : 1.0)),
-                      child: Text(_label(m),
-                        style: TextStyle(
-                          color: active ? _brand : _grey,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600))));
-                })),
-            const SizedBox(height: 14),
+                          color: Colors.white.withValues(alpha: 0.2))),
+                      child: const Icon(Icons.close,
+                        color: _white, size: 18))),
+                ])),
+              const SizedBox(height: 20),
 
-            // ── Search bar ──────────────────────────────────────────
-            if (_inputMode == 'manual')
+              // ── Manual / AI Scan toggle ─────────────────────────────
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: Container(
+                  // CN-11 · grows with the text (it was a fixed 54).
+                  constraints: const BoxConstraints(minHeight: 54),
+                  padding: const EdgeInsets.all(4),
                   decoration: BoxDecoration(
                     color: Colors.white.withValues(alpha: 0.04),
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(large ? 28 : 999),
                     border: Border.all(
-                      color: _brand.withValues(alpha: 0.5), width: 1.2)),
-                  child: TextField(
-                    controller: _searchCtrl,
-                    style: const TextStyle(color: _white, fontSize: 15),
-                    decoration: InputDecoration(
-                      hintText: 'Search foods',
-                      hintStyle: TextStyle(
-                        color: _grey.withValues(alpha: 0.45), fontSize: 15),
-                      prefixIcon: Icon(Icons.search,
-                        color: _grey.withValues(alpha: 0.5), size: 22),
-                      border: InputBorder.none,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 14)),
-                    onTapOutside: (_) =>
-                      FocusScope.of(context).unfocus()))),
+                      color: Colors.white.withValues(alpha: 0.08))),
+                  // FIT-019 names these "Search", "Scan" and "Recent". The first
+                  // two are label alignments to the locked design and describe
+                  // what the tabs already do — the first searches foods, the
+                  // second scans one.
+                  //
+                  // The third is NOT renamed. The design's slot is "Recent"; this
+                  // one is Barcode, and they are different features. Renaming it
+                  // would strand barcode scanning behind a label that promises
+                  // something else, and deleting it would remove a shipped
+                  // capability the design never said to remove. Recorded as
+                  // OD-17 rather than resolved by guessing.
+                  // CN-11 · past 1.3× the three stack: side by side, "Barcode"
+                  // broke mid-word in a third of a narrow phone.
+                  child: () {
+                    final tabs = [
+                      PillTab('Search',
+                        _inputMode == 'manual',
+                        () => setState(() => _inputMode = 'manual')),
+                      PillTab('Scan',
+                        _inputMode == 'ai_scan',
+                        () => setState(() => _inputMode = 'ai_scan')),
+                      PillTab('Barcode',
+                        _inputMode == 'barcode',
+                        () => setState(() => _inputMode = 'barcode')),
+                    ];
+                    return large
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: tabs)
+                        : Row(children: [
+                            for (final tab in tabs) Expanded(child: tab),
+                          ]);
+                  }())),
+              const SizedBox(height: 16),
 
-            const SizedBox(height: 10),
+              // ── Meal type chips ─────────────────────────────────────
+              // CN-11 · past 1.3× they wrap: the strip was a fixed 36 high.
+              if (large)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Wrap(spacing: 8, runSpacing: 8,
+                    children: [for (final m in _meals) mealChip(m)]))
+              else
+                // M17 · UX-51: at exactly 1.3x the strip was still a fixed
+                // 36 and cut the chip words off; it now grows with them.
+                ChipStrip(
+                  base: 36,
+                  style: const TextStyle(
+                    fontSize: 13, fontWeight: FontWeight.w600),
+                  padding: 17,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    itemCount: _meals.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (_, i) => mealChip(_meals[i]))),
+              const SizedBox(height: 14),
 
-            if (_searchingOnline && _inputMode == 'manual')
-              const Padding(
-                padding: EdgeInsets.only(bottom: 8, left: 20, right: 20),
-                child: Row(children: [
-                  SizedBox(width: 12, height: 12,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFA855F7))),
-                  SizedBox(width: 8),
-                  Text('Searching food database…',
-                    style: TextStyle(color: Color(0xFF888898), fontSize: 12)),
-                ])),
+              // ── Search bar ──────────────────────────────────────────
+              if (_inputMode == 'manual')
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.04),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: _brand.withValues(alpha: 0.5), width: 1.2)),
+                    child: TextField(
+                      controller: _searchCtrl,
+                      style: const TextStyle(color: _white, fontSize: 15),
+                      decoration: InputDecoration(
+                        hintText: 'Search foods',
+                        hintStyle: TextStyle(
+                          color: _grey.withValues(alpha: 0.45), fontSize: 15),
+                        prefixIcon: Icon(Icons.search,
+                          color: _grey.withValues(alpha: 0.5), size: 22),
+                        border: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 14)),
+                      onTapOutside: (_) =>
+                        FocusScope.of(context).unfocus()))),
 
-            // ── Body ────────────────────────────────────────────────
-            Expanded(
-              child: _inputMode == 'barcode'
-                ? _incomplete != null
-                  ? _IncompleteProduct(
-                      name: _incomplete!.known.name,
-                      missing: _incomplete!.missing,
-                      onManual: () =>
-                          _showAddCustomSheet(scanned: _incomplete?.known),
-                      // A new scanner: the one before waits for its meal.
-                      onScanAgain: () => setState(() => _incomplete = null))
-                  : BarcodeScanView(onFound: _logFromBarcode)
-                : _inputMode == 'ai_scan'
-                ? AiScanView(
-                    onAccept: _logFromScan,
-                    // FIT-020 names the save button after the meal chip the
-                    // client selected, and offers a way back to search.
-                    mealType: _label(_mealType),
-                    onSearchInstead: () => setState(() => _inputMode = 'manual'))
-                : _selected != null
-                ? _FoodDetail(
-                    key: ValueKey(_selected!.name),
-                    food:   _selected!,
-                    saving: _saving,
-                    onLog:  (s) => _logFood(_selected!, s),
-                    onBack: () => setState(() => _selected = null))
-                : ListView.builder(
-                    controller: scroll,
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-                    itemCount: _filtered.length + 1,
-                    itemBuilder: (_, i) {
-                      if (i == _filtered.length) {
-                        return _AddCustomRow(
-                          query: _searchCtrl.text,
-                          onTap: _showAddCustomSheet);
-                      }
-                      final f = _filtered[i];
-                      return _FoodRow(
-                        food: f,
-                        logged: _logged.contains(f.name),
-                        onSelect: () => setState(() => _selected = f),
-                        onQuickAdd: () => _logFood(f, 1.0));
-                    })),
-          ])),
+              const SizedBox(height: 10),
+
+              if (_searchingOnline && _inputMode == 'manual')
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8, left: 20, right: 20),
+                  child: Row(children: [
+                    SizedBox(width: 12, height: 12,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFA855F7))),
+                    SizedBox(width: 8),
+                    // M17 · UX-42: it overflowed on a 320 dp phone and from
+                    // 1.3x; it takes the rest of the line and wraps.
+                    Expanded(
+                      child: Text('Searching food database…',
+                        style: TextStyle(color: Color(0xFF888898), fontSize: 12))),
+                  ])),
+              if (!_searchingOnline && _searchFailed != null &&
+                  _inputMode == 'manual')
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8, left: 20, right: 20),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Row(children: [
+                      const Icon(Icons.cloud_off_rounded,
+                          size: 14, color: Color(0xFFFFB4AB)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(_searchFailed!,
+                            style: const TextStyle(
+                                color: Color(0xFFFFB4AB), fontSize: 12))),
+                    ]))),
+
+              // ── Body ────────────────────────────────────────────────
+            ]);
+            // Mission 17 · CN-11 · past 1.3× the part above the list, scan or
+            // food detail is held to 45% of the sheet and scrolls within it:
+            // grown with the text it left the list no room at all (a food on
+            // a 320 dp phone at 1.3× could not be reached).
+            return Column(children: [
+              const SizedBox(height: 12),
+              if (large)
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: box.maxHeight * 0.45),
+                  child: SingleChildScrollView(child: top))
+              else
+                top,
+              Expanded(
+                child: _inputMode == 'barcode'
+                  ? _incomplete != null
+                    ? _IncompleteProduct(
+                        name: _incomplete!.known.name,
+                        missing: _incomplete!.missing,
+                        onManual: () =>
+                            _showAddCustomSheet(scanned: _incomplete?.known),
+                        // A new scanner: the one before waits for its meal.
+                        onScanAgain: () => setState(() => _incomplete = null))
+                    : BarcodeScanView(onFound: _logFromBarcode)
+                  : _inputMode == 'ai_scan'
+                  ? AiScanView(
+                      onAccept: _logFromScan,
+                      // FIT-020 names the save button after the meal chip the
+                      // client selected, and offers a way back to search.
+                      mealType: _label(_mealType),
+                      onSearchInstead: () => setState(() => _inputMode = 'manual'))
+                  : _selected != null
+                  ? _FoodDetail(
+                      key: ValueKey(_selected!.name),
+                      food:   _selected!,
+                      saving: _saving,
+                      onLog:  (s) => _logFood(_selected!, s),
+                      onBack: () => setState(() => _selected = null))
+                  : ListView.builder(
+                      controller: scroll,
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                      itemCount: _filtered.length + 1,
+                      itemBuilder: (_, i) {
+                        if (i == _filtered.length) {
+                          return _AddCustomRow(
+                            query: _searchCtrl.text,
+                            onTap: () => _showAddCustomSheet(
+                                name: _searchCtrl.text.trim()));
+                        }
+                        final f = _filtered[i];
+                        return _FoodRow(
+                          food: f,
+                          logged: _logged.contains(f.name),
+                          // M18 · CL-1: one with an unknown value is
+                          // completed first, as a scanned product is.
+                          onSelect: () => _unknownValues(f)
+                              ? _showAddCustomSheet(scanned: f)
+                              : setState(() => _selected = f),
+                          onQuickAdd: () => _logFood(f, 1.0));
+                      })),
+            ]);
+          })),
       ])));
 }
 
 // ── A scanned product that does not give all its values ────────────────────
+/// Text is scaled past 1.3×: side-by-side pieces go under one another instead
+/// of being squeezed or clipped (CN-11; as Activity's and Directory's,
+/// P0-FL-58).
+bool _largeText(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(12) > 12 * 1.3;
+
+/// How wide [text] is on one line, as it will be drawn (style and scale).
+/// As Home's (UX-1).
+double _lineWidth(BuildContext context, String text, TextStyle style) {
+  final p = TextPainter(
+    // bodyMedium: what a Scaffold's Text inherits.
+    text: TextSpan(text: text,
+      style: Theme.of(context).textTheme.bodyMedium?.merge(style) ?? style),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context))..layout();
+  final w = p.width;
+  p.dispose();
+  return w;
+}
+
 class _IncompleteProduct extends StatelessWidget {
   final String name, missing;
   final VoidCallback onManual, onScanAgain;
@@ -1292,6 +1522,19 @@ class _IncompleteProduct extends StatelessWidget {
     ]));
 }
 
+/// The date strip's days, oldest first, ending on [now]'s date: [span] days
+/// back, then today. M18 · CL-2: by calendar date: a 24 h step back across a
+/// spring DST change landed on 23:00 the date before (one date twice, one
+/// skipped).
+@visibleForTesting
+List<DateTime> mealStripDays(DateTime now, int span) => List.generate(
+    span + 1, (i) => DateTime(now.year, now.month, now.day - (span - i)));
+
+/// M18 · CL-1: a food with a value its source does not give (NaN: search
+/// and the cache keep it unknown, as the barcode path does, P0-FL-61).
+bool _unknownValues(Food f) =>
+    f.calories.isNaN || f.protein.isNaN || f.carbs.isNaN || f.fat.isNaN;
+
 // ── Food list row ──────────────────────────────────────────────────────────
 class _FoodRow extends StatelessWidget {
   final Food food;
@@ -1318,46 +1561,67 @@ class _FoodRow extends StatelessWidget {
             behavior: HitTestBehavior.opaque,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
-              child: Row(children: [
-                Container(
-                  width: 46, height: 46,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: logged
-                      ? _brand.withValues(alpha: 0.3)
-                      : _brand.withValues(alpha: 0.18)),
-                  alignment: Alignment.center,
-                  child: logged
-                    ? const Icon(Icons.check, color: _brand, size: 20)
-                    : Text(food.name[0],
-                        style: const TextStyle(color: _brand,
-                          fontSize: 18, fontWeight: FontWeight.w800))),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(food.name,
-                        style: const TextStyle(color: _white,
-                          fontSize: 16, fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 2),
-                      Text('${food.brand} · '
-                          '${food.servingSize.toInt()}${food.servingUnit}',
-                        style: TextStyle(
-                          color: _grey.withValues(alpha: 0.6), fontSize: 12)),
-                    ])),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text('${food.calories.toInt()} kcal',
-                      style: const TextStyle(color: _brand,
-                        fontSize: 14, fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 2),
-                    Text('P: ${food.protein.toInt()}g',
-                      style: TextStyle(
-                        color: _grey.withValues(alpha: 0.6), fontSize: 12)),
-                  ]),
-              ])))),
+              child: LayoutBuilder(builder: (context, box) {
+                const kcalStyle = TextStyle(color: _brand,
+                  fontSize: 14, fontWeight: FontWeight.w700);
+                // M18 · CL-1: a value the database does not give is "—"
+                // (it was 0; and NaN.toInt() throws).
+                final kcalText = food.calories.isNaN
+                    ? '— kcal' : '${food.calories.round()} kcal';
+                final protText = food.protein.isNaN
+                    ? 'P: —' : 'P: ${food.protein.round()}g';
+                final kcal = Text(kcalText, style: kcalStyle);
+                final prot = Text(protText,
+                  style: TextStyle(
+                    color: _grey.withValues(alpha: 0.6), fontSize: 12));
+                // Mission 17 · CN-11 · kcal and protein go under the name past
+                // 1.3×, or where they would leave it less than 96: beside it they
+                // squeezed a long name to a letter a line (24 px at 320 dp).
+                final figures = max(
+                  _lineWidth(context, kcalText, kcalStyle),
+                  _lineWidth(context, protText, const TextStyle(fontSize: 12)));
+                final stacked = _largeText(context) ||
+                    box.maxWidth - 46 - 12 - figures < 96;
+                return Row(children: [
+                  Container(
+                    width: 46, height: 46,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: logged
+                        ? _brand.withValues(alpha: 0.3)
+                        : _brand.withValues(alpha: 0.18)),
+                    alignment: Alignment.center,
+                    child: logged
+                      ? const Icon(Icons.check, color: _brand, size: 20)
+                      : Text(food.name[0],
+                          style: const TextStyle(color: _brand,
+                            fontSize: 18, fontWeight: FontWeight.w800))),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(food.name,
+                          style: const TextStyle(color: _white,
+                            fontSize: 16, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 2),
+                        Text('${food.brand} · '
+                            '${food.servingSize.toInt()}${food.servingUnit}',
+                          style: TextStyle(
+                            color: _grey.withValues(alpha: 0.6), fontSize: 12)),
+                        if (stacked) ...[
+                          const SizedBox(height: 4),
+                          Wrap(spacing: 10, runSpacing: 2,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [kcal, prot]),
+                        ],
+                      ])),
+                  if (!stacked)
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [kcal, const SizedBox(height: 2), prot]),
+                ]);
+              })))),
         GestureDetector(
           onTap: onQuickAdd,
           behavior: HitTestBehavior.opaque,
@@ -1392,10 +1656,11 @@ class _AddCustomRow extends StatelessWidget {
         Icon(Icons.add_circle_outline,
           color: _brand.withValues(alpha: 0.7), size: 20),
         const SizedBox(width: 8),
-        Text(
+        // CN-11 · wraps (a long query, or large text, overflowed the row).
+        Flexible(child: Text(
           query.isEmpty ? 'Add custom food' : 'Add "$query" manually',
           style: TextStyle(color: _brand.withValues(alpha: 0.8),
-            fontSize: 14, fontWeight: FontWeight.w600)),
+            fontSize: 14, fontWeight: FontWeight.w600))),
       ])));
 }
 
@@ -1417,10 +1682,10 @@ class _FoodDetailState extends State<_FoodDetail> {
   @override
   Widget build(BuildContext context) {
     final f    = widget.food;
-    final cal  = (f.calories * _servings).toInt();
-    final prot = (f.protein  * _servings).toInt();
-    final carb = (f.carbs    * _servings).toInt();
-    final fat  = (f.fat      * _servings).toInt();
+    final cal  = (f.calories * _servings).round();
+    final prot = (f.protein  * _servings).round();
+    final carb = (f.carbs    * _servings).round();
+    final fat  = (f.fat      * _servings).round();
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
@@ -1430,7 +1695,10 @@ class _FoodDetailState extends State<_FoodDetail> {
 
           // ── Header ────────────────────────────────────────────────
           Row(children: [
-            GestureDetector(
+            // M17 · UX-56: "Back", the design's word for this control (as
+            // A-G8's other back arrows); it was an unnamed 30 dp icon.
+            NamedIconButton(
+              label: 'Back',
               onTap: widget.onBack,
               child: const Icon(Icons.chevron_left, color: _grey, size: 30)),
             Expanded(
@@ -1438,7 +1706,8 @@ class _FoodDetailState extends State<_FoodDetail> {
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: _white, fontSize: 20,
                   fontWeight: FontWeight.w700))),
-            const SizedBox(width: 30),
+            // As wide as Back's 44 dp target, so the name stays centred.
+            const SizedBox(width: 44),
           ]),
           const SizedBox(height: 14),
 
@@ -1475,17 +1744,27 @@ class _FoodDetailState extends State<_FoodDetail> {
               borderRadius: BorderRadius.circular(18),
               border: Border.all(color: Colors.white.withValues(alpha: 0.09))),
             child: Column(children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text('Servings (${f.servingSize.toInt()}${f.servingUnit})',
-                    style: const TextStyle(color: _white, fontSize: 16,
-                      fontWeight: FontWeight.w700)),
-                  Text(_servings.toStringAsFixed(1),
-                    style: const TextStyle(
-                      color: Color(0xFFC4B5FD), fontSize: 30,
-                      fontWeight: FontWeight.w700)),
-                ]),
+              () {
+                final label = Text('Servings (${f.servingSize.toInt()}${f.servingUnit})',
+                  style: const TextStyle(color: _white, fontSize: 16,
+                    fontWeight: FontWeight.w700));
+                final count = Text(_servings.toStringAsFixed(1),
+                  style: const TextStyle(
+                    color: Color(0xFFC4B5FD), fontSize: 30,
+                    fontWeight: FontWeight.w700));
+                // CN-11 · the label wraps beside the count; past 1.3× the
+                // count goes under it (at 3× it alone was wider than the card).
+                return _largeText(context)
+                    ? Column(crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [label, count])
+                    : Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Flexible(child: label),
+                          const SizedBox(width: 12),
+                          count,
+                        ]);
+              }(),
               SliderTheme(
                 data: SliderTheme.of(context).copyWith(
                   trackHeight: 5,
@@ -1498,6 +1777,10 @@ class _FoodDetailState extends State<_FoodDetail> {
                   showValueIndicator: ShowValueIndicator.never),
                 child: Slider(
                   value: _servings, min: 0.5, max: 5, divisions: 9,
+                  // M26 · W4 · EA-I4-09: says the figure drawn beside it
+                  // ("1.0"), not a percentage of the track; no word is added
+                  // to it (§F #24).
+                  semanticFormatterCallback: (v) => v.toStringAsFixed(1),
                   onChanged: (v) => setState(() => _servings = v))),
             ])),
           const SizedBox(height: 20),
@@ -1505,8 +1788,13 @@ class _FoodDetailState extends State<_FoodDetail> {
           // ── Log button ────────────────────────────────────────────
           GestureDetector(
             onTap: widget.saving ? null : () => widget.onLog(_servings),
+            // M17 · UX-51: at least 58 high, and taller when a long food
+            // name wraps (a fixed 58 cut it off, at 1x on a 320 dp phone).
+            // At most two lines, then "…" (a screen reader still reads it
+            // whole): unlimited, it outgrew the screen at 3x.
             child: Container(
-              height: 58,
+              constraints: const BoxConstraints(minHeight: 58),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 gradient: widget.saving
@@ -1523,6 +1811,9 @@ class _FoodDetailState extends State<_FoodDetail> {
                     child: CircularProgressIndicator(
                       color: _white, strokeWidth: 2.5))
                 : Text('Log ${f.name}',
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(color: _white, fontSize: 17,
                       fontWeight: FontWeight.w800)))),
         ]));
@@ -1555,14 +1846,21 @@ class _CustomFoodSheet extends StatefulWidget {
   /// asked for. Left empty they would be saved as 0.
   final Food? scanned;
   final void Function(Food) onSaved;
+
+  /// The name to start from (a new food only; a scanned one has its own).
+  final String? name;
   const _CustomFoodSheet(
-    {required this.mealType, required this.onSaved, this.scanned});
+    {required this.mealType, required this.onSaved, this.scanned, this.name});
   @override
   State<_CustomFoodSheet> createState() => _CustomFoodSheetState();
 }
 
 class _CustomFoodSheetState extends State<_CustomFoodSheet> {
-  late final _name     = TextEditingController(text: widget.scanned?.name);
+  late final _name     =
+      TextEditingController(text: widget.scanned?.name ?? widget.name);
+
+  /// M17 · CN-3 · a blank name: "Add to List" did nothing and said nothing.
+  bool _nameMissing = false;
   late final _cal      = _value(widget.scanned?.calories);
   late final _protein  = _value(widget.scanned?.protein);
   late final _carbs    = _value(widget.scanned?.carbs);
@@ -1572,10 +1870,17 @@ class _CustomFoodSheetState extends State<_CustomFoodSheet> {
   /// What is still to be entered for a scanned product.
   String? _asked;
 
+  /// Why a value typed cannot be saved, one line a field (`numberInputProblem`).
+  List<String> _problems = const [];
+
+  /// A scanned value as a member could type it (at most two decimals), so it
+  /// reads back as what is shown — not "1.6666666666666667", refused.
   static TextEditingController _value(double? v) => TextEditingController(
       text: v == null || v.isNaN
           ? ''
-          : v == v.roundToDouble() ? '${v.toInt()}' : '$v');
+          : v == v.roundToDouble()
+              ? '${v.toInt()}'
+              : v.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), ''));
 
   @override
   void dispose() {
@@ -1587,34 +1892,51 @@ class _CustomFoodSheetState extends State<_CustomFoodSheet> {
 
   void _save() {
     final n = _name.text.trim();
+    setState(() => _nameMissing = n.isEmpty);
     if (n.isEmpty) return;
-    // NaN and Infinity parse, and are not an amount: asked for in any food.
+    // Blank: asked for in a scanned food, 0 in a new one. NaN and Infinity
+    // parse, and are not an amount: asked for in any food.
     bool missing(TextEditingController field) {
-      final v = double.tryParse(field.text.trim());
-      return v == null ? widget.scanned != null : !v.isFinite;
+      final t = field.text.trim();
+      if (t.isEmpty) return widget.scanned != null;
+      final v = double.tryParse(t);
+      return v != null && !v.isFinite;
     }
 
+    const fields = ['calories', 'protein', 'carbs', 'fat'];
+    final controllers = [_cal, _protein, _carbs, _fat];
     final asked = [
-      for (final (field, label) in [
-        (_cal, 'calories'), (_protein, 'protein'),
-        (_carbs, 'carbs'), (_fat, 'fat'),
-      ])
-        if (missing(field)) label,
+      for (var i = 0; i < fields.length; i++)
+        if (missing(controllers[i])) fields[i],
     ];
-    setState(() => _asked = asked.isEmpty ? null : asked.join(', '));
-    if (asked.isNotEmpty) return;
-    final serving = double.tryParse(_serving.text);
+    // Anything else typed that is not a number ("1,200", "-5", "abc", "12,")
+    // was saved as 0 (or as the negative): said, quoted, and not saved.
+    final problems = [
+      for (var i = 0; i < fields.length; i++)
+        if (!asked.contains(fields[i]))
+          numberInputProblem(controllers[i].text, what: fields[i]),
+    ].whereType<String>().toList();
+    setState(() {
+      _asked = asked.isEmpty ? null : asked.join(', ');
+      _problems = problems;
+    });
+    if (asked.isNotEmpty || problems.isNotEmpty) return;
+    double amount(TextEditingController field) =>
+        parseDecimalInput(field.text) ?? 0; // blank: 0
+    // A comma decimal is read here too. What cannot be read is still 100, as
+    // before (barcode_missing_values_test pins it).
+    final serving = parseDecimalInput(_serving.text);
     final food = Food(
       id:          'custom_${DateTime.now().millisecondsSinceEpoch}',
       name:        n,
       brand:       'Custom',
-      calories:    double.tryParse(_cal.text)     ?? 0,
-      protein:     double.tryParse(_protein.text) ?? 0,
-      carbs:       double.tryParse(_carbs.text)   ?? 0,
-      fat:         double.tryParse(_fat.text)      ?? 0,
+      calories:    amount(_cal),
+      protein:     amount(_protein),
+      carbs:       amount(_carbs),
+      fat:         amount(_fat),
       fiber:       0,
       sugar:       0,
-      servingSize: serving != null && serving.isFinite ? serving : 100,
+      servingSize: serving ?? 100,
       servingUnit: 'g');
     widget.onSaved(food);
     // Only itself: gone with its member, the route under it is not it.
@@ -1639,19 +1961,28 @@ class _CustomFoodSheetState extends State<_CustomFoodSheet> {
         _CustomField(_name,    'Food name',     TextInputType.text),
         const SizedBox(height: 10),
         Row(children: [
-          Expanded(child: _CustomField(_cal,     'Calories',  TextInputType.number)),
+          Expanded(child: _CustomField(_cal,     'Calories',  decimalKeyboard)),
           const SizedBox(width: 10),
-          Expanded(child: _CustomField(_serving, 'Serving (g)', TextInputType.number)),
+          Expanded(child: _CustomField(_serving, 'Serving (g)', decimalKeyboard)),
         ]),
         const SizedBox(height: 10),
         Row(children: [
-          Expanded(child: _CustomField(_protein, 'Protein (g)', TextInputType.number)),
+          Expanded(child: _CustomField(_protein, 'Protein (g)', decimalKeyboard)),
           const SizedBox(width: 10),
-          Expanded(child: _CustomField(_carbs,   'Carbs (g)',   TextInputType.number)),
+          Expanded(child: _CustomField(_carbs,   'Carbs (g)',   decimalKeyboard)),
           const SizedBox(width: 10),
-          Expanded(child: _CustomField(_fat,     'Fat (g)',     TextInputType.number)),
+          Expanded(child: _CustomField(_fat,     'Fat (g)',     decimalKeyboard)),
         ]),
         const SizedBox(height: 20),
+        if (_nameMissing) ...[
+          Semantics(
+            liveRegion: true,
+            container: true,
+            child: const Text('Enter the food name.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Color(0xFFFFB4AB), fontSize: 13))),
+          const SizedBox(height: 12),
+        ],
         if (_asked != null) ...[
           Semantics(
             liveRegion: true,
@@ -1661,7 +1992,17 @@ class _CustomFoodSheetState extends State<_CustomFoodSheet> {
               style: const TextStyle(color: Color(0xFFFFB4AB), fontSize: 13))),
           const SizedBox(height: 12),
         ],
-        GestureDetector(
+        for (final problem in _problems) ...[
+          Semantics(
+            liveRegion: true,
+            container: true,
+            child: Text(problem,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Color(0xFFFFB4AB), fontSize: 13))),
+          const SizedBox(height: 12),
+        ],
+        // M19 · NP-11: a button.
+        MergeSemantics(child: Semantics(button: true, child: GestureDetector(
           onTap: _save,
           child: Container(
             height: 54, alignment: Alignment.center,
@@ -1671,7 +2012,7 @@ class _CustomFoodSheetState extends State<_CustomFoodSheet> {
               borderRadius: BorderRadius.circular(14)),
             child: const Text('Add to List',
               style: TextStyle(color: _white, fontSize: 16,
-                fontWeight: FontWeight.w700)))),
+                fontWeight: FontWeight.w700)))))),
       ]));
   }
 }

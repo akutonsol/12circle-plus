@@ -60,8 +60,9 @@ class ReactionPicker extends StatelessWidget {
             behavior: HitTestBehavior.opaque,
             child: Container(
               key: ValueKey('reaction-${t.name}'),
+              // M17 · UX-15: no `alignment` — with it a chip filled the whole
+              // width the Wrap gave it, so the five stood one per row.
               constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
-              alignment: Alignment.center,
               padding: const EdgeInsets.symmetric(horizontal: 10),
               decoration: BoxDecoration(
                 color: isMine
@@ -76,6 +77,7 @@ class ReactionPicker extends StatelessWidget {
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Text(_emoji[t]!, style: const TextStyle(fontSize: 14)),
                   if (count > 0) ...[

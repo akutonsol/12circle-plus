@@ -561,7 +561,12 @@ void main() {
       expect(text.contains('user_profiles.name.set'), isTrue, reason: text);
       expect(text.contains('admin_action'), isTrue, reason: text);
       expect(text.contains('success'), isTrue, reason: text);
-      expect(text.contains('10:41'), isTrue, reason: text);
+      // M18 · AW-11: the tail shows the operator's own clock (C-APP-10), so the
+      // fixture's 10:41Z is expected as its local time — exact in any zone.
+      final local = DateTime.utc(2026, 10, 7, 10, 41).toLocal();
+      final hhmm = '${local.hour.toString().padLeft(2, '0')}:'
+          '${local.minute.toString().padLeft(2, '0')}';
+      expect(text.contains(hhmm), isTrue, reason: text);
       // Neither the raw actor id nor the pseudonym may reach the screen.
       expect(text.contains('00000000-0000-4000-8000-0000000000aa'), isFalse,
           reason: 'the actor id reached the tail: $text');

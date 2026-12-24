@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -21,7 +22,9 @@ import '../domain/workout_provider.dart';
 import '../../coach/domain/coach_name.dart';
 import '../../coach/domain/coach_provider.dart';
 import '../data/workout_session_store.dart';
+import '../domain/workout_day.dart' show sessionStartedAgo;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/widgets/spread_wrap.dart';
 
 /// The palette moved to `train_palette.dart` so `WeekRowTile` could be
 /// extracted without copying it into a 21st per-screen private palette.
@@ -109,12 +112,14 @@ class _TrainHubScreenState extends ConsumerState<TrainHubScreen> {
                 ref.watch(currentUserProvider))
             ?.role ==
         'coach';
-    final mode              = ref.watch(coachingModeProvider);
     // "My Program" origin differs by mode — only coach-guided is coach-assigned.
-    final programSub = switch (mode) {
+    // M18 AW-5: by the mode as READ ('…' / '—' while unknown, not "Your plan").
+    final modeRead = ref.watch(coachingModeNotifierProvider);
+    final programSub = switch (ref.watch(knownCoachingModeProvider)) {
       CoachingMode.coachGuided => 'Coach assigned',
       CoachingMode.aiGuided    => 'AI generated',
       CoachingMode.selfGuided  => 'Your plan',
+      null                     => coachingModeLabel(modeRead),
     };
 
     final allExercises = _exerciseService.getAllExercises();
@@ -186,15 +191,19 @@ class _TrainHubScreenState extends ConsumerState<TrainHubScreen> {
             }),
 
             // ── Header ──────────────────────────────────────────────────────
+            // M17 · UX-16: the buttons go under the title when both do not
+            // fit (a Row: it overflowed from 1.3× on 320 dp).
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              child: SpreadWrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 8,
                 children: [
                   const Text('TRAIN',
                     style: TextStyle(color: _C.onSurface, fontSize: 32,
                       fontWeight: FontWeight.w900, letterSpacing: -1)),
-                  Row(children: [
+                  Row(mainAxisSize: MainAxisSize.min, children: [
                     _IconBtn(
                       icon: Icons.history_rounded,
                       onTap: () => context.push('/workout-history'),
@@ -234,7 +243,6 @@ class _TrainHubScreenState extends ConsumerState<TrainHubScreen> {
                 final title = session.workoutTitle.isNotEmpty
                     ? session.workoutTitle
                     : 'Workout';
-                final elapsed = DateTime.now().difference(session.startedAt);
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
                   child: GestureDetector(
@@ -266,7 +274,7 @@ class _TrainHubScreenState extends ConsumerState<TrainHubScreen> {
                           Text(title,
                             style: const TextStyle(color: _C.onSurface, fontSize: 16,
                               fontWeight: FontWeight.w700)),
-                          Text(_formatElapsed(elapsed),
+                          Text(sessionStartedAgo(session.startedAt),
                             style: TextStyle(
                               color: _C.onSurfaceVar.withValues(alpha: 0.6), fontSize: 12)),
                         ])),
@@ -309,7 +317,9 @@ class _TrainHubScreenState extends ConsumerState<TrainHubScreen> {
                   icon: Icons.check_circle_outline_rounded,
                   iconColor: _C.primaryContainer,
                   value: completionAsync.when(
-                    data: (v) => '${(v * 100).toStringAsFixed(0)}%',
+                    // M18 · CL-3: nothing to rate is "—", not "0%".
+                    data: (v) =>
+                        v == null ? '—' : '${(v * 100).toStringAsFixed(0)}%',
                     loading: () => '—', error: (_, __) => '—')),
               ])),
             const SizedBox(height: 24),
@@ -423,7 +433,8 @@ class _TrainHubScreenState extends ConsumerState<TrainHubScreen> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Container(
-                height: 50,
+                // Mission 17 · UX-50: a fixed size cut the text off at large text; it grows with it.
+                constraints: const BoxConstraints(minHeight: 50),
                 decoration: BoxDecoration(
                   color: _C.surfaceContainerHigh.withValues(alpha: 0.4),
                   borderRadius: BorderRadius.circular(14),
@@ -446,8 +457,28 @@ class _TrainHubScreenState extends ConsumerState<TrainHubScreen> {
             const SizedBox(height: 20),
 
             // ── Category tabs ────────────────────────────────────────────────
-            SizedBox(
-              height: 72,
+            // M17 · UX-16: each tile is 72 dp, or its label's size when that
+            // is larger (a fixed 72 dp square overflowed from 2×), and the
+            // label is whole (it was cut to five letters: "SHOUL"). Each is a
+            // button that says whether it is selected.
+            Builder(builder: (context) {
+              const labelStyle = TextStyle(fontSize: 8, fontWeight: FontWeight.w700, letterSpacing: 1);
+              final scaler = MediaQuery.textScalerOf(context);
+              var labelW = 0.0, labelH = 0.0;
+              for (final cat in _muscleCategories) {
+                final p = TextPainter(
+                    text: TextSpan(text: cat.$1,
+                        style: DefaultTextStyle.of(context).style.merge(labelStyle)),
+                    textDirection: TextDirection.ltr,
+                    textScaler: scaler)
+                  ..layout();
+                labelW = math.max(labelW, p.width);
+                labelH = math.max(labelH, p.height);
+                p.dispose();
+              }
+              final tile = Size(math.max(72, labelW + 16), math.max(72, 22 + 4 + labelH + 20));
+              return SizedBox(
+              height: tile.height,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -456,11 +487,15 @@ class _TrainHubScreenState extends ConsumerState<TrainHubScreen> {
                 itemBuilder: (_, i) {
                   final active = i == _selectedCategory;
                   final cat = _muscleCategories[i];
-                  return GestureDetector(
+                  return MergeSemantics(
+                    child: Semantics(
+                    button: true,
+                    selected: active,
+                    child: GestureDetector(
                     onTap: () => setState(() => _selectedCategory = i),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 250),
-                      width: 72,
+                      width: tile.width,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(16),
                         color: active
@@ -479,21 +514,27 @@ class _TrainHubScreenState extends ConsumerState<TrainHubScreen> {
                         Icon(cat.$2,
                           color: active ? _C.primary : _C.onSurfaceVar, size: 22),
                         const SizedBox(height: 4),
-                        Text(cat.$1.length > 6 ? cat.$1.substring(0, 5) : cat.$1,
-                          style: TextStyle(
+                        Text(cat.$1,
+                          maxLines: 1,
+                          softWrap: false,
+                          style: labelStyle.copyWith(
                             color: active ? _C.primary : _C.onSurfaceVar,
-                            fontSize: 8,
-                            fontWeight: active ? FontWeight.w700 : FontWeight.w400,
-                            letterSpacing: 1)),
-                      ])));
-                })),
+                            fontWeight: active ? FontWeight.w700 : FontWeight.w400)),
+                      ])))));
+                }));
+            }),
             const SizedBox(height: 24),
 
             // ── Exercise header ──────────────────────────────────────────────
+            // M17 · UX-16: BROWSE ALL goes under the heading when both do not
+            // fit (a Row: it overflowed, at 1× on a 390 dp phone in the test
+            // font).
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              child: SpreadWrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 6,
                 children: [
                   Text(catLabel == 'ALL' ? 'ALL EXERCISES' : catLabel,
                     style: const TextStyle(color: _C.onSurface, fontSize: 20,
@@ -553,13 +594,6 @@ class _TrainHubScreenState extends ConsumerState<TrainHubScreen> {
     context.go('/active-workout');
   }
 
-  String _formatElapsed(Duration d) {
-    final h = d.inHours;
-    final m = d.inMinutes % 60;
-    if (h > 0) return 'Started ${h}h ${m}m ago';
-    if (m > 0) return 'Started ${m}m ago';
-    return 'Just started';
-  }
 }
 
 // ── Stat Card ─────────────────────────────────────────────────────────────────
@@ -707,21 +741,21 @@ class _ExerciseHeroCard extends StatelessWidget {
                   style: const TextStyle(color: Colors.white, fontSize: 26,
                     fontWeight: FontWeight.w800, height: 1.1, letterSpacing: -0.5)),
                 const SizedBox(height: 6),
-                Row(children: [
-                  Icon(Icons.adjust, color: _C.primary, size: 14),
-                  const SizedBox(width: 4),
-                  Text(exercise.muscleGroup.toUpperCase(),
-                    style: const TextStyle(color: _C.onSurfaceVar, fontSize: 10,
-                      fontWeight: FontWeight.w600, letterSpacing: 1)),
-                  const SizedBox(width: 8),
-                  Container(width: 3, height: 3,
-                    decoration: BoxDecoration(shape: BoxShape.circle,
-                      color: Colors.white.withValues(alpha: 0.3))),
-                  const SizedBox(width: 8),
-                  Text(exercise.equipment.toUpperCase(),
-                    style: const TextStyle(color: _C.onSurfaceVar, fontSize: 10,
-                      fontWeight: FontWeight.w600, letterSpacing: 1)),
-                ]),
+                // M17 · UX-16: one line that wraps (a Row of unbounded texts
+                // overflowed from 1.3×).
+                Text.rich(
+                  TextSpan(children: [
+                    const WidgetSpan(
+                      alignment: PlaceholderAlignment.middle,
+                      child: Padding(
+                        padding: EdgeInsets.only(right: 4),
+                        child: Icon(Icons.adjust, color: _C.primary, size: 14))),
+                    TextSpan(text: exercise.muscleGroup.toUpperCase()),
+                    const TextSpan(text: '  ·  '),
+                    TextSpan(text: exercise.equipment.toUpperCase()),
+                  ]),
+                  style: const TextStyle(color: _C.onSurfaceVar, fontSize: 10,
+                    fontWeight: FontWeight.w600, letterSpacing: 1)),
               ])),
               const SizedBox(width: 16),
               Container(
@@ -791,8 +825,11 @@ class _IconBtn extends StatelessWidget {
   /// Tooltip nor the semantics tree and both call sites were unlabelled
   /// controls. Tooltip carries the message into semantics as well, so wiring
   /// the existing parameter labels them without inventing any copy.
+  /// M18 · 5.2: and a button, so a screen reader says so.
   @override
-  Widget build(BuildContext context) => Tooltip(
+  Widget build(BuildContext context) => MergeSemantics(child: Semantics(
+    button: true,
+    child: Tooltip(
     message: tooltip,
     child: GestureDetector(
       onTap: onTap,
@@ -802,7 +839,7 @@ class _IconBtn extends StatelessWidget {
           color: _C.glassCard,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(color: Colors.white.withValues(alpha: 0.08))),
-        child: Icon(icon, color: _C.onSurfaceVar, size: 20))));
+        child: Icon(icon, color: _C.onSurfaceVar, size: 20))))));
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1135,15 +1172,22 @@ class _TodayHeroCard extends ConsumerWidget {
                 Semantics(
                   button: true,
                   child: GestureDetector(
-                    onTap: () {
-                      // The established identity mechanism — the same one
-                      // workout_list_screen and active_workout_screen use. No
-                      // second identity path is introduced.
-                      if (!selectWorkout(ref, workout, builtFor: builtFor)) return;
+                    onTap: () async {
+                      // A Zone entry point, so it binds an open session's own
+                      // workout (zone_entry.dart): a plain `selectWorkout`
+                      // handed the Zone the PROGRAM's day, and a session the
+                      // client had swapped an exercise in lost the swap and its
+                      // logged sets (M15).
+                      final selected = await selectWorkoutForZone(ref, workout,
+                          builtFor: builtFor);
+                      if (!context.mounted || !selected) return;
                       context.go('/active-workout');
                     },
+                    // Mission 17 · UX-49: a fixed 52 cut the label off once
+                    // it wrapped (1.3x on 320 dp); at least 52, it grows.
                     child: Container(
-                      height: 52, // `fc-btn`
+                      constraints: const BoxConstraints(minHeight: 52), // `fc-btn`
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                       width: double.infinity,
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
@@ -1151,6 +1195,7 @@ class _TodayHeroCard extends ConsumerWidget {
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: const Text('Begin session',
+                          textAlign: TextAlign.center,
                           style: TextStyle(
                               color: Colors.white, fontSize: 15, fontWeight: FontWeight.w500)),
                     ),

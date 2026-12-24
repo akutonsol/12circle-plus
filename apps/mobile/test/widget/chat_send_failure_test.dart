@@ -29,6 +29,9 @@ const _text = 'Hello coach';
 
 class _FakeMessaging extends Fake implements MessagingService {
   String? conversationId = 'conv-1';
+  // M23 · D-08: the service answers a failed coach lookup by throwing; null
+  // now means "no coach" (m23_p3_d08_chat_no_conversation_test.dart).
+  bool conversationFails = false;
   bool sendResult = true;
   final sent = <String>[];
 
@@ -37,7 +40,10 @@ class _FakeMessaging extends Fake implements MessagingService {
   final _stream = StreamController<List<Map<String, dynamic>>>();
 
   @override
-  Future<String?> getOrCreateClientCoachConversation() async => conversationId;
+  Future<String?> getOrCreateClientCoachConversation() async {
+    if (conversationFails) throw StateError('conversation lookup failed');
+    return conversationId;
+  }
 
   @override
   Future<String?> getOrCreateConversationWith(String otherUserId) async =>
@@ -243,7 +249,7 @@ void main() {
 
   testWidgets('no conversation: nothing is sent, the text is kept, and it says so',
       (t) async {
-    final svc = _FakeMessaging()..conversationId = null;
+    final svc = _FakeMessaging()..conversationFails = true;
     await _openChat(t, svc);
     expect(find.text("Couldn't open this conversation"), findsOneWidget);
 

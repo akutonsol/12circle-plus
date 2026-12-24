@@ -323,6 +323,8 @@ void main() {
       await t.tap(find.text('Resolve'));
       await t.pumpAndSettle();
       await t.enterText(find.byType(TextField), 'rotated the key');
+      // M23 · H-14: Record enables as the note is typed, on the next frame.
+      await t.pump();
       await t.tap(find.text('Record'));
       await t.pumpAndSettle();
 
@@ -342,8 +344,10 @@ void main() {
 
     testWidgets('the action meets the 44px touch target RESPONSIVE.md requires', (t) async {
       await _pump(t, withIncident(canUpdate: true));
+      // M24 · M17-ENG5: the action itself (it was a fixed 44 SizedBox, which cut
+      // its label off at large text; now at least 44 and growing with the text).
       final box = t.getSize(find
-          .ancestor(of: find.text('Resolve'), matching: find.byType(SizedBox))
+          .ancestor(of: find.text('Resolve'), matching: find.byType(TextButton))
           .first);
       expect(box.height, AdminDims.sizeControl);
     });

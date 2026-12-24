@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../features/auth/domain/auth_provider.dart';
 import '../../features/notifications/domain/notification_provider.dart';
+import 'named_icon_button.dart';
 
 // ── Palette (matches the new Home design) ──────────────────────────────────────
 const _kMuted = Color(0xFF9A9AA0);
@@ -10,8 +11,14 @@ const _kIconFg = Color(0xFFC9A6FF);
 const _kPink = Color(0xFFFF4D8D);
 const _kDotRing = Color(0xFF0C0911);
 
-String greetingForNow() {
-  final h = DateTime.now().hour;
+// M19 review F-3: the clock greetingForNow reads when it is given no `now`.
+// Tests set it (and put it back); the app never does.
+@visibleForTesting
+DateTime Function() greetingClock = DateTime.now;
+
+// M18 · FT-6: `now` is a seam for tests; the app passes nothing.
+String greetingForNow([DateTime? now]) {
+  final h = (now ?? greetingClock()).hour;
   if (h < 12) return 'Good morning';
   if (h < 17) return 'Good afternoon';
   return 'Good evening';
@@ -112,34 +119,32 @@ class AppTopNavRow extends ConsumerWidget {
       // 42 x 42 — two dp under the floor, on the control that appears in
       // every screen's top bar. The ring keeps its 42 dp look; the hit area
       // is lifted to 44 around it.
-      GestureDetector(
+      // Mission 17 · UX-7 · it had no name: a screen reader announced an
+      // unlabelled image. 'Profile', as the shell's own top bar names it.
+      NamedIconButton(
+        label: 'Profile',
         onTap: () => context.go('/profile'),
-        behavior: HitTestBehavior.opaque,
         child: Container(
-          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-          alignment: Alignment.center,
-          child: Container(
-            width: 42,
-            height: 42,
-            padding: const EdgeInsets.all(2),
-            decoration: const BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xFFB06BFF), Color(0xFFFF4D8D)],
-              ),
+          width: 42,
+          height: 42,
+          padding: const EdgeInsets.all(2),
+          decoration: const BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFFB06BFF), Color(0xFFFF4D8D)],
             ),
-            child: ClipOval(
-              child: avatarUrl.isNotEmpty
-                  ? Image.network(avatarUrl,
-                      fit: BoxFit.cover,
-                      width: 38,
-                      height: 38,
-                      errorBuilder: (_, __, ___) =>
-                          _initialsAvatar(first, last))
-                  : _initialsAvatar(first, last),
-            ),
+          ),
+          child: ClipOval(
+            child: avatarUrl.isNotEmpty
+                ? Image.network(avatarUrl,
+                    fit: BoxFit.cover,
+                    width: 38,
+                    height: 38,
+                    errorBuilder: (_, __, ___) =>
+                        _initialsAvatar(first, last))
+                : _initialsAvatar(first, last),
           ),
         ),
       ),
@@ -203,14 +208,14 @@ class _NavBellState extends ConsumerState<_NavBell> with SignedInUnread {
   }
 }
 
-Widget _initialsAvatar(String first, String last) => Container(
-      width: 38,
-      height: 38,
-      decoration: const BoxDecoration(
-        shape: BoxShape.circle,
-        color: Color(0xFF1A1620),
-      ),
-      alignment: Alignment.center,
+// M17 · UX-52: a CircleAvatar, Flutter's avatar, which keeps its letters at
+// one size so they never escape the circle (in a plain 38 dp circle they
+// were cut off at 3x). The ring keeps its 42 dp: grown with the letters,
+// the top bar covered most of a small phone at 3x. The button is named
+// 'Profile' (UX-7); the letters are not its name.
+Widget _initialsAvatar(String first, String last) => CircleAvatar(
+      radius: 19,
+      backgroundColor: const Color(0xFF1A1620),
       child: Text(initialsFrom(first, last),
           style: const TextStyle(
               color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700)),

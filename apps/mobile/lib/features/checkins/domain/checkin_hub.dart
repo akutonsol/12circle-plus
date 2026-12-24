@@ -204,7 +204,7 @@ List<CheckinAnswer> checkinAnswers(WeeklyCheckin c) {
     // "5 of 7 nights" on the board counts nights; this product stores average
     // hours. Reporting hours as nights would be a different measurement
     // wearing the board's label.
-    out.add((label: 'Sleep', value: '${_trim(hours)} hours average'));
+    out.add((label: 'Sleep', value: '${_trim(hours)} ${_trim(hours) == '1' ? 'hour' : 'hours'} average'));
   }
 
   final stress = scale('stress_level');

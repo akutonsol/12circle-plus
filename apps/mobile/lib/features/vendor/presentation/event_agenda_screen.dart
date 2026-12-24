@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../dashboard/domain/still_reading.dart'
@@ -244,6 +245,10 @@ class _EventAgendaScreenState extends ConsumerState<EventAgendaScreen> {
     if (stoppedFor(owner, origin, what)) return;
     if (!mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
+    // M26 · W2 · M26-TRI-04: taken before the await; the agenda is re-read
+    // for [owner] (refreshForAccount), this page open or not.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final key = _key;
     final svc = ref.read(sessionServiceProvider);
     Object? failure;
     try {
@@ -259,8 +264,12 @@ class _EventAgendaScreenState extends ConsumerState<EventAgendaScreen> {
       failure = e;
     }
     if (stoppedFor(owner, origin, '$what (answered)')) return;
+    // M26 · W2 · M26-TRI-04: in [owner]'s generation NOW (`if (!mounted)`
+    // skipped it after A -> B -> A, while A's new agenda had been read before
+    // this write landed); nothing for another account.
+    refreshForAccount(
+        container, owner, (live) => live.invalidate(eventSessionsProvider(key)));
     if (!mounted) return;
-    ref.invalidate(eventSessionsProvider(_key));
     if (failure != null && messenger != null && messenger.mounted) {
       messenger.showSnackBar(SnackBar(
           content: OwnedText(couldntMessage(what, failure), owner: owner)));

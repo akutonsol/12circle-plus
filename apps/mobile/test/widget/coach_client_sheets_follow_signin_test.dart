@@ -1074,9 +1074,11 @@ void main() {
         final asB = [for (final w in theWrites()) if (w.who == memberB) w];
         expect(asA, isNotEmpty);
         if (name == 'program' || name == 'habits') {
-          // W20, the KNOWN gap (coach_program_service, SEC-R3): the insert that
-          // follows the switch-off goes out as B, stamped A, and RLS refuses
-          // it. Nothing else may.
+          // W20, closed by M25 S2 (X-3, coach_program_service.assignHabits):
+          // the insert that follows the switch-off went out as B, stamped A,
+          // for RLS to refuse. Now nothing goes out as B, as for assignProgram
+          // (its own account check). The loop names what a regression would
+          // send.
           for (final w in asB) {
             expect((w.method, w.path.split('/').last), ('POST', table));
             final row = name == 'habits'
@@ -1084,16 +1086,17 @@ void main() {
                 : w.body;
             expect(row['coach_id'], memberA);
           }
-          expect(asB.length, lessThanOrEqualTo(1));
+          expect(asB, isEmpty, reason: 'M25 X-3: a write went out as B: $asB');
         } else if (name == 'nutrition') {
-          // The same KNOWN gap in the same file: the plan itself is one RPC, as
-          // A, and the client's notice that follows it goes out as B. It names
-          // neither coach. Nothing else may.
+          // Closed by M25 S2 (X-4, coach_program_service.assignNutritionPlan):
+          // the plan itself is one RPC, as A, and the client's notice that
+          // followed it went out as B. Now nothing goes out as B. The loop
+          // names what a regression would send.
           for (final w in asB) {
             expect((w.path.split('/').last, w.body['type']),
                 ('notifications', 'nutrition_assigned'));
           }
-          expect(asB.length, lessThanOrEqualTo(1));
+          expect(asB, isEmpty, reason: 'M25 X-4: a write went out as B: $asB');
         } else {
           expect(asB, isEmpty, reason: 'every write is A\'s: $asB');
         }
@@ -1177,7 +1180,18 @@ void main() {
             what: 'the save');
         await frames(tester, 10);
         expect(theWrites().map((w) => w.who).toSet(), {memberA});
-        final row = theWrites().lastWhere((w) => w.path.endsWith('/$table'));
+        // Mission 15 (W-5): a program is now saved first and the client's
+        // older assignment retired after it (a PATCH {status: replaced}), so
+        // the program's last write is that retire. The row checked is the
+        // insert, as before; that the retire is A's too is the line above.
+        final row = theWrites().lastWhere((w) =>
+            w.path.endsWith('/$table') &&
+            (name != 'program' || w.method == 'POST'));
+        if (name == 'program') {
+          expect(theWrites().where((w) => w.path.endsWith('/$table'))
+              .map((w) => w.method).toList(), ['POST', 'PATCH'],
+              reason: 'saved, then the older assignment retired');
+        }
         if (name == 'notes' || name == 'action' || name == 'program') {
           expect(row.body['coach_id'], memberA);
         }

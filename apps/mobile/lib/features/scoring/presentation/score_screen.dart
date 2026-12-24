@@ -1,3 +1,5 @@
+import 'dart:math' show max;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -69,11 +71,17 @@ class _MyScoreTab extends ConsumerWidget {
           : const Center(child: CircularProgressIndicator());
     }
     final score = scoreAsync.value;
-    final events = ref.watch(recentScoreEventsProvider).valueOrNull ?? [];
+    // UX-4: a failed (or unfinished) read of the recent points is not "no
+    // points yet": it said "Complete activities to start earning points!".
+    final eventsAsync = ref.watch(recentScoreEventsProvider);
     final cycle = cycleScoreOf(score);
     final lifetime = (score?['lifetime_score'] as num?)?.toInt() ?? 0;
     final level = (score?['level'] as num?)?.toInt() ?? 1;
     final rank = score?['rank'] as String? ?? 'Bronze';
+    // Unknown is "—", not 0. Watched here, not in the stat cards'
+    // LayoutBuilder (review of UX-5, F5).
+    final badgeCount =
+        ref.watch(myBadgeIdsProvider).whenOrNull(data: (d) => '${d.length}') ?? '—';
     // Progress to next level (every 500 lifetime pts).
     final intoLevel = lifetime % 500;
     final pct = intoLevel / 500.0;
@@ -99,11 +107,14 @@ class _MyScoreTab extends ConsumerWidget {
               Text('$cycle', style: const TextStyle(color: _white, fontSize: 52, fontWeight: FontWeight.w900, height: 1)),
               const Text('points', style: TextStyle(color: _muted, fontSize: 13)),
               const SizedBox(height: 16),
+              // M17 · UX-5 · the line wraps, centred: it could not, and
+              // overflowed from 1.3× (and at 320 dp from 1×).
               Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                 Icon(Icons.workspace_premium_rounded, color: _rankColor(rank), size: 18),
                 const SizedBox(width: 6),
-                Text('$rank · Level $level',
-                  style: TextStyle(color: _rankColor(rank), fontSize: 15, fontWeight: FontWeight.w800)),
+                Flexible(child: Text('$rank · Level $level',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: _rankColor(rank), fontSize: 15, fontWeight: FontWeight.w800))),
               ]),
               const SizedBox(height: 12),
               ClipRRect(
@@ -117,40 +128,82 @@ class _MyScoreTab extends ConsumerWidget {
             ]),
           ),
           const SizedBox(height: 12),
-          Row(children: [
-            Expanded(child: _stat('Lifetime', '$lifetime', Icons.all_inclusive_rounded)),
-            const SizedBox(width: 12),
-            Expanded(child: _stat('Badges',
-                // Unknown is "—", not 0.
-                ref.watch(myBadgeIdsProvider).whenOrNull(data: (d) => '${d.length}') ?? '—',
-                Icons.military_tech_rounded)),
-          ]),
+          // M17 · UX-5 · side by side while both cards' words fit half the
+          // width at up to 1.3× text; otherwise one under the other (they
+          // overflowed). Above 1.3× the icon is over the figure.
+          LayoutBuilder(builder: (context, box) {
+            final stats = [
+              ('Lifetime', '$lifetime', Icons.all_inclusive_rounded),
+              ('Badges', badgeCount, Icons.military_tech_rounded),
+            ];
+            final large = _largeText(context);
+            final half = (box.maxWidth - 12) / 2;
+            // A card's padding (2 × 16) and its 1 dp border each side (the
+            // Container adds the border to the padding), the icon, the gap.
+            final side = !large && stats.every((st) =>
+                2 * 16 + 2 * 1 + 22 + 12 + max(_lineWidth(context, st.$2, _statValueStyle),
+                    _lineWidth(context, st.$1, _statLabelStyle)) <= half);
+            if (side) {
+              return Row(children: [
+                Expanded(child: _stat(stats[0].$1, stats[0].$2, stats[0].$3)),
+                const SizedBox(width: 12),
+                Expanded(child: _stat(stats[1].$1, stats[1].$2, stats[1].$3)),
+              ]);
+            }
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              _stat(stats[0].$1, stats[0].$2, stats[0].$3, iconAbove: large),
+              const SizedBox(height: 12),
+              _stat(stats[1].$1, stats[1].$2, stats[1].$3, iconAbove: large),
+            ]);
+          }),
           const SizedBox(height: 20),
           const Text('RECENT POINTS', style: TextStyle(color: _muted, fontSize: 11,
             fontWeight: FontWeight.w700, letterSpacing: 1)),
           const SizedBox(height: 10),
-          if (events.isEmpty)
+          if (!eventsAsync.hasValue)
+            eventsAsync.hasError
+                ? ScoreLoadFailed(
+                    message: "Couldn't load your recent points.",
+                    onRetry: () => ref.invalidate(recentScoreEventsProvider))
+                : const Padding(padding: EdgeInsets.symmetric(vertical: 24),
+                    child: Center(child: CircularProgressIndicator()))
+          else if (eventsAsync.value!.isEmpty)
             const Padding(padding: EdgeInsets.symmetric(vertical: 24),
               child: Center(child: Text('Complete activities to start earning points!',
                 style: TextStyle(color: _muted, fontSize: 13))))
-          else ...events.map((e) => _EventRow(e)),
+          else ...eventsAsync.value!.map((e) => _EventRow(e)),
         ],
       ),
     );
   }
 
-  Widget _stat(String label, String value, IconData icon) => Container(
-    padding: const EdgeInsets.all(16),
-    decoration: BoxDecoration(color: _card, borderRadius: BorderRadius.circular(16), border: Border.all(color: _brd)),
-    child: Row(children: [
-      Icon(icon, color: _brand, size: 22),
-      const SizedBox(width: 12),
-      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(value, style: const TextStyle(color: _white, fontSize: 20, fontWeight: FontWeight.w800)),
-        Text(label, style: const TextStyle(color: _muted, fontSize: 11)),
-      ]),
-    ]),
-  );
+  static const _statValueStyle =
+      TextStyle(color: _white, fontSize: 20, fontWeight: FontWeight.w800);
+  static const _statLabelStyle = TextStyle(color: _muted, fontSize: 11);
+
+  Widget _stat(String label, String value, IconData icon,
+      {bool iconAbove = false}) {
+    final words = [
+      Text(value, style: _statValueStyle),
+      Text(label, style: _statLabelStyle),
+    ];
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(color: _card, borderRadius: BorderRadius.circular(16), border: Border.all(color: _brd)),
+      child: iconAbove
+          ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Icon(icon, color: _brand, size: 22),
+              const SizedBox(height: 8),
+              ...words,
+            ])
+          : Row(children: [
+              Icon(icon, color: _brand, size: 22),
+              const SizedBox(width: 12),
+              Expanded(child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start, children: words)),
+            ]),
+    );
+  }
 }
 
 String _actionLabel(String a) => switch (a) {
@@ -223,10 +276,29 @@ class _EventRow extends StatelessWidget {
 class _BadgesTab extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final badges = ref.watch(allBadgesProvider).valueOrNull ?? [];
-    final earned = ref.watch(myBadgeIdsProvider).valueOrNull ?? {};
-    if (badges.isEmpty) {
+    // UX-4: a failed catalogue read spun for ever (it was "empty"), and a
+    // failed read of the member's own badges drew every badge as not earned.
+    // Neither is known then: say the read failed, with Try again.
+    final badgesAsync = ref.watch(allBadgesProvider);
+    final earnedAsync = ref.watch(myBadgeIdsProvider);
+    bool failed(AsyncValue<Object?> read) => !read.hasValue && read.hasError;
+    if (failed(badgesAsync) || failed(earnedAsync)) {
+      return ScoreLoadFailed(
+          message: "Couldn't load your badges.",
+          // Re-read what failed (both, when both did).
+          onRetry: () {
+            if (failed(badgesAsync)) ref.invalidate(allBadgesProvider);
+            if (failed(earnedAsync)) ref.invalidate(myBadgeIdsProvider);
+          });
+    }
+    if (!badgesAsync.hasValue || !earnedAsync.hasValue) {
       return const Center(child: CircularProgressIndicator(color: _brand));
+    }
+    final badges = badgesAsync.value!;
+    final earned = earnedAsync.value!;
+    if (badges.isEmpty) {
+      return const Center(child: Padding(padding: EdgeInsets.all(32),
+        child: Text('No badges yet.', style: TextStyle(color: _muted))));
     }
     return GridView.builder(
       padding: const EdgeInsets.all(16),
@@ -331,4 +403,22 @@ class ScoreLoadFailed extends StatelessWidget {
           ]),
         ),
       );
+}
+
+// ── Fit helpers (M17 · UX-5, as Home's, Activity's and Directory's) ─────────
+
+/// Text is scaled past 1.3×.
+bool _largeText(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(12) > 12 * 1.3;
+
+/// How wide [text] is on one line, as it will be drawn (style and scale).
+double _lineWidth(BuildContext context, String text, TextStyle style) {
+  final p = TextPainter(
+    text: TextSpan(text: text,
+      style: Theme.of(context).textTheme.bodyMedium?.merge(style) ?? style),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context))..layout();
+  final w = p.width;
+  p.dispose();
+  return w;
 }

@@ -279,8 +279,13 @@ void main() {
       await open(t);
       server.writeMode =
           (l) => l.startsWith('DELETE') ? Answer.foreignKey : Answer.ok;
-      final gate = server.writeGate = Completer();
+      final refused = server.writeGate = Completer();
       await delete(t);
+      // M25 · X-2: the hide goes out as A (after the switch nothing is sent:
+      // that was the defect), and is held while B signs in.
+      final gate = server.writeGate = Completer();
+      refused.complete();
+      await settle(t);
       await switchTo(t, userB);
       gate.complete();
       await settle(t);

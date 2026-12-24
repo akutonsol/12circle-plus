@@ -3,7 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/count_label.dart';
 import '../../../../core/animations/app_animations.dart';
+import '../../../../core/identity/account_scope.dart' show refreshForAccount;
+import '../../../../core/observability/app_failure.dart';
+import '../../../dashboard/domain/still_reading.dart' show signedInUid;
+import '../../../workout/presentation/widgets/section_load_failure.dart';
 import '../../data/models/class_model.dart';
 import '../../domain/class_provider.dart';
 
@@ -154,7 +159,7 @@ class ClassCard extends ConsumerWidget {
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
-                                  fitnessClass.isFull ? 'Full — ${fitnessClass.waitlistCount} waitlisted' : '${fitnessClass.spotsLeft} spots left',
+                                  fitnessClass.isFull ? 'Full — ${fitnessClass.waitlistCount} waitlisted' : '${countLabel(fitnessClass.spotsLeft, 'spot')} left',
                                   style: TextStyle(
                                     color: fitnessClass.isFull ? AppColors.error : AppColors.success,
                                     fontSize: 12, fontWeight: FontWeight.w500,
@@ -228,9 +233,40 @@ class ClassCard extends ConsumerWidget {
     final waitlist = !fitnessClass.isVirtual && fitnessClass.isFull;
     return GestureDetector(
       onTap: () async {
-        await ref.read(liveClassServiceProvider).bookClass(fitnessClass.id);
+        // M19 · S11-9: a refused booking (signed out, offline, refused by the
+        // server) is said and recorded; it was an uncaught error.
+        // M19 · R-5: taken before the await — a card gone by the time the
+        // booking lands has no `ref`, and the list must still be re-read.
+        // M25 · FIX5: the container, and who booked, so the list read again
+        // is that member's generation's (A -> B -> A: their new one).
+        final container = ProviderScope.containerOf(context, listen: false);
+        final owner = signedInUid();
+        final String status;
+        try {
+          status = await ref.read(liveClassServiceProvider).bookClass(fitnessClass.id);
+        } catch (e, st) {
+          reportError('ClassCard.book', e, st);
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(couldntMessage('book that class', e))),
+            );
+          }
+          return;
+        }
         AppAnimations.hapticSuccess();
-        ref.read(refreshClassesProvider.notifier).state++;
+        // M25 · W6 · I4A-09: gone with its container when the account changed
+        // during the booking (as coach_classes_screen's, REVIEW_I3_DE DE-1).
+        // FIX5: a disposed container is never touched; back as the same
+        // member, their generation's list is read again.
+        refreshForAccount(container, owner,
+            (c) => c.read(refreshClassesProvider.notifier).state++);
+        // M23 · B-12: a waitlist place (the class filled since the list was
+        // read) is said, not passed off as a booking.
+        if (status == 'waitlisted' && context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('You\'re on the waitlist')),
+          );
+        }
       },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),

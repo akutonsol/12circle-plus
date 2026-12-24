@@ -8,6 +8,21 @@ import '../domain/notification_provider.dart';
 import '../domain/notification_groups.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../../../core/widgets/named_icon_button.dart';
+import '../../../core/widgets/spread_wrap.dart';
+import '../../auth/domain/auth_provider.dart';
+import '../../payments/presentation/paywall_gate.dart' show confirmedRoleRead;
+
+/// Where Back goes when there is no page to pop (Notifications opened with
+/// `go`, e.g. from the shared scaffold's bell): the member's own home, the one
+/// the router lands each role on. It was always `/home`, the CLIENT home, so a
+/// coach's Back left the coach app. A role not confirmed for the member signed
+/// in now keeps `/home`, as before.
+String notificationsBackFallback(String? role) => switch (role) {
+      'coach' => '/coach-dashboard',
+      'admin' => '/admin-dashboard',
+      'vendor' => '/vendor-portal',
+      _ => '/home',
+    };
 
 // ── Palette ───────────────────────────────────────────────────────────────────
 class _C {
@@ -69,6 +84,19 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     setState(() => _markingAll = null);
   }
 
+  /// Pop, or with nothing to pop go to this member's own home
+  /// ([notificationsBackFallback]).
+  void _back() {
+    if (context.canPop()) {
+      context.pop();
+      return;
+    }
+    final role = confirmedRoleRead(ref.read(currentUserProfileProvider),
+            ref.read(currentUserProvider))
+        ?.role;
+    context.go(notificationsBackFallback(role));
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(notificationsProvider);
@@ -100,41 +128,53 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
               color: _C.surfDim.withValues(alpha: 0.9),
               border: Border(bottom: BorderSide(
                 color: Colors.white.withValues(alpha: 0.08)))),
-            child: Row(children: [
-              // FIT-062 declares `Back` as a named control
-              // (`aria-label="Back"`). It shipped as an unnamed 38 px circle —
-              // an A-G8 site, and `NamedIconButton` also lifts it to the 44 dp
-              // floor it was two pixels under.
-              NamedIconButton(
-                label: 'Back',
-                onTap: () => context.canPop() ? context.pop() : context.go('/home'),
-                child: Container(
-                  width: 38, height: 38,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Colors.white.withValues(alpha: 0.05),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.08))),
-                  child: const Icon(Icons.arrow_back, color: _C.primary, size: 20)),
-              ),
-              const SizedBox(width: 14),
-              const Text('Notifications',
-                style: TextStyle(color: _C.onSurface, fontSize: 22,
-                  fontWeight: FontWeight.w700)),
-              const Spacer(),
-              NamedIconButton(
-                label: marking ? 'Marking all read' : markAllReadLabel,
-                onTap: marking ? null : () => _markAll(notifier),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: _C.brand.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: _C.brand.withValues(alpha: 0.25))),
-                  child: Text(markAllReadLabel,
-                    style: TextStyle(
-                      color: _C.primary.withValues(alpha: marking ? 0.5 : 1),
-                      fontSize: 11, fontWeight: FontWeight.w600)))),
-            ]),
+            // M17 · UX-29: "Mark all read" goes under the title when the
+            // two do not fit on one line.
+            child: SpreadWrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(mainAxisSize: MainAxisSize.min, children: [
+                  // FIT-062 declares `Back` as a named control
+                  // (`aria-label="Back"`). It shipped as an unnamed 38 px circle —
+                  // an A-G8 site, and `NamedIconButton` also lifts it to the 44 dp
+                  // floor it was two pixels under.
+                  NamedIconButton(
+                    label: 'Back',
+                    onTap: _back,
+                    child: Container(
+                      width: 38, height: 38,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.white.withValues(alpha: 0.05),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.08))),
+                      child: const Icon(Icons.arrow_back, color: _C.primary, size: 20)),
+                  ),
+                  const SizedBox(width: 14),
+                  const Flexible(
+                    child: Text('Notifications',
+                      style: TextStyle(color: _C.onSurface, fontSize: 22,
+                        fontWeight: FontWeight.w700)),
+                  ),
+                ]),
+                // Its own width: NamedIconButton centres its child in all
+                // the width it is given, and a Wrap gives it the line.
+                IntrinsicWidth(
+                  child: NamedIconButton(
+                    label: marking ? 'Marking all read' : markAllReadLabel,
+                    onTap: marking ? null : () => _markAll(notifier),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: _C.brand.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: _C.brand.withValues(alpha: 0.25))),
+                      child: Text(markAllReadLabel,
+                        style: TextStyle(
+                          color: _C.primary.withValues(alpha: marking ? 0.5 : 1),
+                          fontSize: 11, fontWeight: FontWeight.w600)))),
+                ),
+              ],
+            ),
           ),
 
           // ── Content ──────────────────────────────────────────────────────
@@ -252,10 +292,12 @@ class _GroupHeader extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(top: 8, bottom: 10, left: 2),
     child: Row(children: [
-      Text(label.toUpperCase(),
-        style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.55),
-          fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 2)),
-      const Spacer(),
+      // M17 · UX-29: the label wraps instead of overflowing.
+      Expanded(
+        child: Text(label.toUpperCase(),
+          style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.55),
+            fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 2)),
+      ),
       if (count > 0)
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -330,11 +372,15 @@ class _NotificationCard extends StatelessWidget {
             // Text body
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(children: [
+                // M17 · UX-29: "Unread · time" goes under the type when the two
+                // do not fit.
+                SpreadWrap(
+                    spacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
                   Text(n.type.toUpperCase().replaceAll('_', ' '),
                     style: TextStyle(color: cfg.color.withValues(alpha: 0.7),
                       fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.8)),
-                  const Spacer(),
                   // FIT-062: "Unread carries a dot AND the word 'Unread' AND
                   // full-strength ink — three signals, since a violet dot
                   // alone fails for a colour-blind member."

@@ -5,8 +5,23 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'models/food_model.dart';
 import '../../../core/data/row_id.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/observability/network_failure.dart';
+import '../../../core/utils/finite_number.dart';
 import '../../coach/data/score_service.dart';
 import '../../scoring/data/score_engine.dart';
+
+/// M17 · NUT-1/NUT-2: whether a food lookup or search failed for want of a
+/// connection — the `foods` table's client failures and OpenFoodFacts' (Dio's
+/// own types) — so the member is told to check it, not to wait.
+bool foodDatabaseUnreachable(Object error) =>
+    isNetworkFailure(error) ||
+    (error is DioException &&
+        const {
+          DioExceptionType.connectionError,
+          DioExceptionType.connectionTimeout,
+          DioExceptionType.sendTimeout,
+          DioExceptionType.receiveTimeout,
+        }.contains(error.type));
 
 class NutritionService {
   /// P0-FL-59e · [forUid]: the member whose meals these are. Given, a meal is
@@ -44,6 +59,13 @@ class NutritionService {
       v is num && v.isFinite ? v.toDouble() : null;
 
   void addCustomFood(Food food) => _customFoods.add(food);
+
+  /// M23 · E-11: the meal being logged (its member and every value written)
+  /// and the row id it is sent under, until it is logged. A sheet keeps one
+  /// service, and keeps the food (and servings) on screen after a failure
+  /// (M17 CN-2): Log again is a retry of the same meal, under the same id. It
+  /// is let go once the meal is logged, so the same food again is a new meal.
+  ({Object meal, String id})? _attempt;
 
   /// AI food analysis (Cal-AI style). Pass a photo's bytes and/or a text
   /// description; returns estimated calories + macros. Throws on failure so the
@@ -85,29 +107,50 @@ class NutritionService {
     if (userId == null) throw Exception('Not logged in');
     // E4: the meal's row id, so its award names the meal (a reference-checking
     // server refused the timestamp this used to send, and the points were lost).
-    final mealId = newRowId();
-    await _supabase.from('nutrition_logs').insert({
-      'id': mealId,
-      'user_id': userId,
-      'meal_type': mealType,
-      'food_name': foodName,
-      'calories': calories,
-      'protein': protein,
-      'carbs': carbs,
-      'fat': fat,
-      'amount_g': servingSize,
-      'serving_unit': servingUnit,
-      // The instant, stated as UTC. `logged_at` is timestamptz, which reads a
-      // time with no zone as UTC: local wall time written that way recorded the
-      // wrong moment, and every reader that converts it back (`mealTime`, the
-      // weekly bars, check-in compliance) showed it shifted by the user's offset.
-      'logged_at': DateTime.now().toUtc().toIso8601String(),
-    });
+    // M23 · E-11: a retry of the meal just tried is sent under its id. A new id
+    // per call stored a SECOND row when the first insert had landed and only
+    // its answer was lost (the awards after it never throw: ScoreEngine and
+    // _awardNutritionScore report and swallow); a meal cannot be deleted
+    // (OD-M15-15).
+    final meal = (userId, mealType, foodName, calories, protein, carbs, fat,
+        servingSize, servingUnit);
+    final retry = _attempt?.meal == meal;
+    final mealId = retry ? _attempt!.id : newRowId();
+    _attempt = (meal: meal, id: mealId);
+    try {
+      await _supabase.from('nutrition_logs').insert({
+        'id': mealId,
+        'user_id': userId,
+        'meal_type': mealType,
+        'food_name': foodName,
+        'calories': calories,
+        'protein': protein,
+        'carbs': carbs,
+        'fat': fat,
+        'amount_g': servingSize,
+        'serving_unit': servingUnit,
+        // The instant, stated as UTC. `logged_at` is timestamptz, which reads a
+        // time with no zone as UTC: local wall time written that way recorded the
+        // wrong moment, and every reader that converts it back (`mealTime`, the
+        // weekly bars, check-in compliance) showed it shifted by the user's offset.
+        'logged_at': DateTime.now().toUtc().toIso8601String(),
+      });
+    } on PostgrestException catch (e) {
+      // The row id is taken: on a retry, by the first try, which was stored.
+      // The primary key is nutrition_logs' only unique constraint (migrations
+      // 006/012/014); a 23505 on any other is not taken as "stored".
+      final stored = retry &&
+          e.code == '23505' &&
+          e.message.contains('nutrition_logs_pkey');
+      if (!stored) rethrow;
+    }
     // 12 Circle Score: +5 for the meal log, then re-check goal/day bonuses.
+    // Deduplicated by the server on 'meal:<id>', so a retry's award is safe.
     await ScoreEngine(forUid: userId).mealLogged(mealId);
     // Award 12 Circle Score nutrition points based on adherence to coach goals.
     // Idempotent (ScoreService sets, not increments) so re-logging never double-counts.
     await _awardNutritionScore(userId);
+    if (_attempt?.id == mealId) _attempt = null;
   }
 
   /// Recomputes today's macro adherence vs the active plan and updates the
@@ -151,6 +194,14 @@ class NutritionService {
   //
   // The day is the user's own: local midnight to local midnight, sent as the UTC
   // instants they are. A zoneless local string is read by Postgres as UTC.
+  // M18 · CL-2: by calendar date, not `start + 24 h`. Across a DST change a
+  // 24 h day ended at 23:00 (a late meal on no day) or 01:00 (an early meal on
+  // two days).
+  static (DateTime, DateTime) _localDay(DateTime d) => (
+        DateTime(d.year, d.month, d.day),
+        DateTime(d.year, d.month, d.day + 1),
+      );
+
   Future<Map<String, double>> getTodayTotals() async {
     final userId = _supabase.auth.currentUser?.id;
     if (userId == null) return {'calories': 0, 'protein': 0, 'carbs': 0, 'fat': 0};
@@ -159,9 +210,7 @@ class NutritionService {
 
   Future<Map<String, double>> _todayTotalsOf(String userId) async {
     {
-      final today = DateTime.now();
-      final start = DateTime(today.year, today.month, today.day);
-      final end = start.add(const Duration(days: 1));
+      final (start, end) = _localDay(DateTime.now());
       final data = await _supabase
           .from('nutrition_logs')
           .select()
@@ -169,11 +218,19 @@ class NutritionService {
           .gte('logged_at', start.toUtc().toIso8601String())
           .lt('logged_at', end.toUtc().toIso8601String());
       double calories = 0, protein = 0, carbs = 0, fat = 0;
+      // M25 · NUM-07: the four are unconstrained numeric, so a row can hold
+      // NaN/±Infinity (sent as strings: the cast threw, and Nutrition, Meals
+      // and Activity failed all day) or a 1e400 (read as Infinity: Activity's
+      // .round() threw). Not a finite number is 0, as a missing value is,
+      // recorded with its row.
+      double v(Map row, String column) =>
+          finiteNumberOrNull(row[column], 'nutrition_logs.$column ${row['id']}') ??
+          0;
       for (final row in (data as List)) {
-        calories += (row['calories'] as num?)?.toDouble() ?? 0;
-        protein  += (row['protein']  as num?)?.toDouble() ?? 0;
-        carbs    += (row['carbs']    as num?)?.toDouble() ?? 0;
-        fat      += (row['fat']      as num?)?.toDouble() ?? 0;
+        calories += v(row, 'calories');
+        protein  += v(row, 'protein');
+        carbs    += v(row, 'carbs');
+        fat      += v(row, 'fat');
       }
       return {'calories': calories, 'protein': protein, 'carbs': carbs, 'fat': fat};
     }
@@ -183,8 +240,7 @@ class NutritionService {
     final userId = _supabase.auth.currentUser?.id;
     if (userId == null) return [];
     {
-      final start = DateTime(date.year, date.month, date.day);
-      final end = start.add(const Duration(days: 1));
+      final (start, end) = _localDay(date);
       final data = await _supabase
           .from('nutrition_logs')
           .select()
@@ -200,9 +256,7 @@ class NutritionService {
     final userId = _supabase.auth.currentUser?.id;
     if (userId == null) return [];
     {
-      final today = DateTime.now();
-      final start = DateTime(today.year, today.month, today.day);
-      final end = start.add(const Duration(days: 1));
+      final (start, end) = _localDay(DateTime.now());
       final data = await _supabase
           .from('nutrition_logs')
           .select()
@@ -257,15 +311,35 @@ class NutritionService {
     if (withCode.isEmpty) return;
     try {
       await _supabase.from('foods').upsert(withCode, onConflict: 'barcode');
-    } catch (_) {}
+    } catch (e, st) {
+      // M25 · EA-I4-16: still never thrown (nothing waits for it), but no
+      // longer dropped: a write that fails every time (RLS, a schema change)
+      // was invisible, and offline lookups silently never warmed.
+      reportError('NutritionService._cacheFoods', e, st);
+    }
   }
 
   /// Barcode → nutrition. Checks the local `foods` table first, then falls back
   /// to OpenFoodFacts (and caches the hit). Returns {name, calories, protein,
   /// carbs, fat} per 100g, or null if not found anywhere. A value the product
   /// does not give is null: it was 0, and was logged (and cached) as 0.
+  ///
+  /// M17 · NUT-1: null means every source answered and none has the product
+  /// (OpenFoodFacts answers one it does not know with a 404). Both sources
+  /// ended in `catch (_) {}`, so a lookup that failed — offline, a server
+  /// error — returned null too, and the scanner said "not found". A failure
+  /// is now recorded; when nothing was found it is thrown, for the caller to
+  /// say that the barcode could not be looked up.
   Future<Map<String, dynamic>?> lookupBarcode(String code) async {
     final searcher = _supabase.auth.currentUser?.id;
+    Object? failure;
+    StackTrace? failureStack;
+    void failed(Object e, StackTrace s) {
+      reportError('NutritionService.lookupBarcode', e, s);
+      failure = e;
+      failureStack = s;
+    }
+
     try {
       final row = await _supabase
           .from('foods')
@@ -281,7 +355,9 @@ class NutritionService {
           'fat': _known(row['fat_per_100g']),
         };
       }
-    } catch (_) {}
+    } catch (e, s) {
+      failed(e, s);
+    }
     try {
       final res = await _off.get(
         'https://world.openfoodfacts.org/api/v2/product/$code.json',
@@ -305,12 +381,22 @@ class NutritionService {
         }]);
         return {'name': name, 'calories': cal, 'protein': protein, 'carbs': carbs, 'fat': fat};
       }
-    } catch (_) {}
+    } on DioException catch (e, s) {
+      // Its answer for a barcode it does not know: "product not found".
+      if (e.response?.statusCode != 404) failed(e, s);
+    } catch (e, s) {
+      failed(e, s);
+    }
+    final error = failure;
+    if (error != null) Error.throwWithStackTrace(error, failureStack!);
     return null;
   }
 
   /// Searches the cached `foods` table (previously-seen OpenFoodFacts hits +
   /// any seeded foods). Fast and works offline.
+  ///
+  /// M17 · NUT-2: a failed search is recorded and thrown (it returned [], as a
+  /// search that found nothing).
   Future<List<Food>> searchFoodsCached(String query) async {
     if (query.trim().length < 2) return [];
     try {
@@ -319,7 +405,10 @@ class NutritionService {
           .select('barcode,name,brand,calories_per_100g,protein_per_100g,carbs_per_100g,fat_per_100g')
           .ilike('name', '%${query.trim()}%')
           .limit(25);
-      double v(dynamic x) => (x as num?)?.toDouble() ?? 0;
+      // M18 · CL-1: a value the row does not give is unknown (NaN, as the
+      // barcode path's completion data), never 0: the barcode path caches
+      // nulls on purpose, and they came back here as 0 and were logged.
+      double v(dynamic x) => _known(x) ?? double.nan;
       return (rows as List).map((r) => Food(
         id: 'db_${r['barcode'] ?? r['name']}',
         name: r['name'] as String? ?? '',
@@ -329,12 +418,14 @@ class NutritionService {
         fiber: 0, sugar: 0, servingSize: 100, servingUnit: 'g',
         barcode: r['barcode'] as String?,
       )).where((f) => f.name.isNotEmpty).toList();
-    } catch (_) {
-      return [];
+    } catch (e, s) {
+      reportError('NutritionService.searchFoodsCached', e, s);
+      rethrow;
     }
   }
 
   /// Searches the OpenFoodFacts database (per-100g values) for `query`.
+  /// M17 · NUT-2: a failed search is recorded and thrown (it returned []).
   Future<List<Food>> searchFoodsOnline(String query) async {
     if (query.trim().length < 2) return [];
     final searcher = _supabase.auth.currentUser?.id;
@@ -355,15 +446,21 @@ class NutritionService {
         final name = (p['product_name'] as String?)?.trim();
         if (name == null || name.isEmpty) continue;
         final n = (p['nutriments'] as Map?) ?? {};
-        double nv(String k) => (n[k] as num?)?.toDouble() ?? 0;
+        // M18 · CL-1: read as the barcode path reads (`_known`): a value
+        // given as text is unknown and no longer throws (one product's
+        // "unknown" failed the whole search). A macro not given is unknown
+        // (NaN), not 0: it was logged as 0 g. Fibre and sugar, not logged,
+        // stay 0 when not given, as before.
+        double nv(String k) => _known(n[k]) ?? 0;
+        double macro(String k) => _known(n[k]) ?? double.nan;
         final cal = nv('energy-kcal_100g');
         if (cal <= 0) continue;
         out.add(Food(
           id: 'off_${p['code'] ?? name}',
           name: name,
           brand: (p['brands'] as String?)?.split(',').first.trim() ?? 'Generic',
-          calories: cal, protein: nv('proteins_100g'),
-          carbs: nv('carbohydrates_100g'), fat: nv('fat_100g'),
+          calories: cal, protein: macro('proteins_100g'),
+          carbs: macro('carbohydrates_100g'), fat: macro('fat_100g'),
           fiber: nv('fiber_100g'), sugar: nv('sugars_100g'),
           servingSize: 100, servingUnit: 'g',
           barcode: p['code'] as String?,
@@ -382,8 +479,9 @@ class NutritionService {
       // Cache the barcoded results for instant future lookups.
       _cacheFoods(searcher, cache);
       return out;
-    } catch (_) {
-      return [];
+    } catch (e, s) {
+      reportError('NutritionService.searchFoodsOnline', e, s);
+      rethrow;
     }
   }
 }

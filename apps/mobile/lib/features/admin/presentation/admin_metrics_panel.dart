@@ -627,7 +627,7 @@ class _ActivityRow extends StatelessWidget {
           Text(
               at == null
                   ? 'No time recorded'
-                  : at.toIso8601String().split('T').last.substring(0, 5),
+                  : at.toLocal().toIso8601String().split('T').last.substring(0, 5),
               style: const TextStyle(
                   color: AdminColors.colorTextSubtle,
                   fontSize: AdminDims.typeCaptionSize)),

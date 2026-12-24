@@ -39,12 +39,8 @@ Future<void> _openAndSave(WidgetTester tester, String label) async {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
-  final previous = FlutterError.onError;
-  FlutterError.onError = (d) {
-    if (d.exceptionAsString().contains('A RenderFlex overflowed')) return;
-    previous?.call(d);
-  };
-  addTearDown(() => FlutterError.onError = previous);
+  // No overflow is tolerated: the weight sheet's QAX-UI-01/02, once
+  // filtered here, are fixed in Mission 17 (m17_weight_sheet_fit_test.dart).
   await tester.tap(find.text('open'));
   await tester.pumpAndSettle();
   await tester.ensureVisible(find.text(label));
@@ -75,6 +71,9 @@ void main() {
   testWidgets('a measurement is stored at the moment it was logged', (tester) async {
     String? sent;
     await tester.pumpWidget(_launcher(() => LogMeasurementSheet(
+          // M15: a sheet with every field blank is refused now; one
+          // measurement makes this a real save (what is tested is unchanged).
+          initial: const {'waist_cm': 80},
           onSaved: () {},
           writeRow: (t, row) async => sent = row['logged_at'] as String?,
         )));

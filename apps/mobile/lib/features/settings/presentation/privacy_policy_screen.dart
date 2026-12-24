@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 
 const _bg   = Color(0xFF0E0E0F);
 const _surf = Color(0xFF201F20);
@@ -25,11 +26,15 @@ class PrivacyPolicyScreen extends StatelessWidget {
           decoration: const BoxDecoration(
             color: Color(0x99201F20),
             border: Border(bottom: BorderSide(color: Color(0x1A4B444F)))),
-          child: SizedBox(height: 56, child: Row(children: [
+          // M17 · UX-51: at least 56 high, and taller when the title wraps at
+          // large text (a fixed 56 cut a wrapped title off).
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 56),
+            child: Row(children: [
             IconButton(
               icon: const Icon(Icons.arrow_back_ios_new, color: _pri, size: 20),
               tooltip: 'Back',
-              onPressed: () => Navigator.of(context).pop()),
+              onPressed: () => Navigator.of(context).canPop() ? Navigator.of(context).pop() : context.go('/settings')),
             const Expanded(child: Center(child: Text('PRIVACY POLICY',
               style: TextStyle(color: _pri, fontSize: 16,
                 fontWeight: FontWeight.w800, letterSpacing: 2)))),
@@ -200,6 +205,8 @@ class PrivacyPolicyScreen extends StatelessWidget {
   Widget _contactRow(IconData icon, String text) => Row(children: [
     Icon(icon, color: _out, size: 16),
     const SizedBox(width: 8),
-    Text(text, style: const TextStyle(color: _pri, fontSize: 13)),
+    // M17 · UX-19: wraps (unbounded, it overflowed from 1x on 320 dp in the
+    // test font).
+    Flexible(child: Text(text, style: const TextStyle(color: _pri, fontSize: 13))),
   ]);
 }

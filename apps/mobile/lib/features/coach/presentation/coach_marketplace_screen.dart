@@ -2,15 +2,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
 import '../data/coach_relationship_service.dart';
 import '../domain/coach_provider.dart';
 import '../../auth/domain/auth_provider.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid;
 import '../../../shared/theme/app_background.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../domain/package_provider.dart';
 import 'choose_package_screen.dart';
+import '../../../core/utils/decimal_input.dart';
+import '../../../core/utils/finite_number.dart';
+import '../../../core/widgets/chip_strip.dart';
+import '../../../core/widgets/line_width.dart';
+import '../../../core/widgets/spread_wrap.dart';
 
 const _bg    = Color(0xFF030303);
 const _card  = Color(0xFF0E0B16);
@@ -21,11 +28,17 @@ const _tert  = Color(0xFF6FFBBE);
 const _wht   = Colors.white;
 const _mut   = Color(0xFFCFC2D6);
 const _err   = Color(0xFFFFB4AB);
+const _priceStyle =
+    TextStyle(color: _tert, fontSize: 18, fontWeight: FontWeight.w800);
 
 // ── Providers ─────────────────────────────────────────────────────────────────
 final _relSvc = CoachRelationshipService();
 
-final coachMarketplaceProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
+// M18 · VM-9: read on each visit, as the relationship status below is: kept
+// for the app session, a coach who joined or changed their profile price was
+// not shown until the app restarted.
+final coachMarketplaceProvider =
+    FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) async {
   final db = Supabase.instance.client;
   // Ranked server-side: Elite/Growth coaches get a boost, blended with rating &
   // review volume (see marketplace_coaches()).
@@ -100,6 +113,11 @@ class _CoachMarketplaceScreenState extends ConsumerState<CoachMarketplaceScreen>
   @override
   void initState() {
     super.initState();
+    // M18 · VM-9 / S11-3: each visit reads the cards' prices again. (The
+    // container, not ref: ref.invalidate depends on the scope, which initState
+    // may not.)
+    ProviderScope.containerOf(context, listen: false)
+        .invalidate(marketplacePackagesProvider);
     _search.addListener(() => setState(() => _searchQuery = _search.text.toLowerCase()));
   }
 
@@ -198,8 +216,11 @@ class _CoachMarketplaceScreenState extends ConsumerState<CoachMarketplaceScreen>
               allSpecialties.addAll(sp.cast<String>());
             }
             if (allSpecialties.isEmpty) return const SizedBox.shrink();
-            return SizedBox(
-              height: 36,
+            // Mission 17 · UX-48: a fixed height cut the chips' words off at large text.
+            return ChipStrip(
+              base: 36,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              padding: 14,
               child: ListView(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -281,10 +302,15 @@ class _CoachMarketplaceScreenState extends ConsumerState<CoachMarketplaceScreen>
     if (_requesting.contains(key)) return;
     // Left, or another client signed in: not theirs to hear.
     bool stillTheirs() => ref.read(currentUserProvider)?.id == client;
+    final container = ProviderScope.containerOf(context, listen: false);
+    final owner = signedInUid();
+    // M26 · FOLLOW1: the client's container of now, this screen gone or not.
+    void reread() => refreshForAccount(container, owner,
+        (live) => live.invalidate(_myRelationshipStatusProvider));
     setState(() => _requesting.add(key));
     try {
       await _relSvc.requestCoach(coachId);
-      if (mounted) ref.invalidate(_myRelationshipStatusProvider);
+      reread();
       if (mounted && stillTheirs()) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Request sent! Your coach will be notified.'),
@@ -293,7 +319,7 @@ class _CoachMarketplaceScreenState extends ConsumerState<CoachMarketplaceScreen>
     } catch (e, st) {
       // Refused, not failed: the card was drawn before the status read arrived.
       if (e is! StateError) reportError('CoachMarketplaceScreen._requestCoach', e, st);
-      if (e is StateError && mounted) ref.invalidate(_myRelationshipStatusProvider);
+      if (e is StateError) reread();
       // P0-RM-1 (S-1): through refusalToSay only — an AccountChangedError
       // (recorded by the service) says nothing: whoever is signed in now did
       // not ask. `stillTheirs` reads a provider that may not have rebuilt yet.
@@ -327,7 +353,7 @@ Widget _tierBadge(String label, Color color) => Container(
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Icon(Icons.workspace_premium_rounded, color: color, size: 11),
         const SizedBox(width: 3),
-        Text(label, style: TextStyle(color: color, fontSize: 9, fontWeight: FontWeight.w800, letterSpacing: 0.5)),
+        Flexible(child: Text(label, style: TextStyle(color: color, fontSize: 9, fontWeight: FontWeight.w800, letterSpacing: 0.5))),
       ]),
     );
 
@@ -352,9 +378,12 @@ class _CoachCard extends StatelessWidget {
     final specialties = (coach['specialties'] as List? ?? []).cast<String>();
     final rating = (coach['rating_avg'] as num?)?.toDouble() ?? 0.0;
     final reviewCount = coach['review_count'] as int? ?? 0;
-    final pricing = (coach['pricing_monthly'] as num?)?.toDouble() ?? 0;
-    final years = coach['years_experience'] as int? ?? 0;
     final coachId = coach['id'] as String;
+    // M24 · NUM-01: unreadable ('NaN', ±Infinity) is no price, recorded.
+    final pricing = finiteNumberOrNull(coach['pricing_monthly'],
+            'public_profiles.pricing_monthly $coachId') ??
+        0;
+    final years = coach['years_experience'] as int? ?? 0;
 
     // Multi-coach: only this coach's own status matters; holding other coaches
     // no longer blocks connecting with a new one.
@@ -369,43 +398,54 @@ class _CoachCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: isActive ? _tert : _brd)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        // Header row
-        Row(children: [
-          Container(
-            width: 52, height: 52,
+        // Header row. M17 · UX-22: the price goes under the name when it
+        // needs more than 30% of the row (it overflowed from 1x on 320 dp),
+        // the tier badge wraps under a long name, and the rating is bounded.
+        LayoutBuilder(builder: (context, box) {
+          final priceText = dollarText(pricing);
+          final under = pricing > 0 &&
+              lineWidth(context, priceText, _priceStyle) > box.maxWidth * 0.3;
+          final price = Column(
+            crossAxisAlignment:
+                under ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+            children: [
+              Text(priceText, style: _priceStyle),
+              const Text('/mo', style: TextStyle(color: _mut, fontSize: 11)),
+            ]);
+          return Row(children: [
+          // Mission 17 · UX-50: a fixed size cut the text off at large text; it grows with it.
+          TextFitSquare(
+            base: 52, padding: 10,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: _brand.withValues(alpha: 0.15),
               border: Border.all(color: _brand.withValues(alpha: 0.3), width: 1.5)),
-            alignment: Alignment.center,
-            child: Text(name.isNotEmpty ? name[0].toUpperCase() : 'C',
-              style: const TextStyle(color: _brand, fontSize: 22, fontWeight: FontWeight.w800))),
+            text: name.isNotEmpty ? name[0].toUpperCase() : 'C',
+            style: const TextStyle(color: _brand, fontSize: 22, fontWeight: FontWeight.w800)),
           const SizedBox(width: 12),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Flexible(child: Text(name.isEmpty ? 'Coach' : name,
+            Wrap(spacing: 6, runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center, children: [
+              Text(name.isEmpty ? 'Coach' : name,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: _wht, fontSize: 16, fontWeight: FontWeight.w700))),
-              if (coach['plan_tier'] == 'elite') ...[
-                const SizedBox(width: 6), _tierBadge('ELITE', _brand),
-              ] else if (coach['is_featured'] == true) ...[
-                const SizedBox(width: 6), _tierBadge('FEATURED', _tert),
-              ],
+                style: const TextStyle(color: _wht, fontSize: 16, fontWeight: FontWeight.w700)),
+              if (coach['plan_tier'] == 'elite')
+                _tierBadge('ELITE', _brand)
+              else if (coach['is_featured'] == true)
+                _tierBadge('FEATURED', _tert),
             ]),
             Text(title, style: const TextStyle(color: _pri, fontSize: 12)),
             if (rating > 0) Row(children: [
               Icon(Icons.star_rounded, color: _brand, size: 14),
               const SizedBox(width: 3),
-              Text('${rating.toStringAsFixed(1)} ($reviewCount)',
-                style: const TextStyle(color: _mut, fontSize: 12)),
+              Flexible(child: Text('${rating.toStringAsFixed(1)} ($reviewCount)',
+                style: const TextStyle(color: _mut, fontSize: 12))),
             ]),
+            if (under) ...[const SizedBox(height: 4), price],
           ])),
-          if (pricing > 0) Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            Text('\$${pricing.toStringAsFixed(0)}',
-              style: const TextStyle(color: _tert, fontSize: 18, fontWeight: FontWeight.w800)),
-            const Text('/mo', style: TextStyle(color: _mut, fontSize: 11)),
-          ]),
-        ]),
+          if (pricing > 0 && !under) ...[const SizedBox(width: 8), price],
+        ]);
+        }),
         const SizedBox(height: 10),
 
         // Tagline
@@ -434,12 +474,13 @@ class _CoachCard extends StatelessWidget {
           const SizedBox(height: 10),
         ],
 
-        // Stats row
-        Row(children: [
-          if (years > 0) _Stat(label: 'YRS EXP', value: '$years'),
-          if (years > 0) const SizedBox(width: 16),
-          _Stat(label: 'REVIEWS', value: '$reviewCount'),
-          const Spacer(),
+        // Stats row (M17 · UX-22: "Read reviews" goes under the stats when
+        // they do not fit on one line)
+        SpreadWrap(crossAxisAlignment: WrapCrossAlignment.center, runSpacing: 4, children: [
+          Wrap(spacing: 16, runSpacing: 4, children: [
+            if (years > 0) _Stat(label: 'YRS EXP', value: '$years'),
+            _Stat(label: 'REVIEWS', value: '$reviewCount'),
+          ]),
           TextButton.icon(
             onPressed: () => showCoachReviewsSheet(context, coachId, name.isEmpty ? 'Coach' : name),
             style: TextButton.styleFrom(
@@ -460,8 +501,16 @@ class _CoachCard extends StatelessWidget {
         SizedBox(
           width: double.infinity,
           child: OutlinedButton.icon(
-            onPressed: () => Navigator.push(context, MaterialPageRoute(
-                builder: (_) => ChoosePackageScreen(coachId: coachId, coachName: name.isEmpty ? 'Coach' : name))),
+            onPressed: () async {
+              await Navigator.push(context, MaterialPageRoute(
+                  builder: (_) => ChoosePackageScreen(coachId: coachId, coachName: name.isEmpty ? 'Coach' : name)));
+              // M18 · review S12-2: Choose read the packages afresh; back
+              // here, the card reads them again rather than keep the price
+              // Choose just replaced. (After the pop, outside any build.)
+              if (!context.mounted) return;
+              ProviderScope.containerOf(context, listen: false)
+                  .invalidate(marketplacePackagesProvider(coachId));
+            },
             style: OutlinedButton.styleFrom(
               foregroundColor: _pri, side: const BorderSide(color: _brd),
               padding: const EdgeInsets.symmetric(vertical: 12),
@@ -543,8 +592,13 @@ class _FilterChip extends StatelessWidget {
   final VoidCallback onTap;
   const _FilterChip({required this.label, required this.selected, required this.onTap});
 
+  // M18 · VM-7: says whether it is chosen, as a button (it was colour only),
+  // as the sign-up role chips do. Nothing drawn changes.
   @override
-  Widget build(BuildContext context) => GestureDetector(
+  Widget build(BuildContext context) => MergeSemantics(child: Semantics(
+    button: true,
+    selected: selected,
+    child: GestureDetector(
     onTap: onTap,
     child: AnimatedContainer(
       duration: const Duration(milliseconds: 180),
@@ -557,7 +611,7 @@ class _FilterChip extends StatelessWidget {
       child: Text(label,
         style: TextStyle(
           color: selected ? _wht : _mut,
-          fontSize: 12, fontWeight: FontWeight.w600))));
+          fontSize: 12, fontWeight: FontWeight.w600))))));
 }
 
 // ── Pricing summary (what clients see before opening packages) ────────────────
@@ -567,7 +621,7 @@ class _PricingSummary extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final pkgsAsync = ref.watch(coachPackagesProvider(coachId));
+    final pkgsAsync = ref.watch(marketplacePackagesProvider(coachId));
     final pkgs = pkgsAsync.hasValue ? pkgsAsync.value : null;
     // P0-FL-56b: prices that could not be read showed as a coach with none.
     if (pkgs == null && pkgsAsync.hasError) {
@@ -577,7 +631,7 @@ class _PricingSummary extends ConsumerWidget {
           what: 'package prices',
           error: pkgsAsync.error,
           busy: pkgsAsync.isLoading,
-          onRetry: () => ref.invalidate(coachPackagesProvider(coachId)),
+          onRetry: () => ref.invalidate(marketplacePackagesProvider(coachId)),
           accent: _pri,
           textColor: _wht,
           mutedColor: _mut,
@@ -589,7 +643,10 @@ class _PricingSummary extends ConsumerWidget {
     double? minOf(String type) {
       final prices = pkgs
           .where((p) => p['type'] == type)
-          .map((p) => (p['price'] as num?)?.toDouble() ?? 0)
+          // M24 · NUM-01: unreadable is no price (left out below), recorded.
+          .map((p) =>
+              finiteNumberOrNull(p['price'], 'coach_packages.price ${p['id']}') ??
+              0)
           .where((v) => v > 0)
           .toList();
       if (prices.isEmpty) return null;
@@ -600,9 +657,9 @@ class _PricingSummary extends ConsumerWidget {
     final bulk = minOf('bulk');
     final mon = minOf('monthly');
     final parts = <String>[];
-    if (ses != null) parts.add('Sessions from \$${ses.toStringAsFixed(0)}');
-    if (bulk != null) parts.add('Packs from \$${bulk.toStringAsFixed(0)}');
-    if (mon != null) parts.add('Monthly from \$${mon.toStringAsFixed(0)}/mo');
+    if (ses != null) parts.add('Sessions from ${dollarText(ses)}');
+    if (bulk != null) parts.add('Packs from ${dollarText(bulk)}');
+    if (mon != null) parts.add('Monthly from ${dollarText(mon)}/mo');
     if (parts.isEmpty) return const SizedBox.shrink();
 
     return Container(

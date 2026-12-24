@@ -171,33 +171,53 @@ class _PostCardState extends ConsumerState<PostCard> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              Text(widget.post.userName,
-                                  style: const TextStyle(color: AppColors.white, fontSize: 15, fontWeight: FontWeight.w600)),
-                              if (widget.post.userRole == 'Coach') ...[
+                          // M17 · UX-15: the "Coach" badge stays beside the
+                          // name (which is cut short for it) while the badge
+                          // takes at most half the width; at large text it
+                          // goes under the name (beside it, it overflowed).
+                          LayoutBuilder(builder: (context, box) {
+                            // Mission 16 · COM-9: a long name is cut short
+                            // (it overflowed the header).
+                            final name = Text(widget.post.userName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: AppColors.white, fontSize: 15, fontWeight: FontWeight.w600));
+                            // Mission 16 · COM-5: roles are stored in lower
+                            // case ('coach'); 'Coach' never matched.
+                            if (widget.post.userRole.toLowerCase() != 'coach') return name;
+                            final badge = Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppColors.purple.withValues(alpha:0.2),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Text('Coach', style: _badgeStyle),
+                            );
+                            if (6 + 12 + _lineWidth(context, 'Coach', _badgeStyle) <= box.maxWidth / 2) {
+                              return Row(children: [
+                                Flexible(child: name),
                                 const SizedBox(width: 6),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.purple.withValues(alpha:0.2),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: const Text('Coach', style: TextStyle(color: AppColors.purple, fontSize: 10, fontWeight: FontWeight.w600)),
-                                ),
-                              ],
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Text(_formatTime(widget.post.createdAt),
-                                  style: const TextStyle(color: AppColors.textTertiary, fontSize: 12)),
+                                badge,
+                              ]);
+                            }
+                            return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              name,
+                              const SizedBox(height: 2),
+                              badge,
+                            ]);
+                          }),
+                          // M17 · UX-15: one text, which wraps (a Row of
+                          // unbounded texts overflowed from 2×).
+                          Text.rich(
+                            TextSpan(children: [
+                              TextSpan(text: _formatTime(widget.post.createdAt)),
                               if (widget.post.groupName != null) ...[
-                                const Text(' · ', style: TextStyle(color: AppColors.textTertiary, fontSize: 12)),
-                                Text(widget.post.groupName!,
-                                    style: const TextStyle(color: AppColors.purple, fontSize: 12)),
+                                const TextSpan(text: ' · '),
+                                TextSpan(text: widget.post.groupName!,
+                                    style: const TextStyle(color: AppColors.purple)),
                               ],
-                            ],
+                            ]),
+                            style: const TextStyle(color: AppColors.textTertiary, fontSize: 12),
                           ),
                         ],
                       ),
@@ -346,6 +366,8 @@ class _PostCardState extends ConsumerState<PostCard> {
                             ),
                             contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                             suffixIcon: IconButton(
+                              // M17 · UX-41: it had no name.
+                              tooltip: 'Send',
                               icon: const Icon(Icons.send, color: AppColors.purple, size: 18),
                               onPressed: _comment,
                             ),
@@ -371,9 +393,27 @@ class _PostCardState extends ConsumerState<PostCard> {
       name.trim().isEmpty ? '?' : name.trim()[0];
 
   String _formatTime(DateTime time) {
-    final diff = DateTime.now().difference(time);
+    var diff = DateTime.now().difference(time);
+    // M25 · NUM-10: `created_at` is the server's clock; on a device running
+    // slow the post is in the future ("-3m ago"). A negative age reads as
+    // zero, as a post just made does.
+    if (diff.isNegative) diff = Duration.zero;
     if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
     if (diff.inHours < 24) return '${diff.inHours}h ago';
     return '${diff.inDays}d ago';
   }
+}
+
+const _badgeStyle = TextStyle(color: AppColors.purple, fontSize: 10, fontWeight: FontWeight.w600);
+
+/// How wide [text] is on one line, as it will be drawn (style and scale).
+double _lineWidth(BuildContext context, String text, TextStyle style) {
+  final p = TextPainter(
+      text: TextSpan(text: text, style: DefaultTextStyle.of(context).style.merge(style)),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context))
+    ..layout();
+  final w = p.width;
+  p.dispose();
+  return w;
 }

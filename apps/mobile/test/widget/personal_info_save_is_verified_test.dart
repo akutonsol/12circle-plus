@@ -70,6 +70,11 @@ class _Server extends RowCheckingPostgrest {
     }
     if (request.url.path.startsWith('/storage/v1/')) {
       writes.add('${request.method} ${request.url.path}');
+      // A remove answers with the objects removed (a list), as Storage does
+      // (M18 · SA-7 removes a photo that was uploaded but not linked).
+      if (request.method == 'DELETE' && !storageFails) {
+        return _json([{'name': 'removed'}], 200, request);
+      }
       return storageFails
           ? _json({'statusCode': '403', 'error': 'denied', 'message': 'no'},
               403, request)
@@ -327,7 +332,9 @@ void main() {
       await open(tester);
       await changePhoto(tester);
       expect(profileWrites().single, contains('"avatar_url"'));
-      expect(shownAvatar(tester), contains('/avatars/$_uid/avatar.jpg'));
+      // M18 · SA-7: each photo is a new object, `avatar-<millis>.<ext>`.
+      expect(shownAvatar(tester),
+          matches(RegExp('/avatars/$_uid/avatar-\\d+\\.jpg')));
       expect(find.textContaining("Couldn't"), findsNothing);
       expect(reported, isEmpty);
     });

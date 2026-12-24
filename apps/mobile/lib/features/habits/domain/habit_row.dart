@@ -35,7 +35,9 @@ library;
 int completionsThisWeek(List<DateTime> completedDates, {DateTime? now}) {
   final n = now ?? DateTime.now();
   final today = DateTime(n.year, n.month, n.day);
-  final firstDay = today.subtract(const Duration(days: 6));
+  // M18 · review_final FL-4: by the calendar (as M18-WEEK); six 24-hour steps
+  // back from midnight land at 01:00 on the day the clocks go back.
+  final firstDay = DateTime(n.year, n.month, n.day - 6);
   final days = <String>{};
   for (final d in completedDates) {
     final day = DateTime(d.year, d.month, d.day);

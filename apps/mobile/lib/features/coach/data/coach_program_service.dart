@@ -1,8 +1,38 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/read_all_rows.dart';
+
+/// A habit's streak: the run of consecutive local calendar days in [dates]
+/// (`yyyy-mm-dd`, `habit_logs.logged_date`) ending today, or yesterday when
+/// today is not done yet.
+///
+/// M18 · STREAK: it walked back from now in 24-hour steps; across a clock
+/// change that skips a day (a 3-day streak read 2) or counts one twice (read
+/// 4). It steps by calendar day.
+@visibleForTesting
+int habitStreakFrom(Set<String> dates, DateTime now) {
+  String fmt(DateTime d) => '${d.year.toString().padLeft(4, '0')}-'
+      '${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  var day = DateTime(now.year, now.month, now.day);
+  // If today not completed yet, start from yesterday
+  if (!dates.contains(fmt(day))) day = DateTime(day.year, day.month, day.day - 1);
+  var streak = 0;
+  while (dates.contains(fmt(day))) {
+    streak++;
+    day = DateTime(day.year, day.month, day.day - 1);
+  }
+  return streak;
+}
 
 class CoachProgramService {
   final _db = Supabase.instance.client;
+
+  /// M24 · M23-NF-02/NF-10: why the last [createEngineProgram] or
+  /// [submitWeeklyFeedback] failed (already recorded), for the next step said
+  /// to the coach (the connection only when it IS the connection), as
+  /// `CustomExerciseService.lastError`.
+  Object? lastError;
 
   // ── Program Intelligence (Dynamic Program Builder) ───────
   /// Deterministic plan for a strategy: mesocycles + per-week targets. Null if 093 absent.
@@ -10,23 +40,65 @@ class CoachProgramService {
     try {
       final res = await _db.rpc('plan_program', params: {'p_strategy': strategy});
       if (res is Map) return res.cast<String, dynamic>();
+      // Mission 18 (WK-F7): an answer that is not a plan (a missing or older
+      // RPC) is a failure too: it was returned as null with no trace.
+      reportError('CoachProgramService.planProgram',
+          StateError('plan_program answered ${res.runtimeType}, not a plan'));
       return null;
-    } catch (_) { return null; }
+    } catch (e, st) {
+      // Mission 17 (WK-3): reported, not swallowed. The screen says it failed.
+      reportError('CoachProgramService.planProgram', e, st);
+      return null;
+    }
   }
 
   /// Create an engine-generated program from a plan, snapshot v1, return its id.
   Future<String?> createEngineProgram(
       Map<String, dynamic> strategy, Map<String, dynamic> plan, {String? name}) async {
+    lastError = null; // never report an earlier call's error
+    final coachId = _db.auth.currentUser?.id; // whom createProgram stamps
     try {
+      // Mission 15 (workout engine, round 2): the length the coach chose is
+      // stored. With no `duration_weeks` the column default (12) was saved for
+      // a 4-, 16- or 24-week plan: Programs read "12 wks", the Week picker
+      // stopped at 12 and the client page said "Program complete" in week 13,
+      // while the engine RPCs read the plan's own length — so that one wins.
+      // The first whole number of the two, used for the name as well, so the
+      // name never says 16wk over an 8-week program (batch-3 review).
+      final weeks = [plan['duration_weeks'], strategy['duration_weeks']]
+          .whereType<int>()
+          .firstOrNull;
       final prog = await createProgram({
-        'name': name ?? '${strategy['program_type'] ?? 'Program'} · ${strategy['duration_weeks'] ?? 12}wk',
+        'name': name ?? '${strategy['program_type'] ?? 'Program'} · ${weeks ?? 12}wk',
         'description': 'Engine-generated (${strategy['progression_model'] ?? 'linear'}).',
         'strategy': strategy, 'plan': plan, 'engine_generated': true,
+        if (weeks is int) 'duration_weeks': weeks,
       });
       final id = prog['id'] as String;
-      await _db.rpc('snapshot_program_version', params: {'p_program_id': id, 'p_reason': 'initial'});
+      // M25 · X-7 · P0-FL-59d: the insert is a wait in which someone else can
+      // sign in (or nobody). The snapshot is asked for by the coach who saved
+      // the programme, or not at all, as assignProgram's notice; the
+      // programme is saved, so it is returned.
+      if (_db.auth.currentUser?.id != coachId) {
+        reportError('CoachProgramService.snapshotProgramVersion',
+            StateError('snapshot not taken: the signed-in account changed'));
+        return id;
+      }
+      // Mission 17 (WK-2): the programme is saved by now. A failed v1 snapshot
+      // was swallowed with the insert's failures into "Save failed", and a
+      // retry saved the programme a second time. It is reported; the saved
+      // programme is returned.
+      try {
+        await _db.rpc('snapshot_program_version', params: {'p_program_id': id, 'p_reason': 'initial'});
+      } catch (e, st) {
+        reportError('CoachProgramService.snapshotProgramVersion', e, st);
+      }
       return id;
-    } catch (_) { return null; }
+    } catch (e, st) {
+      lastError = e;
+      reportError('CoachProgramService.createEngineProgram', e, st);
+      return null;
+    }
   }
 
   /// Materialize one week's workouts by reusing build_workout per session.
@@ -44,6 +116,10 @@ class CoachProgramService {
   }
 
   // ── Coaching Communication Engine ────────────────────────
+  // M17 · CC-1: the failures below were `catch (_)` — swallowed, unrecorded —
+  // and the screens read the null/false as an answer. They are recorded; the
+  // screens say a failure as one. (predictClient / recordPrediction are left:
+  // their swallow is the SEC-R3 / Wave 3B-4 blocker awaiting the owner.)
   /// Assemble a weekly review + create a draft communication. Returns the
   /// deterministic brief + communication_id (text filled by generate step).
   Future<Map<String, dynamic>?> createWeeklyReview(String subjectId, String programId, int week) async {
@@ -52,7 +128,10 @@ class CoachProgramService {
           params: {'p_subject': subjectId, 'p_program': programId, 'p_week': week});
       if (res is Map) return res.cast<String, dynamic>();
       return null;
-    } catch (_) { return null; }
+    } catch (e, st) {
+      reportError('CoachProgramService.createWeeklyReview', e, st);
+      return null;
+    }
   }
 
   /// Ask the LLM to phrase the brief into coach + client text (grounded).
@@ -63,7 +142,10 @@ class CoachProgramService {
       final d = res.data;
       if (d is Map) return d.cast<String, dynamic>();
       return null;
-    } catch (_) { return null; }
+    } catch (e, st) {
+      reportError('CoachProgramService.generateCommunication', e, st);
+      return null;
+    }
   }
 
   Future<bool> updateCommunication(String id, String clientText, String coachText) async {
@@ -71,14 +153,20 @@ class CoachProgramService {
       await _db.rpc('update_communication',
           params: {'p_id': id, 'p_client_text': clientText, 'p_coach_text': coachText});
       return true;
-    } catch (_) { return false; }
+    } catch (e, st) {
+      reportError('CoachProgramService.updateCommunication', e, st);
+      return false;
+    }
   }
 
   Future<bool> sendCommunication(String id) async {
     try {
       await _db.rpc('send_communication', params: {'p_id': id});
       return true;
-    } catch (_) { return false; }
+    } catch (e, st) {
+      reportError('CoachProgramService.sendCommunication', e, st);
+      return false;
+    }
   }
 
   // ── Predictive Intelligence Engine ───────────────────────
@@ -106,12 +194,17 @@ class CoachProgramService {
   // ── Continuous Coaching Engine ───────────────────────────
   /// Record a completed week's structured feedback (upsert by program+week).
   Future<bool> submitWeeklyFeedback(String programId, int week, Map<String, dynamic> data) async {
+    lastError = null; // never report an earlier call's error
     try {
       await _db.from('weekly_feedback').upsert(
         {'program_id': programId, 'week': week, ...data},
         onConflict: 'program_id,week');
       return true;
-    } catch (_) { return false; }
+    } catch (e, st) {
+      lastError = e;
+      reportError('CoachProgramService.submitWeeklyFeedback', e, st);
+      return false;
+    }
   }
 
   /// Deterministic coaching evaluation for a week's feedback → recommended action.
@@ -120,7 +213,10 @@ class CoachProgramService {
       final res = await _db.rpc('evaluate_week', params: {'p_program_id': programId, 'p_week': week});
       if (res is Map) return res.cast<String, dynamic>();
       return null;
-    } catch (_) { return null; }
+    } catch (e, st) {
+      reportError('CoachProgramService.evaluateWeek', e, st);
+      return null;
+    }
   }
 
   /// Apply regeneration to FUTURE weeks (completed locked). Returns status +
@@ -132,7 +228,10 @@ class CoachProgramService {
           params: {'p_program_id': programId, 'p_week': week, 'p_approved': approved});
       if (res is Map) return res.cast<String, dynamic>();
       return null;
-    } catch (_) { return null; }
+    } catch (e, st) {
+      reportError('CoachProgramService.regenerateProgram', e, st);
+      return null;
+    }
   }
 
   // ── Programs ────────────────────────────────────────────
@@ -149,6 +248,11 @@ class CoachProgramService {
 
   Future<Map<String, dynamic>> createProgram(Map<String, dynamic> data) async {
     final coachId = _db.auth.currentUser?.id;
+    // M25 · S3 · REVIEW_S2 F2: as assignHabits, refuse rather than send: with
+    // nobody signed in the insert went out with the anon key and a null
+    // coach_id. createEngineProgram reaches this in the same turn, before any
+    // await, and records it as its own failure.
+    if (coachId == null) throw StateError('Not signed in — the program was not saved.');
     return await _db.from('workout_programs').insert({
       ...data,
       'coach_id': coachId,
@@ -213,19 +317,61 @@ class CoachProgramService {
   Future<void> assignProgram(String programId, String clientId) async {
     final coachId = _db.auth.currentUser?.id;
     if (coachId == null) return;
-    // Deactivate any existing assignment
-    await _db.from('workout_program_assignments')
-        .update({'status': 'replaced'})
-        .eq('client_id', clientId)
-        .eq('status', 'active');
-    await _db.from('workout_program_assignments').insert({
+    // M15: the new assignment is saved FIRST. Retiring the current one first
+    // meant a failed insert left the client with no program at all, while the
+    // coach read "Couldn't assign" as "nothing changed". Between the two writes
+    // the client has two active rows for an instant; every reader takes the
+    // newest (DD-B1: getMyAssignedProgram, the coach's client page, the roster),
+    // which is this one.
+    final inserted = await _db.from('workout_program_assignments').insert({
       'program_id': programId,
       'client_id': clientId,
       'coach_id': coachId,
       'start_date': DateTime.now().toIso8601String().split('T')[0],
       'current_week': 1,
       'status': 'active',
-    });
+    }).select('id');
+    final newId = (inserted as List).isEmpty ? null : inserted.first['id'];
+    if (_db.auth.currentUser?.id != coachId) {
+      // Another account signed in while the insert was out: the retire (and
+      // the notice below) would go out as THEM, against their own rows for
+      // this client. The new assignment is saved and newest wins; nothing
+      // more is sent in another account's name (W20).
+      reportError('CoachProgramService.assignProgram.retire',
+          StateError('retiring the replaced program: the signed-in account changed'));
+      return;
+    }
+    if (newId == null) {
+      // Saved, but not handed back, so it cannot be told apart from the rows
+      // to retire: an unfiltered retire would retire it too. The older rows
+      // stay active and the newest still wins; recorded, not guessed.
+      reportError('CoachProgramService.assignProgram.retire',
+          StateError('the new assignment was not returned; nothing was retired'));
+    } else {
+      // Deactivate the client's other active assignments -- the filters as
+      // before, sparing the row just saved. Reported, not thrown (independent
+      // review, mission 15): the new assignment IS saved and is the one every
+      // reader takes (newest wins), so a failed retire thrown from here read
+      // "Couldn't assign the program" for a program that was assigned, and a
+      // retry saved it again.
+      try {
+        await _db.from('workout_program_assignments')
+            .update({'status': 'replaced'})
+            .eq('client_id', clientId)
+            .eq('status', 'active')
+            .neq('id', newId);
+      } catch (e) {
+        reportError('CoachProgramService.assignProgram.retire', e);
+      }
+    }
+    // The notice goes out as the coach who assigned, or not at all
+    // (security review F3, mission 15): an account that signed in while the
+    // retire was out would otherwise send it.
+    if (_db.auth.currentUser?.id != coachId) {
+      reportError('CoachProgramService.assignProgram.notify',
+          StateError('client not notified: the signed-in account changed'));
+      return;
+    }
     // Best-effort, and reported: the change above is saved, and a failed
     // notification thrown from here read as a failed save (N3).
     try {
@@ -333,6 +479,13 @@ class CoachProgramService {
       'p_water_target_oz': waterOz,
       'p_notes': notes,
     });
+    // M25 · X-4 · the notice goes out as the coach who saved the plan, or not
+    // at all, as assignProgram's (security review F3, mission 15).
+    if (_db.auth.currentUser?.id != coachId) {
+      reportError('CoachProgramService.assignNutritionPlan.notify',
+          StateError('client not notified: the signed-in account changed'));
+      return;
+    }
     // Best-effort, and reported: the change above is saved, and a failed
     // notification thrown from here read as a failed save (N3).
     try {
@@ -388,6 +541,14 @@ class CoachProgramService {
         .update({'is_active': false})
         .eq('client_id', clientId)
         .eq('is_active', true);
+    // M25 · X-3 · P0-FL-59d: the switch-off is a wait in which someone else
+    // can sign in (or nobody). The new habits and the notice go out as the
+    // coach who started, or not at all; nothing is assigned, so it refuses as
+    // it does with nobody signed in. (The switch-off already ran as that
+    // coach: the client is left with no active habits, as before this check.)
+    if (_db.auth.currentUser?.id != coachId) {
+      throw StateError('habits were not assigned: the signed-in account changed');
+    }
     final rows = habits.map((h) => {
       ...h,
       'client_id': clientId,
@@ -395,6 +556,13 @@ class CoachProgramService {
       'is_active': true,
     }).toList();
     await _db.from('client_habits').insert(rows);
+    // The habits are assigned; the notice goes out as the coach who assigned
+    // them, or not at all, as assignProgram's.
+    if (_db.auth.currentUser?.id != coachId) {
+      reportError('CoachProgramService.assignHabits.notify',
+          StateError('client not notified: the signed-in account changed'));
+      return;
+    }
     // Best-effort, and reported: the change above is saved, and a failed
     // notification thrown from here read as a failed save (N3).
     try {
@@ -450,18 +618,30 @@ class CoachProgramService {
   }
 
   // Returns current streak per habit_id, calculated from the last 90 days of logs.
-  Future<Map<String, int>> getHabitStreaks() async {
+  Future<Map<String, int>> getHabitStreaks() async => {
+        for (final e in (await getHabitHistory()).entries) e.key: e.value.streak,
+      };
+
+  /// Each habit's completed days (`yyyy-mm-dd`) in the last 90 days and the
+  /// streak they make.
+  ///
+  /// M19 · WN-1: the days are what a habit row counts ("3 of 7 this week");
+  /// they were read here and thrown away, and every row said 0 of 7.
+  /// M19 · WN-2: read page by page (`readAllRows`). One request answers at
+  /// most 1000 rows, so with 12 habits done daily the oldest days were cut
+  /// off and a long streak counted short.
+  Future<Map<String, ({Set<String> days, int streak})>> getHabitHistory() async {
     final userId = _db.auth.currentUser?.id;
     if (userId == null) return {};
     final since = DateTime.now().subtract(const Duration(days: 90));
-    final data = await _db
+    final logs = await readAllRows(() => _db
         .from('habit_logs')
-        .select('habit_id, logged_date, completed')
+        .select('id, habit_id, logged_date, completed')
         .eq('user_id', userId)
         .gte('logged_date', since.toIso8601String().split('T')[0])
-        .order('logged_date', ascending: false);
+        .order('logged_date', ascending: false)
+        .order('id', ascending: true));
 
-    final logs = List<Map<String, dynamic>>.from(data);
     final completedDates = <String, Set<String>>{};
     for (final log in logs) {
       if (log['completed'] == true) {
@@ -471,23 +651,11 @@ class CoachProgramService {
       }
     }
 
-    String fmt(DateTime d) => d.toIso8601String().split('T')[0];
-
-    final result = <String, int>{};
-    for (final entry in completedDates.entries) {
-      int streak = 0;
-      var check = DateTime.now();
-      // If today not completed yet, start from yesterday
-      if (!entry.value.contains(fmt(check))) {
-        check = check.subtract(const Duration(days: 1));
-      }
-      while (entry.value.contains(fmt(check))) {
-        streak++;
-        check = check.subtract(const Duration(days: 1));
-      }
-      result[entry.key] = streak;
-    }
-    return result;
+    final now = DateTime.now();
+    return {
+      for (final entry in completedDates.entries)
+        entry.key: (days: entry.value, streak: habitStreakFrom(entry.value, now)),
+    };
   }
 
   Future<void> addCustomHabit({

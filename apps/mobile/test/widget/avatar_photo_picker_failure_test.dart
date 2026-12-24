@@ -202,8 +202,12 @@ void main() {
       'shown, with no notice', (t) async {
     await open(t);
     await tapPhoto(t);
+    // M18 · SA-7: each photo is its own object (`avatar-<ms>.png`); the fixed
+    // `avatar.png` was overwritten before the profile was pointed at it.
     await pumpUntil(
-        t, () => (shownAvatar(t) ?? '').contains('/avatars/$_uid/avatar.png'),
+        t,
+        () => RegExp('/avatars/$_uid/avatar-\\d+\\.png')
+            .hasMatch(shownAvatar(t) ?? ''),
         what: 'the new avatar');
     expect(server.storage, hasLength(1));
     expect(links().single, contains('select=id'));

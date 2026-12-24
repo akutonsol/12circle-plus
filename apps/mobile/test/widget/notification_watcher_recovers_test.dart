@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:circle_fitness/core/observability/app_failure.dart';
 import 'package:circle_fitness/core/notifications/notification_watcher.dart';
 import 'package:circle_fitness/features/workout/data/models/workout_model.dart';
 import 'package:circle_fitness/features/workout/domain/workout_provider.dart';
@@ -382,6 +383,38 @@ void main() {
       expect(programReads(), atLoad);
       expect(server.notificationReads, 1, reason: 'a healthy stream reads once');
     } finally {
+      await unmount(tester);
+    }
+  });
+
+  // Mission 18 · MC-6 (completeness sweep): the watcher dropped its stream's
+  // errors (`onError: (_) {}`): a failing read or channel here left no trace,
+  // though this watcher drives the re-reads of programs, plans, check-ins and
+  // invites, while the notifications list's own stream records the same
+  // failure (`NotificationsNotifier.stream`). Recorded now as
+  // `NotificationWatcher.stream`; listening again is unchanged.
+  // HOW TO SEE IT FAIL: notification_watcher.dart from
+  // cplus-run/mission18/before_copies/mc6/ (failfirst/m18_mc6_prefix.log).
+  testWidgets('M18 · MC-6: a failed read is recorded, and it still recovers',
+      (tester) async {
+    final reported = <String>[];
+    setFailureSink((f) => reported.add(f.origin));
+    try {
+      server.notificationsFail = true;
+      final programReads = await mount(tester);
+      expect(server.notificationReads, 1,
+          reason: 'premise: it read once, and the read failed');
+      expect(reported, contains('NotificationWatcher.stream'),
+          reason: 'THE defect: the failure was recorded nowhere');
+
+      server.notificationsFail = false;
+      await tester.pump(const Duration(seconds: 5));
+      final before = programReads();
+      realtime.insert(_notification('n-6', 'program_assigned'));
+      await deliver(tester);
+      expect(programReads() - before, 1, reason: 'recovery is unchanged');
+    } finally {
+      resetFailureSink();
       await unmount(tester);
     }
   });

@@ -1,7 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../coach/data/coach_program_service.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/finite_number.dart';
 import '../../../core/realtime/realtime.dart';
 import '../data/program_schedule.dart';
 import '../data/workout_service.dart';
@@ -28,7 +30,12 @@ final coachAdjustmentProvider = FutureProvider.autoDispose<CoachAdjustment?>((re
     title: insight['title']?.toString() ?? 'Today’s Coaching',
     body: insight['body']?.toString() ?? '',
     focus: data['focus']?.toString(),
-    intensityDelta: (data['intensity_delta'] as num?)?.round() ?? 0,
+    // M25 · NUM-08: an LLM field. "+5" is 5; "high" is no change (recorded);
+    // `as num?` threw and lost the banner.
+    intensityDelta: finiteNumberOrNull(data['intensity_delta'],
+                'ai_insights.data.intensity_delta ${insight['id']}')
+            ?.round() ??
+        0,
     readFor: uid,
   );
 });
@@ -57,9 +64,9 @@ final programSessionStatusProvider =
     FutureProvider<Map<String, Map<String, dynamic>>>((ref) async {
   // QAX-SES-01: recompute for whoever is signed in now, not whoever was.
   ref.watch(currentUserProvider);
-  ref.watch(tableTickerProvider('workout_sessions'));
+  watchTableChanges(ref, 'workout_sessions');
   // Followed for this member's own rows only (kOwnRowTickers, R3-13).
-  ref.watch(tableTickerProvider('workout_set_logs'));
+  watchTableChanges(ref, 'workout_set_logs');
   final db = Supabase.instance.client;
   final uid = db.auth.currentUser?.id;
   if (uid == null) return {};
@@ -163,13 +170,106 @@ final selectedWorkoutProvider = StateProvider<Workout?>((ref) {
 /// the progress ring). App-scoped so it survives navigating away and resumes at
 /// the correct remaining time. Null = no rest running. Dropped when the account
 /// changes: one member's rest must not sound over, or cost points to, another.
+///
+/// **What the rest has already cost is the rest's too (WR-3, mission 16).** The
+/// overrun's −5, how many charges were taken (capped at
+/// [kOvertimeChargeCap]) and how many 20-second intervals the banner has
+/// already charged lived in the Workout Zone and in its banner. The rest
+/// survived leaving the Zone; they did not. Coming back during overtime
+/// charged the overrun again, charged an interval already charged and
+/// restarted the cap. They live here now, so whichever view shows the rest
+/// reads what it has already cost.
+///
+/// An update to that accounting is a new value of the SAME rest: compare
+/// rests with [isSameRest], not with `identical`.
 class RestTimerState {
   final DateTime end;
   final int total;
-  const RestTimerState(this.end, this.total);
+
+  /// The overrun's first −5 has been taken.
+  final bool overtimeCharged;
+
+  /// Charges taken for this rest's overrun, the first one included.
+  final int overtimeCharges;
+
+  /// How many penalty intervals the banner has already seen and charged (or
+  /// skipped at the cap). A banner built again starts from here.
+  final int penalizedIntervals;
+
+  final Object _rest;
+
+  /// The rest a set started, kept through any "+30s" given it since
+  /// ([extendRest]). An extension is a new rest for the charges — it starts
+  /// with a fresh budget — but it is still the one that set started: what
+  /// stops with a workout (Mission 17 · M17-004c).
+  final Object _started;
+
+  RestTimerState(DateTime end, int total) : this._fresh(end, total, Object());
+
+  RestTimerState._fresh(this.end, this.total, this._started)
+      : overtimeCharged = false,
+        overtimeCharges = 0,
+        penalizedIntervals = 0,
+        _rest = Object();
+
+  const RestTimerState._(this.end, this.total, this.overtimeCharged,
+      this.overtimeCharges, this.penalizedIntervals, this._rest, this._started);
+
+  RestTimerState _with({bool? charged, int? charges, int? intervals}) =>
+      RestTimerState._(end, total, charged ?? overtimeCharged,
+          charges ?? overtimeCharges, intervals ?? penalizedIntervals, _rest,
+          _started);
+
+  /// Whether [other] is this rest, whatever it has been charged since.
+  bool isSameRest(RestTimerState? other) =>
+      other != null && identical(other._rest, _rest);
+
+  /// Whether [other] is this rest or this rest given more time ("+30s"),
+  /// however often — not a rest another set started.
+  bool isSameRestOrExtended(RestTimerState? other) =>
+      other != null && identical(other._started, _started);
+
+  /// The banner has seen [intervals] penalty intervals of the overrun.
+  RestTimerState sawIntervals(int intervals) => intervals <= penalizedIntervals
+      ? this
+      : _with(intervals: intervals);
 }
 
 final restTimerProvider = StateProvider<RestTimerState?>((ref) {
+  ref.watch(restoringUserIdProvider);
+  return null;
+});
+
+/// At most this many charges for one rest's overrun — the first −5 included —
+/// so a forgotten timer cannot zero the whole score.
+const kOvertimeChargeCap = 8;
+
+/// What a rest's overtime costs now, given what it has already cost.
+typedef OvertimeCharge = ({RestTimerState next, bool charge});
+
+/// The rest has just been seen running over. Its first −5 is taken once per
+/// rest, however many views see it run over.
+OvertimeCharge chargeOvertimeStart(RestTimerState rest) => rest.overtimeCharged
+    ? (next: rest, charge: false)
+    : (next: rest._with(charged: true, charges: rest.overtimeCharges + 1),
+        charge: true);
+
+/// Another penalty interval of the overrun: one more charge, up to
+/// [kOvertimeChargeCap] for the rest.
+OvertimeCharge chargeOvertimeInterval(RestTimerState rest) =>
+    rest.overtimeCharges >= kOvertimeChargeCap
+        ? (next: rest, charge: false)
+        : (next: rest._with(charges: rest.overtimeCharges + 1), charge: true);
+
+/// The rest overrun banked for a workout session, app-wide like the rest
+/// itself (WR-3, mission 16): the Workout Zone is rebuilt whenever it is left
+/// and re-entered, and the idle total it kept went with it. Keyed by the
+/// session it belongs to, so a later session starts from 0. Saved with the
+/// elapsed clock (`idle_seconds`), so a restart resumes it from the server.
+/// Dropped when the account changes.
+typedef SessionIdle = ({String sessionId, int seconds});
+
+final sessionIdleProvider = StateProvider<SessionIdle?>((ref) {
   ref.watch(restoringUserIdProvider);
   return null;
 });
@@ -205,13 +305,14 @@ ExtendedRest extendRest(RestTimerState current, DateTime now, {int bonus = 30}) 
   final over = now.difference(current.end).inSeconds;
   if (over > 0) {
     return (
-      next: RestTimerState(now.add(Duration(seconds: bonus)), bonus),
+      next: RestTimerState._fresh(
+          now.add(Duration(seconds: bonus)), bonus, current._started),
       bankedOvertime: over,
     );
   }
   return (
-    next: RestTimerState(
-        current.end.add(Duration(seconds: bonus)), current.total + bonus),
+    next: RestTimerState._fresh(current.end.add(Duration(seconds: bonus)),
+        current.total + bonus, current._started),
     bankedOvertime: 0,
   );
 }
@@ -333,6 +434,78 @@ class ActiveWorkoutNotifier
   /// ([beginSession]); one whose save failed is let go first ([releaseUnsaved]).
   final Set<String> _held = {};
 
+  /// M18 · review S12-1: per set id, a completion not yet stored, with the
+  /// saves of that set still out ([saveStarted]/[saveEnded]). The save made
+  /// from the tick and any later save of the set (a note, a correction) all
+  /// carry `completed: true`, so the completion is stored once any of them
+  /// is; it is let go when none of them was and the last one has answered.
+  /// Tied to the completing save alone, a later save's edit replaced the entry
+  /// it compared against and both could fail with the set still ticked.
+  final Map<String, _UnstoredCompletion> _unstored = {};
+
+  /// M22 · A-04: the set saves still out, by the workout they were sent for.
+  /// Kept here, app-wide, and not by the Zone's view: the view is rebuilt
+  /// whenever the Zone is left through the bottom nav, and a save sent from
+  /// the view that was left is still its workout's. Finish waits on them
+  /// ([savesSettled]) whichever view it is pressed in (WK-FIN-1).
+  ///
+  /// By workout, so another workout's Finish never waits on these. Not
+  /// cleared by [reset]: "Leave For Now" resets the sets in memory while
+  /// their saves are still the workout's. Each one is taken out when it has
+  /// answered ([saveIn]), and the next member gets a notifier of their own.
+  final Map<String?, Set<Future<void>>> _savesOut = {};
+
+  /// A set save of [workoutId]'s is out; [answered] completes when it has
+  /// answered, either way.
+  void saveOut(String? workoutId, Future<void> answered) =>
+      (_savesOut[workoutId] ??= <Future<void>>{}).add(answered);
+
+  /// The save [saveOut] registered has answered.
+  void saveIn(String? workoutId, Future<void> answered) {
+    final out = _savesOut[workoutId];
+    if (out == null) return;
+    out.remove(answered);
+    if (out.isEmpty) _savesOut.remove(workoutId);
+  }
+
+  /// Completes once [workoutId]'s set saves out now, and any sent while
+  /// waiting for them, have all answered. Unbounded: the caller bounds it.
+  Future<void> savesSettled(String? workoutId) async {
+    for (var out = _savesOut[workoutId];
+        out != null && out.isNotEmpty;
+        out = _savesOut[workoutId]) {
+      await Future.wait(out.toList());
+    }
+  }
+
+  /// A save of [setId] is going out; [completing] when it was made from the
+  /// tick that completed the set. Returns the ticket to give [saveEnded].
+  Object? saveStarted(String setId, {required bool completing}) {
+    final waiting =
+        completing ? (_unstored[setId] = _UnstoredCompletion()) : _unstored[setId];
+    if (waiting == null) return null;
+    waiting.out++;
+    return waiting;
+  }
+
+  /// The save [saveStarted] gave [ticket] for has answered: [stored] when it
+  /// was written, [failed] when it was not and its member is still the one
+  /// signed in (neither: it was dropped unanswered, which decides nothing).
+  /// A ticket from before a reset, a session switch or a later tick is not
+  /// the set's current completion and changes nothing.
+  void saveEnded(String setId, Object? ticket,
+      {required bool stored, required bool failed}) {
+    if (ticket is! _UnstoredCompletion) return;
+    ticket.out--;
+    if (!identical(_unstored[setId], ticket)) return;
+    if (stored) {
+      _unstored.remove(setId);
+    } else if (failed && ticket.out == 0) {
+      _unstored.remove(setId);
+      releaseUnsaved(setId);
+    }
+  }
+
   /// Records that the save of [setId] is about to wait on the session being
   /// opened, because none is bound yet. True when it was held: the caller then
   /// owes [releaseUnsaved] if that save does not go out.
@@ -389,6 +562,7 @@ class ActiveWorkoutNotifier
         if (_held.contains(e.key) && ids.contains(e.key)) e.key: e.value,
     };
     _held.clear();
+    _unstored.removeWhere((id, _) => !kept.containsKey(id));
     state = kept;
   }
 
@@ -546,8 +720,15 @@ class ActiveWorkoutNotifier
   void reset() {
     _sessionId = null;
     _held.clear();
+    _unstored.clear();
     state = {};
   }
+}
+
+/// A completion not yet stored, and how many saves of its set are still out
+/// ([ActiveWorkoutNotifier.saveStarted]).
+class _UnstoredCompletion {
+  int out = 0;
 }
 
 /// The selected workout once it has been FILED (C14-62d-03), or null.
@@ -563,6 +744,23 @@ final filedWorkoutProvider = StateProvider<Workout?>((ref) {
   ref.watch(restoringUserIdProvider);
   ref.watch(selectedWorkoutProvider);
   return null;
+});
+
+/// Sessions whose `workout_logs` row is already in (mission 15, round 2).
+///
+/// A finish whose log landed but whose session completion failed is retried;
+/// the retry must not insert the log again: one workout, one row. The view
+/// remembered that, and the view is rebuilt whenever the Zone is left, so a
+/// member who left and came back to finish filed the log twice. Kept here, by
+/// session id, for the member it was filed for. Known limits, all closed only
+/// by the session on the log row (a server change, OD-M15-23): an app kill
+/// between the two writes, and any change of account in between (this resets
+/// with the account, A → B → A included), still file the log twice; and the
+/// one row keeps the first attempt's duration and calories if the member
+/// trains on before finishing again.
+final filedLogSessionsProvider = StateProvider<Set<String>>((ref) {
+  ref.watch(restoringUserIdProvider);
+  return const <String>{};
 });
 
 final activeWorkoutProvider = StateNotifierProvider<ActiveWorkoutNotifier,
@@ -599,7 +797,7 @@ final totalWorkoutCountProvider = FutureProvider<int>((ref) async {
 final activeSessionProvider = FutureProvider<WorkoutSessionRecord?>((ref) async {
   // QAX-SES-01: recompute for whoever is signed in now, not whoever was.
   ref.watch(currentUserProvider);
-  ref.watch(tableTickerProvider('workout_sessions'));
+  watchTableChanges(ref, 'workout_sessions');
   final uid = Supabase.instance.client.auth.currentUser?.id;
   if (uid == null) return null;
   // Errors propagate. A failed lookup returned as `null` is indistinguishable
@@ -613,9 +811,32 @@ final workoutSessionStoreProvider = Provider<WorkoutSessionStore>(
   (ref) => SupabaseWorkoutSessionStore(),
 );
 
-final workoutSessionManagerProvider = Provider<WorkoutSessionManager>(
-  (ref) => WorkoutSessionManager(ref.watch(workoutSessionStoreProvider)),
-);
+final workoutSessionManagerProvider = Provider<WorkoutSessionManager>((ref) {
+  // The app's container, not this provider's ref: a start answers after
+  // awaits, when this provider may have been rebuilt.
+  final app = ref.container;
+  // M25 · TIDY3 (FIX5 R2): for the member whose sessions were abandoned, in
+  // their generation's container now: after A -> B -> A while an abandon was
+  // out, [app] is A's first container, disposed. Nothing for anyone else.
+  return WorkoutSessionManager(ref.watch(workoutSessionStoreProvider),
+      onAbandoned: (owner) =>
+          refreshForAccount(app, owner, refreshAfterAbandoned));
+});
+
+/// What an abandoned session changes, re-read wherever one is abandoned (End,
+/// the Resume banner's Discard, a start that supersedes another session, the
+/// manager's clean-up of duplicates). It counts against the Train hub's DONE
+/// RATE (M17 · WK-4), and its kept set logs count toward PRs, the logged
+/// exercise names and progression (M18 · CL-4).
+///
+/// M18 · review_post PL-2: CL-4 added the last three to End only; Discard and
+/// the manager's abandons still re-read the rate alone.
+void refreshAfterAbandoned(ProviderContainer container) {
+  container.invalidate(completionRateProvider);
+  container.invalidate(personalRecordsProvider);
+  container.invalidate(loggedExerciseNamesProvider);
+  container.invalidate(exerciseProgressionProvider);
+}
 
 final workoutSessionRestorerProvider = Provider<WorkoutSessionRestorer>((ref) {
   final service = ref.watch(workoutServiceProvider);
@@ -731,17 +952,24 @@ Future<Workout?> bindSessionToSelectedWorkout(
     return null;
   }
   final manager = ref.read(workoutSessionManagerProvider);
-  final assigned = await ref.read(assignedWorkoutsProvider.future);
-  if (!ref.context.mounted) return null;
-  if (signedInNow(ref) != uid) {
-    reportError('bindSessionToSelectedWorkout',
-        StateError('resuming a workout: the signed-in account changed'));
-    return null;
+  // J7: the session's own snapshot first, as the cold-start restorer does.
+  // Reading the whole assigned program first meant a program that could not
+  // be read failed Resume for a session that carries everything needed to
+  // rebuild it.
+  var workout = manager.workoutForSession(session);
+  if (workout == null) {
+    final assigned = await ref.read(assignedWorkoutsProvider.future);
+    if (!ref.context.mounted) return null;
+    if (signedInNow(ref) != uid) {
+      reportError('bindSessionToSelectedWorkout',
+          StateError('resuming a workout: the signed-in account changed'));
+      return null;
+    }
+    workout = manager.workoutForSession(
+      session,
+      candidates: [...assigned, ...ref.read(workoutsProvider)],
+    );
   }
-  final workout = manager.workoutForSession(
-    session,
-    candidates: [...assigned, ...ref.read(workoutsProvider)],
-  );
   if (workout != null) {
     ref.read(selectedWorkoutProvider.notifier).state = workout;
   }
@@ -758,7 +986,7 @@ final totalVolumeProvider = FutureProvider<double>((ref) async {
   return ref.watch(workoutServiceProvider).getTotalVolumeLifted();
 });
 
-final completionRateProvider = FutureProvider<double>((ref) async {
+final completionRateProvider = FutureProvider<double?>((ref) async {
   ref.watch(currentUserProvider);
   return ref.watch(workoutServiceProvider).getCompletionRate();
 });

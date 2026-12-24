@@ -9,6 +9,8 @@ import 'package:speech_to_text/speech_to_text.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show Supabase;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/chip_strip.dart';
+import '../../../core/widgets/named_icon_button.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../domain/ai_nutrition_provider.dart';
 import 'widgets/ai_chat_bubble.dart';
@@ -267,12 +269,19 @@ class _AiNutritionScreenState extends ConsumerState<AiNutritionScreen> {
               shape: BoxShape.circle),
             child: const Icon(Icons.psychology, color: AppColors.purple, size: 18)),
           const SizedBox(width: 8),
-          const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('AI Nutrition Coach',
-              style: TextStyle(color: AppColors.white, fontSize: 15, fontWeight: FontWeight.w600)),
-            Text('Powered by Claude',
-              style: TextStyle(color: AppColors.textTertiary, fontSize: 11)),
-          ]),
+          // M17 · UX-30: the title takes the room between the back button
+          // and the menu; an app bar has one line's height, so each line
+          // ends in "…" when it does not fit.
+          const Flexible(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('AI Nutrition Coach',
+                maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: AppColors.white, fontSize: 15, fontWeight: FontWeight.w600)),
+              Text('Powered by Claude',
+                maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: AppColors.textTertiary, fontSize: 11)),
+            ]),
+          ),
         ]),
         actions: [
           PopupMenuButton(
@@ -323,18 +332,20 @@ class _AiNutritionScreenState extends ConsumerState<AiNutritionScreen> {
                         shape: BoxShape.circle),
                       child: const Icon(Icons.psychology, color: AppColors.purple, size: 20)),
                     const SizedBox(width: 8),
-                    Container(
+                    // Mission 17 · UX-47: the bubble overflowed from 1.3x; it
+                    // keeps its own width up to the line's, and its words wrap.
+                    Flexible(child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                       decoration: BoxDecoration(
                         color: AppColors.surfaceDark,
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(color: AppColors.surfaceDarkElevated)),
-                      child: const Row(children: [
+                      child: const Row(mainAxisSize: MainAxisSize.min, children: [
                         SizedBox(width: 16, height: 16,
                           child: CircularProgressIndicator(color: AppColors.purple, strokeWidth: 2)),
                         SizedBox(width: 8),
-                        Text('Thinking...', style: TextStyle(color: AppColors.textSecondary, fontSize: 14)),
-                      ])),
+                        Flexible(child: Text('Thinking...', style: TextStyle(color: AppColors.textSecondary, fontSize: 14))),
+                      ]))),
                   ]));
               }
               final m = messages[index];
@@ -349,8 +360,9 @@ class _AiNutritionScreenState extends ConsumerState<AiNutritionScreen> {
             })),
 
         // Quick prompts
-        SizedBox(
-          height: 40,
+        // Mission 17 · UX-48: a fixed height cut the chips' words off at large text.
+        ChipStrip(
+          base: 40, style: const TextStyle(fontSize: 12), padding: 18,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -444,8 +456,9 @@ class _AiNutritionScreenState extends ConsumerState<AiNutritionScreen> {
                   color: AppColors.white, size: 20))),
             const SizedBox(width: 8),
 
-            // Send button
-            GestureDetector(
+            // Send button. M17 · UX-40: named "Send", as the chat's (FIT-026).
+            NamedIconButton(
+              label: 'Send',
               onTap: _isLoading ? null : () => _sendMessage(_messageController.text),
               child: Container(
                 width: 40, height: 40,

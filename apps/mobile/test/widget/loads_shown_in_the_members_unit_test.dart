@@ -184,12 +184,22 @@ void main() {
       expect(statValue('Current PR'), '220.5 lb', reason: 'was "100.0kg"');
       expect(statValue('Total Gain'), '+22 lb', reason: 'was "+10.0kg"');
       expect(find.text('198.4 lb'), findsWidgets, reason: "the 90 kg session's pill");
+      // J11 (P5 audit): the chart labels and the volume pills said kg.
+      expect(find.text('MAX WEIGHT (lb)'), findsOneWidget, reason: 'was "MAX WEIGHT (kg)"');
+      expect(find.text('TOTAL VOLUME (lb × reps)'), findsOneWidget);
+      expect(find.text('MAX WEIGHT (kg)'), findsNothing);
+      // 500 kg × reps = 1102.3 lb × reps; 450 = 992.1.
+      expect(find.text('Vol 1102'), findsOneWidget, reason: 'was "Vol 500"');
+      expect(find.text('Vol 992'), findsOneWidget);
     });
 
     testWidgets('a metric member sees kg (control)', (tester) async {
       await show(tester, 'metric');
       expect(statValue('Current PR'), '100 kg');
       expect(statValue('Total Gain'), '+10 kg');
+      expect(find.text('MAX WEIGHT (kg)'), findsOneWidget);
+      expect(find.text('TOTAL VOLUME (kg × reps)'), findsOneWidget);
+      expect(find.text('Vol 500'), findsOneWidget);
     });
   });
 

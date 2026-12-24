@@ -129,6 +129,8 @@ void main() {
           expect(seen, isEmpty);
           final card = find.byType(SectionLoadFailure);
           expectTextNotShrunk(t, card, scale);
+          // M17 · UX-51: and no text cut off by a fixed-size box.
+          expectNoTextClipped(t, card);
           expect(renderedFontSize(t, find.text("Couldn't load $_what")),
               closeTo(13 * scale, 0.01));
           if (!busy) {

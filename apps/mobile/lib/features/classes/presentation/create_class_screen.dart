@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show AuthState, Supabase;
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/decimal_input.dart';
 import '../../../shared/theme/app_background.dart';
 import '../../dashboard/domain/still_reading.dart'
     show
@@ -117,6 +119,14 @@ class _CreateClassScreenState extends ConsumerState<CreateClassScreen> {
         const SnackBar(content: Text('Add a class title'), backgroundColor: Colors.red));
       return;
     }
+    // M17 · MNY-1: a price that cannot be read was sent as no price, and the
+    // paid class was created free.
+    final priceProblem = _paid ? priceInputProblem(_price.text) : null;
+    if (priceProblem != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(priceProblem), backgroundColor: Colors.red));
+      return;
+    }
     if (owner == null) {
       // Nobody was signed in when the form opened: nobody to create it for.
       final e = StateError('create the class: nobody is signed in');
@@ -127,6 +137,7 @@ class _CreateClassScreenState extends ConsumerState<CreateClassScreen> {
       return;
     }
     final messenger = ScaffoldMessenger.of(context);
+    final container = ProviderScope.containerOf(context, listen: false);
     setState(() => _saving = true);
     final when = DateTime(_date.year, _date.month, _date.day, _time.hour, _time.minute);
     try {
@@ -142,7 +153,7 @@ class _CreateClassScreenState extends ConsumerState<CreateClassScreen> {
         location: _location.text.trim().isEmpty ? null : _location.text.trim(),
         meetingLink: _link.text.trim().isEmpty ? null : _link.text.trim(),
         maxCapacity: _capacity,
-        price: _paid ? double.tryParse(_price.text.trim()) : null,
+        price: _paid ? parsePriceInput(_price.text) : null,
       );
     } catch (e, st) {
       // Recorded once. When the account left meanwhile, that one record says
@@ -166,7 +177,14 @@ class _CreateClassScreenState extends ConsumerState<CreateClassScreen> {
     // Created for [owner]; if they left meanwhile, the next account is not
     // taken back to a list as if it had made it.
     if (_left(owner, 'create the class (answered)')) return;
-    if (mounted) Navigator.pop(context, true);
+    if (mounted) {
+      Navigator.pop(context, true); // its opener reads the classes again
+      return;
+    }
+    // M26 · FOLLOW1: the form is gone (A -> B -> A), so no `true` reaches the
+    // opener: read them again on the coach's container of now.
+    refreshForAccount(container, owner,
+        (live) => live.read(refreshClassesProvider.notifier).state++);
   }
 
   @override
@@ -188,7 +206,10 @@ class _CreateClassScreenState extends ConsumerState<CreateClassScreen> {
             _label('Category'),
             Wrap(spacing: 8, runSpacing: 8, children: _types.map((t) {
               final on = _type == t;
-              return GestureDetector(
+              // M26 · W1 · EA-I4-08: the choice is said, not only drawn.
+              return MergeSemantics(child: Semantics(
+                button: true, selected: on, inMutuallyExclusiveGroup: true,
+                child: GestureDetector(
                 onTap: () => setState(() => _type = t),
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -199,7 +220,7 @@ class _CreateClassScreenState extends ConsumerState<CreateClassScreen> {
                   child: Text(t[0].toUpperCase() + t.substring(1),
                       style: TextStyle(color: on ? AppColors.purple : AppColors.textSecondary, fontSize: 12)),
                 ),
-              );
+              )));
             }).toList()),
             const SizedBox(height: 16),
             // Online vs in-person
@@ -291,7 +312,8 @@ class _CreateClassScreenState extends ConsumerState<CreateClassScreen> {
       _label(label),
       TextField(
         controller: c, maxLines: maxLines,
-        keyboardType: number ? TextInputType.number : TextInputType.text,
+        // M17 · MNY-1: the price is the only number field; cents can be typed.
+        keyboardType: number ? decimalKeyboard : TextInputType.text,
         style: const TextStyle(color: AppColors.white),
         decoration: InputDecoration(
           hintText: hint, hintStyle: const TextStyle(color: AppColors.textTertiary),
@@ -303,6 +325,7 @@ class _CreateClassScreenState extends ConsumerState<CreateClassScreen> {
       ),
     ]);
 
+  // M17 · UX-37: the value wraps beside its icon.
   Widget _pickerTile(IconData icon, String value, VoidCallback onTap) => GestureDetector(
     onTap: onTap,
     child: Container(
@@ -312,7 +335,7 @@ class _CreateClassScreenState extends ConsumerState<CreateClassScreen> {
       child: Row(children: [
         Icon(icon, color: AppColors.purple, size: 18),
         const SizedBox(width: 10),
-        Text(value, style: const TextStyle(color: AppColors.white, fontSize: 14)),
+        Expanded(child: Text(value, style: const TextStyle(color: AppColors.white, fontSize: 14))),
       ]),
     ),
   );

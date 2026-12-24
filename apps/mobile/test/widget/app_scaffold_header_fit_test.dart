@@ -103,6 +103,8 @@ void main() {
             await mount(t, title: title, back: back);
             expect(seen, isEmpty);
             expectTextNotShrunk(t, find.text(title), scale);
+            // M17 · UX-51: and no text cut off by a fixed-size box.
+            expectNoTextClipped(t, find.text(title));
             expect(renderedFontSize(t, find.text(title)), closeTo(18 * scale, 0.01));
             expectReadable(t, title);
             // Everything between the leading control and the icon is its.
@@ -127,6 +129,8 @@ void main() {
                   : 'GOOD EVENING';
           for (final (text, size) in [(greeting, 10.0), ('Alexandria', 20.0)]) {
             expectTextNotShrunk(t, find.text(text), scale);
+            // M17 · UX-51: and no text cut off by a fixed-size box.
+            expectNoTextClipped(t, find.text(text));
             expect(renderedFontSize(t, find.text(text)), closeTo(size * scale, 0.01));
             expectReadable(t, text);
           }

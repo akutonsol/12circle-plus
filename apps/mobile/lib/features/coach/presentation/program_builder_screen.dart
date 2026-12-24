@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/decimal_input.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../dashboard/domain/still_reading.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../domain/coach_ecosystem_provider.dart';
+import '../../../core/utils/count_label.dart';
 
 const _bg     = Color(0xFF030303);
 const _card   = Color(0xFF0E0B16);
@@ -24,9 +27,14 @@ const _difficulties = ['beginner', 'intermediate', 'advanced'];
 ///
 /// Takes the container, read before the write, rather than a `WidgetRef`: a coach
 /// can leave while the write is in flight, and a disposed widget's `ref` throws.
-void _refreshProgramDays(ProviderContainer container, String programId) {
-  container.invalidate(programWorkoutsProvider(programId));
-  container.invalidate(myProgramsProvider);
+/// M25 · FIX5: refreshed in the container [owner]'s generation holds now
+/// (A -> B -> A: not [container], disposed); nothing for another account.
+void _refreshProgramDays(
+    ProviderContainer container, String? owner, String programId) {
+  refreshForAccount(container, owner, (c) {
+    c.invalidate(programWorkoutsProvider(programId));
+    c.invalidate(myProgramsProvider);
+  });
 }
 
 const _createFailedMessage =
@@ -219,7 +227,9 @@ class ProgramLibraryScreen extends ConsumerWidget {
           await ref.read(coachProgramServiceProvider).createProgram(created);
     }, (_) => _createFailedMessage);
     if (!saved) return;
-    container.invalidate(myProgramsProvider);
+    // M25 · FIX5: [owner]'s generation's container now.
+    refreshForAccount(
+        container, owner, (c) => c.invalidate(myProgramsProvider));
     if (context.mounted) {
       Navigator.push(
           context,
@@ -286,7 +296,7 @@ class _ProgramCard extends ConsumerWidget {
                   Text(
                       '${program['duration_weeks'] ?? 12} wks · '
                       '${program['difficulty'] ?? 'intermediate'} · '
-                      '$workoutCount workouts',
+                      '${countLabel(workoutCount, 'workout')}',
                       style: const TextStyle(color: _muted, fontSize: 12)),
                 ],
               ),
@@ -367,7 +377,9 @@ class ProgramBuilderScreen extends ConsumerWidget {
                       : _deleteFailedMessage,
                 );
                 if (!deleted) return;
-                container.invalidate(myProgramsProvider);
+                // M25 · FIX5: [owner]'s generation's container now.
+                refreshForAccount(container, owner,
+                    (c) => c.invalidate(myProgramsProvider));
                 if (context.mounted) Navigator.pop(context);
               }
             },
@@ -462,7 +474,7 @@ class ProgramBuilderScreen extends ConsumerWidget {
           .addWorkoutToProgram(programId, result),
       (_) => _workoutSaveFailedMessage,
     );
-    if (saved) _refreshProgramDays(container, programId);
+    if (saved) _refreshProgramDays(container, owner, programId);
   }
 
   Future<bool?> _confirmDelete(BuildContext context) => showDialog<bool>(
@@ -528,7 +540,7 @@ class _WorkoutCard extends ConsumerWidget {
                     Text(
                         '${workout['day_of_week'] ?? ''} · '
                         '${workout['estimated_minutes'] ?? 45} min · '
-                        '${exercises.length} exercises',
+                        '${countLabel(exercises.length, 'exercise')}',
                         style: const TextStyle(color: _muted, fontSize: 12)),
                   ],
                 ),
@@ -561,7 +573,7 @@ class _WorkoutCard extends ConsumerWidget {
                         () => svc.updateWorkout(workout['id'] as String, res),
                         (_) => _workoutSaveFailedMessage,
                       );
-                      if (saved) _refreshProgramDays(container, programId);
+                      if (saved) _refreshProgramDays(container, owner, programId);
                     }
                   } else if (v == 'delete') {
                     final deleted = await _write(
@@ -571,7 +583,7 @@ class _WorkoutCard extends ConsumerWidget {
                       () => svc.deleteWorkout(workout['id'] as String),
                       (_) => _workoutDeleteFailedMessage,
                     );
-                    if (deleted) _refreshProgramDays(container, programId);
+                    if (deleted) _refreshProgramDays(container, owner, programId);
                   }
                 },
                 itemBuilder: (_) => [
@@ -624,6 +636,9 @@ class _ProgramMetaSheet extends StatefulWidget {
 
 class _ProgramMetaSheetState extends State<_ProgramMetaSheet> {
   final _name = TextEditingController();
+  /// J6 · said under the name when "Create & build" is tapped without one
+  /// (the button did nothing, silently).
+  String? _nameError;
   final _desc = TextEditingController();
   final _goal = TextEditingController();
   int _weeks = 12;
@@ -642,7 +657,11 @@ class _ProgramMetaSheetState extends State<_ProgramMetaSheet> {
     return _SheetScaffold(
       title: 'New Program',
       children: [
-        _field('Program name', _name, hint: 'e.g. 12-Week Hypertrophy'),
+        _field('Program name', _name, hint: 'e.g. 12-Week Hypertrophy',
+            errorText: _nameError,
+            onChanged: (_) {
+              if (_nameError != null) setState(() => _nameError = null);
+            }),
         _field('Goal', _goal, hint: 'e.g. Build muscle'),
         _field('Description', _desc, hint: 'Short summary', maxLines: 2),
         const SizedBox(height: 14),
@@ -687,7 +706,10 @@ class _ProgramMetaSheetState extends State<_ProgramMetaSheet> {
         _PrimaryButton(
           label: 'Create & build',
           onTap: () {
-            if (_name.text.trim().isEmpty) return;
+            if (_name.text.trim().isEmpty) {
+              setState(() => _nameError = 'Enter a program name.');
+              return;
+            }
             Navigator.pop(context, {
               'name': _name.text.trim(),
               'goal': _goal.text.trim(),
@@ -714,6 +736,10 @@ class _WorkoutEditorSheet extends StatefulWidget {
 }
 
 class _WorkoutEditorSheetState extends State<_WorkoutEditorSheet> {
+  /// J6 · said under the title when "Save workout" is tapped without one
+  /// (the button did nothing, silently).
+  String? _titleError;
+  String? _minutesError;
   late TextEditingController _title;
   late TextEditingController _minutes;
   late int _week;
@@ -746,7 +772,11 @@ class _WorkoutEditorSheetState extends State<_WorkoutEditorSheet> {
     return _SheetScaffold(
       title: widget.existing == null ? 'Add Workout' : 'Edit Workout',
       children: [
-        _field('Title', _title, hint: 'e.g. Upper Body Push'),
+        _field('Title', _title, hint: 'e.g. Upper Body Push',
+            errorText: _titleError,
+            onChanged: (_) {
+              if (_titleError != null) setState(() => _titleError = null);
+            }),
         const SizedBox(height: 12),
         Row(
           children: [
@@ -789,7 +819,11 @@ class _WorkoutEditorSheetState extends State<_WorkoutEditorSheet> {
         ),
         const SizedBox(height: 12),
         _field('Estimated minutes', _minutes,
-            keyboard: TextInputType.number),
+            keyboard: TextInputType.number,
+            errorText: _minutesError,
+            onChanged: (_) {
+              if (_minutesError != null) setState(() => _minutesError = null);
+            }),
         const SizedBox(height: 18),
         Row(
           children: [
@@ -843,13 +877,30 @@ class _WorkoutEditorSheetState extends State<_WorkoutEditorSheet> {
         _PrimaryButton(
           label: 'Save workout',
           onTap: () {
-            if (_title.text.trim().isEmpty) return;
+            if (_title.text.trim().isEmpty) {
+              setState(() => _titleError = 'Enter a workout title.');
+              return;
+            }
+            // Mission 15 (round 2): what is typed is stored as typed, as for
+            // rest and load. "1h" or "50.5" became 45 without a word; "-30" and
+            // "0" were stored and the client read "~-30 min". Blank keeps the
+            // default, as before.
+            final minutesText = _minutes.text.trim();
+            final minutes = minutesText.isEmpty
+                ? 45
+                : parseWholeNumberInput(minutesText, maxDigits: 3);
+            if (minutes == null || minutes <= 0) {
+              setState(() => _minutesError = minutes == null
+                  ? numberInputProblem(minutesText,
+                      what: 'estimated minutes', whole: true, maxWhole: 3)
+                  : 'Check the estimated minutes: enter more than 0.');
+              return;
+            }
             Navigator.pop(context, {
               'title': _title.text.trim(),
               'week_number': _week,
               'day_of_week': _day,
-              'estimated_minutes':
-                  int.tryParse(_minutes.text.trim()) ?? 45,
+              'estimated_minutes': minutes,
               'exercises': _exercises,
               'sort_order': _days.indexOf(_day),
             });
@@ -927,7 +978,7 @@ class _ExerciseDialogState extends State<_ExerciseDialog> {
           const SizedBox(height: 10),
           _field('Load kg (optional)', _weight,
               hint: 'leave blank for no prescribed load',
-              keyboard: TextInputType.number),
+              keyboard: decimalKeyboard),
           if (_error != null) ...[
             const SizedBox(height: 10),
             Text(_error!,
@@ -954,6 +1005,19 @@ class _ExerciseDialogState extends State<_ExerciseDialog> {
                   'sets and reps must be whole numbers.');
               return;
             }
+            // Mission 15: rest and load are optional, but what is typed must
+            // be stored as typed. A negative rest was stored and made the
+            // client's whole program fail to decode; "62,5" or "62kg" became
+            // "no prescribed load" without a word.
+            final restText = _rest.text.trim();
+            final loadText = _weight.text.trim();
+            final problem = numberInputProblem(restText,
+                    what: 'rest (seconds)', whole: true, maxWhole: 4) ??
+                numberInputProblem(loadText, what: 'load');
+            if (problem != null) {
+              setState(() => _error = problem);
+              return;
+            }
             Navigator.pop(context, <String, dynamic>{
               // Identity is minted here, once, and travels with the exercise
               // from now on — see docs/WORKOUT_DOMAIN_CONTRACT.md §2.
@@ -963,8 +1027,8 @@ class _ExerciseDialogState extends State<_ExerciseDialog> {
               'reps': reps,
               // A coach who has not prescribed a load prescribes *no* load.
               // Writing 0 would tell the client to lift nothing.
-              'weight_kg': double.tryParse(_weight.text.trim()),
-              'rest_seconds': int.tryParse(_rest.text.trim()),
+              'weight_kg': parseDecimalInput(loadText),
+              'rest_seconds': parseWholeNumberInput(restText, maxDigits: 4),
             });
           },
           child: const Text('Add', style: TextStyle(color: _accent)),
@@ -1072,7 +1136,11 @@ class _PrimaryButton extends StatelessWidget {
 }
 
 Widget _field(String label, TextEditingController c,
-    {String? hint, int maxLines = 1, TextInputType? keyboard}) {
+    {String? hint,
+    int maxLines = 1,
+    TextInputType? keyboard,
+    String? errorText,
+    ValueChanged<String>? onChanged}) {
   return Padding(
     padding: const EdgeInsets.only(bottom: 10),
     child: Column(
@@ -1084,9 +1152,11 @@ Widget _field(String label, TextEditingController c,
           controller: c,
           maxLines: maxLines,
           keyboardType: keyboard,
+          onChanged: onChanged,
           style: const TextStyle(color: _white),
           decoration: InputDecoration(
             hintText: hint,
+            errorText: errorText,
             hintStyle: const TextStyle(color: Color(0xFF6B6478)),
             isDense: true,
             filled: true,

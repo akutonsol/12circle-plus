@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/models/class_model.dart';
+import '../../../core/utils/count_label.dart';
 import '../../challenges/data/models/challenge_model.dart';
 
 /// FIT-027 · "What's on" — `/classes · /events · /challenges under one list`.
@@ -39,6 +40,10 @@ class WhatsOnItem {
   /// Null where the row has none.
   final String? action;
 
+  /// The class a class row was built from, so the row can open it (M18 BK-1).
+  /// Null for events and challenges.
+  final FitnessClass? fitnessClass;
+
   const WhatsOnItem({
     required this.id,
     required this.kind,
@@ -46,6 +51,7 @@ class WhatsOnItem {
     required this.title,
     required this.detail,
     this.action,
+    this.fitnessClass,
   });
 }
 
@@ -71,7 +77,7 @@ WhatsOnKind? kindForSegment(int index) => switch (index) {
 /// already full says so rather than reporting a negative number.
 WhatsOnItem classRow(FitnessClass c) {
   final left = c.capacity - c.bookedCount;
-  final places = left > 0 ? '$left places left' : 'Full';
+  final places = left > 0 ? '${countLabel(left, 'place')} left' : 'Full';
   return WhatsOnItem(
     id: 'class:${c.id}',
     kind: WhatsOnKind.classes,
@@ -81,6 +87,7 @@ WhatsOnItem classRow(FitnessClass c) {
     // A class the client has already booked does not offer "Book" again —
     // the same one-way rule the set tracker's "Log set" follows.
     action: c.isBooked ? 'Booked' : (left > 0 ? 'Book' : null),
+    fitnessClass: c,
   );
 }
 

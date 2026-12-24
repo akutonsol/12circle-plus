@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/read_all_rows.dart';
 import 'notification_model.dart';
 
 class NotificationService {
@@ -76,15 +77,24 @@ class NotificationService {
 
   /// [owner]'s; throws when it is no longer [owner] who is signed in, before
   /// the read or by the time it answers: the count would be somebody else's.
+  ///
+  /// M26 · W1 · PS-I4-08: every unread row, a page at a time ([readAllRows]):
+  /// one read is cut at PostgREST's `max_rows` (1000), so 1,500 unread were
+  /// counted as 1,000. A page that fails fails the count (never a partial
+  /// one), and each next page goes out only while [owner] is signed in.
   Future<int> fetchUnreadCount({required String owner}) async {
     _mustBeSignedIn(owner, 'counting unread notifications');
-    final rows = await _db
-        .from('notifications')
-        .select('id')
-        .eq('recipient_id', owner)
-        .eq('read', false);
+    final rows = await readAllRows(
+        () => _db
+            .from('notifications')
+            .select('id')
+            .eq('recipient_id', owner)
+            .eq('read', false)
+            .order('id', ascending: true),
+        beforeNextPage: () =>
+            _mustBeSignedIn(owner, 'counting unread notifications'));
     _mustBeSignedIn(owner, 'counting unread notifications');
-    return (rows as List).length;
+    return rows.length;
   }
 
   // P0-FL-60c · the three changes below are made for [owner], the account

@@ -7,6 +7,7 @@ import '../domain/auth_provider.dart';
 import '../../../core/errors/auth_error_text.dart';
 import '../../../core/observability/app_failure.dart';
 import 'widgets/auth_design.dart';
+import '../../settings/presentation/terms_of_service_screen.dart';
 
 enum _Role { client, coach, vendor }
 
@@ -160,23 +161,52 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
         ),
         const SizedBox(height: 18),
 
-        // Terms
-        GestureDetector(
-          onTap: () => setState(() => _agreedToTerms = !_agreedToTerms),
-          child: Row(children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              width: 22, height: 22,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(6),
-                color: _agreedToTerms ? AuthColors.purple : Colors.transparent,
-                border: Border.all(color: _agreedToTerms ? AuthColors.purple : AuthColors.fieldBorder, width: 1.5)),
-              child: _agreedToTerms ? const Icon(Icons.check, color: Colors.white, size: 14) : null),
-            const SizedBox(width: 12),
-            const Text('I agree to the ', style: TextStyle(color: AuthColors.sub, fontSize: 14)),
-            const Text('Terms of Service', style: TextStyle(color: AuthColors.purpleLight, fontSize: 14, fontWeight: FontWeight.w600)),
-          ]),
-        ),
+        // Terms. J1: the box and "I agree to the" tick the agreement (announced
+        // as a checkbox); "Terms of Service" opens the terms themselves. It
+        // was plain text, so a member was asked to agree to a document the
+        // sign-up screen gave no way to read -- and /terms-of-service is
+        // behind sign-in, so it is opened here directly, signed out. A Wrap:
+        // on a narrow phone or with large text the link moves to the next
+        // line instead of overflowing.
+        Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
+          Semantics(
+            checked: _agreedToTerms,
+            label: 'I agree to the Terms of Service',
+            excludeSemantics: true,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => setState(() => _agreedToTerms = !_agreedToTerms),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  width: 22, height: 22,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(6),
+                    color: _agreedToTerms ? AuthColors.purple : Colors.transparent,
+                    border: Border.all(color: _agreedToTerms ? AuthColors.purple : AuthColors.fieldBorder, width: 1.5)),
+                  child: _agreedToTerms ? const Icon(Icons.check, color: Colors.white, size: 14) : null),
+                const SizedBox(width: 12),
+                // M17 · UX-33: wraps beside the box instead of overflowing.
+                const Flexible(
+                  child: Text('I agree to the ', style: TextStyle(color: AuthColors.sub, fontSize: 14)),
+                ),
+              ]),
+            ),
+          ),
+          Semantics(
+            link: true,
+            label: 'Terms of Service',
+            excludeSemantics: true,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => const TermsOfServiceScreen())),
+              child: const Text('Terms of Service', style: TextStyle(
+                color: AuthColors.purpleLight, fontSize: 14, fontWeight: FontWeight.w600,
+                decoration: TextDecoration.underline, decorationColor: AuthColors.purpleLight)),
+            ),
+          ),
+        ]),
         const SizedBox(height: 24),
 
         AuthButton(label: 'Create Account', loading: isLoading, onTap: _createAccount),
@@ -185,10 +215,10 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
         const SizedBox(height: 18),
         Row(children: [
           Expanded(child: AuthSocialButton(label: 'Google', icon: const GoogleGlyph(),
-            onTap: isLoading ? () {} : _signInWithGoogle)),
+            onTap: isLoading ? null : _signInWithGoogle)),
           const SizedBox(width: 12),
           Expanded(child: AuthSocialButton(label: 'Apple', icon: const Icon(Icons.apple, color: Colors.white, size: 22),
-            onTap: isLoading ? () {} : _signInWithApple)),
+            onTap: isLoading ? null : _signInWithApple)),
         ]),
       ],
     );
@@ -201,9 +231,15 @@ class _RoleChip extends StatelessWidget {
   final VoidCallback onTap;
   const _RoleChip({required this.label, required this.selected, required this.onTap});
 
+  // M18 · OA-2: a screen reader read the chips as plain words; which role is
+  // chosen (it decides the account's role) was shown only by the gradient.
+  // One node: the visible word, a button, selected or not.
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    return MergeSemantics(child: Semantics(
+      button: true,
+      selected: selected,
+      child: GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
@@ -220,6 +256,6 @@ class _RoleChip extends StatelessWidget {
         child: Text(label, textAlign: TextAlign.center, maxLines: 1, overflow: TextOverflow.ellipsis,
           style: TextStyle(color: selected ? Colors.white : AuthColors.sub, fontSize: 13.5, fontWeight: FontWeight.w700)),
       ),
-    );
+    )));
   }
 }

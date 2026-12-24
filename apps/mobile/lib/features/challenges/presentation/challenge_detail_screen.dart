@@ -8,6 +8,8 @@ import '../../auth/domain/auth_provider.dart';
 import '../domain/challenge_provider.dart';
 import '../data/models/challenge_model.dart';
 import 'widgets/leaderboard_tile.dart';
+import '../../../core/widgets/line_width.dart';
+import '../../../core/widgets/spread_wrap.dart';
 
 class ChallengeDetailScreen extends ConsumerWidget {
   const ChallengeDetailScreen({super.key});
@@ -26,7 +28,9 @@ class ChallengeDetailScreen extends ConsumerWidget {
         slivers: [
           SliverAppBar(
             backgroundColor: AppColors.bgDark,
-            expandedHeight: 220,
+            // M17 · UX-31: as tall as the header it holds (220 dp when that
+            // fits, as before): a long name or large text overflowed it.
+            expandedHeight: _headerHeight(context, challenge),
             pinned: true,
             leading: IconButton(
               icon: const Icon(Icons.arrow_back, color: AppColors.white),
@@ -43,19 +47,26 @@ class ChallengeDetailScreen extends ConsumerWidget {
                   ),
                 ),
                 child: Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const SizedBox(height: 40),
-                      Text(challenge.emoji, style: const TextStyle(fontSize: 56))
-                          .animate().scale(duration: 400.ms, curve: Curves.elasticOut),
-                      const SizedBox(height: 8),
-                      Text(challenge.title,
-                          style: const TextStyle(color: AppColors.white, fontSize: 20, fontWeight: FontWeight.bold),
-                          textAlign: TextAlign.center),
-                      Text('by ${challenge.coachName}',
-                          style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
-                    ],
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: _headerPad),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const SizedBox(height: 40),
+                        Text(challenge.emoji, style: _emojiStyle)
+                            .animate().scale(duration: 400.ms, curve: Curves.elasticOut),
+                        const SizedBox(height: 8),
+                        Text(challenge.title,
+                            style: _titleStyle,
+                            textAlign: TextAlign.center),
+                        // M18 BK-9: live challenges carry no coach name;
+                        // "by " is not drawn without one.
+                        if (challenge.coachName.isNotEmpty)
+                          Text('by ${challenge.coachName}',
+                              style: _coachStyle,
+                              textAlign: TextAlign.center),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -89,8 +100,11 @@ class ChallengeDetailScreen extends ConsumerWidget {
                       ),
                       child: Column(
                         children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          // M17 · UX-31: the goal goes under the figure when the
+                          // two do not fit.
+                          SpreadWrap(
+                            spacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text('${challenge.myProgress.toInt()} ${challenge.unit}',
                                   style: const TextStyle(color: AppColors.purple, fontSize: 22, fontWeight: FontWeight.bold)),
@@ -130,32 +144,43 @@ class ChallengeDetailScreen extends ConsumerWidget {
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(color: AppColors.surfaceDarkElevated),
                       ),
-                      child: Row(
-                        children: [
-                          Text(entry.value.emoji, style: const TextStyle(fontSize: 24)),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(entry.value.title,
-                                    style: const TextStyle(color: AppColors.white, fontSize: 14, fontWeight: FontWeight.w600)),
-                                Text(entry.value.description,
-                                    style: const TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-                              ],
-                            ),
+                      // M17 · UX-31: "Rank #N" goes under the title when beside
+                      // it it would need more than 30% of the row.
+                      child: LayoutBuilder(builder: (context, box) {
+                        const rankStyle = TextStyle(color: AppColors.textTertiary, fontSize: 11);
+                        final label = 'Rank #${entry.value.requiredRank}';
+                        final rank = Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceDarkElevated,
+                            borderRadius: BorderRadius.circular(12),
                           ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: AppColors.surfaceDarkElevated,
-                              borderRadius: BorderRadius.circular(12),
+                          child: Text(label, style: rankStyle),
+                        );
+                        final beside = lineWidth(context, label, rankStyle) + 20 <= box.maxWidth * 0.3;
+                        return Row(
+                          children: [
+                            Text(entry.value.emoji, style: const TextStyle(fontSize: 24)),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(entry.value.title,
+                                      style: const TextStyle(color: AppColors.white, fontSize: 14, fontWeight: FontWeight.w600)),
+                                  Text(entry.value.description,
+                                      style: const TextStyle(color: AppColors.textSecondary, fontSize: 12)),
+                                  if (!beside) ...[
+                                    const SizedBox(height: 6),
+                                    rank,
+                                  ],
+                                ],
+                              ),
                             ),
-                            child: Text('Rank #${entry.value.requiredRank}',
-                                style: const TextStyle(color: AppColors.textTertiary, fontSize: 11)),
-                          ),
-                        ],
-                      ),
+                            if (beside) rank,
+                          ],
+                        );
+                      }),
                     ).animate(delay: Duration(milliseconds: 500 + (entry.key * 80))).fadeIn(duration: 300.ms),
                   ),
                   const SizedBox(height: 24),
@@ -209,6 +234,7 @@ class ChallengeDetailScreen extends ConsumerWidget {
                         // P0-FL-57a: the join was the member's who tapped. If
                         // another has signed in since, none of this is theirs.
                         if (ref.read(currentUserProvider)?.id != joiner) return;
+                        if (ok == null) return; // M18 · MC-3: already joining
                         if (ok) {
                           AppAnimations.hapticSuccess();
                           context.pop();
@@ -227,6 +253,38 @@ class ChallengeDetailScreen extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  static const _headerPad = 16.0;
+  static const _emojiStyle = TextStyle(fontSize: 56);
+  static const _titleStyle = TextStyle(color: AppColors.white, fontSize: 20, fontWeight: FontWeight.bold);
+  static const _coachStyle = TextStyle(color: AppColors.textSecondary, fontSize: 13);
+
+  /// The app bar's expanded height: 220 dp, or the header it holds measured
+  /// at this width and text size when that is taller.
+  double _headerHeight(BuildContext context, Challenge c) {
+    final width = MediaQuery.sizeOf(context).width - 2 * _headerPad;
+    final scaler = MediaQuery.textScalerOf(context);
+    // The header sits in the Scaffold's Material, whose text style is the
+    // theme's body style (its line height matters), not this context's.
+    final base = Theme.of(context).textTheme.bodyMedium ??
+        DefaultTextStyle.of(context).style;
+    double height(String text, TextStyle style) {
+      final p = TextPainter(
+        text: TextSpan(text: text, style: base.merge(style)),
+        textDirection: TextDirection.ltr,
+        textAlign: TextAlign.center,
+        textScaler: scaler,
+      )..layout(maxWidth: width);
+      final h = p.height;
+      p.dispose();
+      return h;
+    }
+
+    final content = 40 + height(c.emoji, _emojiStyle) + 8 +
+        height(c.title, _titleStyle) +
+        (c.coachName.isEmpty ? 0 : height('by ${c.coachName}', _coachStyle));
+    return content + 24 > 220 ? content + 24 : 220;
   }
 
   Widget _buildStatCard(String value, String label, IconData icon) {

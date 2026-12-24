@@ -34,8 +34,8 @@ bool mayActAs(String? uid, String origin, String what) {
 final conversationsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
   ref.watch(currentUserProvider.select((u) => u?.id));
   ref.watch(messagingUidProvider);
-  ref.watch(tableTickerProvider('messages'));       // live: new messages
-  ref.watch(tableTickerProvider('conversations'));  // live: new conversations
+  watchTableChanges(ref, 'messages');       // live: new messages
+  watchTableChanges(ref, 'conversations');  // live: new conversations
   return ownedRead(ref.watch(messagingServiceProvider).getConversations);
 });
 
@@ -44,7 +44,7 @@ final conversationsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) a
 final _unreadCountOf =
     FutureProvider.autoDispose.family<int, String?>((ref, uid) async {
   if (uid == null) return 0;
-  ref.watch(tableTickerProvider('messages'));
+  watchTableChanges(ref, 'messages');
   final service = ref.watch(messagingServiceProvider);
   if (Supabase.instance.client.auth.currentUser?.id != uid) {
     throw StateError('unread count not read: the signed-in account changed');

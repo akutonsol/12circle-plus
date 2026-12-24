@@ -6,8 +6,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart' show AsyncData;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../../core/identity/landed_writes.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
+import '../../../core/observability/write_refused.dart';
+import '../../../core/utils/decimal_input.dart';
+import '../../../core/utils/photo_file_type.dart' show photoMimeOf;
+import '../../../core/utils/storage_path_segment.dart' show changesUploadPath;
+import '../../../core/widgets/line_width.dart';
+import '../../../core/widgets/spread_wrap.dart';
 import '../../auth/domain/auth_provider.dart' show confirmedProfileRead;
 
 // ── Palette ───────────────────────────────────────────────────────────────────
@@ -17,6 +24,10 @@ const _brd   = Color(0xFF1A1020);
 const _brand = Color(0xFFA855F7);
 const _wht   = Colors.white;
 const _mut   = Color(0xFFCFC2D6);
+
+/// M26 · FIXR4 · R4N-2: what may follow `image/` (an RFC 7230 token, in the
+/// lower case the picked end has here).
+final _typeToken = RegExp(r"^[!#$%&'*+\-.^_`|~0-9a-z]+$");
 
 // ── UC35 Coach Business Profile ───────────────────────────────────────────────
 class CoachBusinessScreen extends StatefulWidget {
@@ -91,6 +102,15 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
   int _loadSeq = 0;
   StreamSubscription<AuthState>? _authSub;
 
+  /// M27 · D-02: a profile, certification or photo write made by another
+  /// copy of this screen is read again when it lands (that copy may be gone:
+  /// closed, or an account switch A -> B -> A).
+  late final StreamSubscription<void> _landed;
+
+  /// M27 · REVIEW_B2 F2: a refresh was asked for, or answered, while this
+  /// screen's own Save was out; it is read once that Save is answered.
+  bool _loadAfterSave = false;
+
   /// The coaches whose transformation photo is on its way. While the coach
   /// shown has one, a second tap would copy the same list and one of the two
   /// photos would be lost. Keyed per coach so another coach who signs in
@@ -109,6 +129,17 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
     _authSub = _db.auth.onAuthStateChange.listen((_) => _followAccount(),
         onError: (Object e, StackTrace s) =>
             reportError('CoachBusinessScreen.onAuthStateChange', e, s));
+    _landed = onLanded(LandedData.coachBusiness, () {
+      if (!mounted) return;
+      // REVIEW_B2 F2: not while this screen's own Save is out (a refresh
+      // answered before that Save commits would be shown over it, and Save
+      // keeps it): read once the Save is answered.
+      if (_saving) {
+        _loadAfterSave = true;
+      } else {
+        _load();
+      }
+    }, self: this);
   }
 
   void _followAccount() {
@@ -214,6 +245,7 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
   @override
   void dispose() {
     _authSub?.cancel();
+    _landed.cancel();
     _tab.dispose();
     _bioCtrl.dispose(); _priceCtrl.dispose();
     _yearsCtrl.dispose(); _taglineCtrl.dispose();
@@ -281,6 +313,12 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
       v is num && v.isFinite && v == v.roundToDouble()
           ? v.toInt().toString()
           : (v ?? '').toString();
+
+  /// M17 · MNY-3: a stored price, to the cent the field reads (149.5 is
+  /// "149.5", 149 is "149"): one saved with more decimals is put back to the
+  /// cent, so the price reader does not refuse it on the next Save.
+  static String _priceText(Object? v) =>
+      v is num && v.isFinite ? decimalFieldText(v) : _numText(v);
 
   /// Set when the last load did not produce the coach's profile. While set,
   /// the form and Save are not shown.
@@ -429,6 +467,20 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
       if (!mounted || !_isCurrentLoad(seq, uid)) return;
       // A write confirmed since this read began may be missing from it.
       if (writes != _confirmedWrites) return _load();
+      // REVIEW_B2 F2: a refresh answered while this screen's own Save is out
+      // may predate that Save, which then keeps it: read again after it.
+      if (refresh && _saving) {
+        // M27 · REVIEW_B2b F2: Save never writes the photos, so the list
+        // read now is taken: a photo added before the Save answers copies
+        // it (an unconfirmed photo's own read is one of these).
+        setState(() => _profile = {
+              ...?_profile,
+              'transformation_photo_urls':
+                  profileData['transformation_photo_urls'],
+            });
+        _loadAfterSave = true;
+        return;
+      }
       final team = teamData;
       final p = profileData;
       if (!refresh) {
@@ -441,7 +493,7 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
         _specialties = [];
       }
       _takeFresh(_bioCtrl, p['bio'] as String? ?? '');
-      _takeFresh(_priceCtrl, _numText(p['pricing_monthly']));
+      _takeFresh(_priceCtrl, _priceText(p['pricing_monthly']));
       _takeFresh(_yearsCtrl, _numText(p['years_experience']));
       _takeFresh(_taglineCtrl, p['tagline'] as String? ?? '');
       final specialties = List<String>.from(p['specialties'] as List? ?? []);
@@ -490,10 +542,12 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
     // An explicit 0 price is still written as 0 (Decision 18 is open).
     final priceText = _priceCtrl.text.trim();
     final yearsText = _yearsCtrl.text.trim();
-    final price = priceText.isEmpty ? null : double.tryParse(priceText);
+    // M17 · MNY-3: read as every other price is (MNY-1) — `double.tryParse`
+    // saved "1e3" as $1,000 and "149.999" with three decimals, and refused
+    // "149,99". Anything parsePriceInput refuses ("abc", "-5") is null here.
+    final price = priceText.isEmpty ? null : parsePriceInput(priceText);
     final years = yearsText.isEmpty ? null : int.tryParse(yearsText);
-    final priceBad =
-        priceText.isNotEmpty && (price == null || !price.isFinite || price < 0);
+    final priceBad = priceText.isNotEmpty && price == null;
     final yearsBad = yearsText.isNotEmpty && (years == null || years < 0);
     setState(() {
       _priceErrorText = priceBad ? _priceError : null;
@@ -543,6 +597,9 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
         _say(_couldntNothingChanged('save your profile'), error: true);
         return;
       }
+      // M27 · D-02: other copies read the saved profile; this one shows it
+      // below (or reads it again).
+      sayLanded(LandedData.coachBusiness, uid, from: this);
       if (!_writeConfirmed(uid, epoch)) {
         if (_loadedFor == uid) _say('Profile updated!');
         return;
@@ -568,7 +625,7 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
       if (mounted) {
         setState(() {
           if (price == null && _priceCtrl.text.trim().isEmpty) {
-            final kept = _numText(_profile?['pricing_monthly']);
+            final kept = _priceText(_profile?['pricing_monthly']);
             if (kept.isNotEmpty) {
               _priceCtrl.text = _confirmedText[_priceCtrl] = kept;
               refilled = true;
@@ -591,6 +648,11 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
       }
     } finally {
       if (mounted) setState(() => _saving = false);
+      // REVIEW_B2 F2: what landed while the Save was out is read now.
+      if (mounted && _loadAfterSave) {
+        _loadAfterSave = false;
+        _load();
+      }
     }
   }
 
@@ -638,13 +700,8 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
   /// bare HTTP status, e.g. a gateway's 408 or 504), or a code that says the
   /// connection or the server went away or broke (PGRST00x, PGRSTX; SQLSTATE
   /// 08, 57P, 58, XX, 40003) — says nothing about the write.
-  static bool _refused(Object e) =>
-      !isNetworkFailure(e) &&
-      e is PostgrestException &&
-      e.code != null &&
-      !_saysNothingAboutTheWrite.hasMatch(e.code!);
-  static final _saysNothingAboutTheWrite = RegExp(r'^(\d{3}|PGRST00\w|'
-      r'PGRSTX\w\w|08\w{3}|57P\w{2}|58\w{3}|XX\w{3}|40003)$');
+  /// (M24 · X2b: the rule itself is shared, unchanged, as `writeRefused`.)
+  static bool _refused(Object e) => writeRefused(e);
 
   /// Removes exactly [path], the object this tap uploaded for [uid]. True when
   /// it is gone; a failure is recorded and never makes the photo a success.
@@ -702,10 +759,23 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
       // Photo).
       if (picked == null || !_shows(uid)) return;
       final (name, bytes) = picked;
-      final ext = (name.contains('.') ? name.split('.').last : 'jpg').toLowerCase();
+      final end = (name.contains('.') ? name.split('.').last : 'jpg').toLowerCase();
+      // M26 · FOLLOW3 · M26-W3R-F1: an end that could change which object is
+      // named (`\ / % # ?`: another coach's folder, or a cut key) is not put
+      // in the key. It goes up as a name with no end does, `.jpg`.
+      final ext = changesUploadPath(end) ? 'jpg' : end;
       final path = 'coach-transformations/$uid/${DateTime.now().millisecondsSinceEpoch}.$ext';
+      // M25 · W45b · A3 (PS-I4-17, the type only): a known photo type is sent
+      // as its real type (`image/jpg` is not one); anything else as before.
+      // The key keeps the name's own end (the S5 tests rely on it).
+      // M26 · FIXR4 · R4N-2: an end that cannot be written in a type (empty,
+      // `jpg (1)`, `15 pm`) made the upload throw before it was sent: image/jpeg.
+      final type = const ['jpg', 'jpeg', 'png', 'webp', 'heic'].contains(ext) ||
+              !_typeToken.hasMatch(ext)
+          ? photoMimeOf(ext)
+          : 'image/$ext';
       await _db.storage.from('coach-media').uploadBinary(path, bytes,
-          fileOptions: FileOptions(contentType: 'image/$ext', upsert: true));
+          fileOptions: FileOptions(contentType: type, upsert: true));
       uploaded = path;
       final url = _db.storage.from('coach-media').getPublicUrl(path);
       // The list is copied from the profile shown, so it must still be this
@@ -734,6 +804,8 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
             long: !gone);
         return;
       }
+      // M27 · D-02: other copies read the photos; this one shows them below.
+      sayLanded(LandedData.coachBusiness, uid, from: this);
       if (!_writeConfirmed(uid, epoch)) {
         if (mounted && _shows(uid)) _say('Photo added');
         return;
@@ -756,6 +828,8 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
       // profile: the file is kept (it may be an orphan) and recorded.
       if (!_refused(e)) {
         reportError('$origin.unconfirmed', e, s);
+        // M27 · D-02: read again below; so do the other copies.
+        sayLanded(LandedData.coachBusiness, uid, from: this);
         if (!_shows(uid)) return;
         _say(_photoUnconfirmed, error: true, long: true);
         await _load(); // the next photo is added to the list read now
@@ -805,6 +879,8 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
           .update({'certifications': next})
           .eq('id', uid)
           .select('id'));
+      // M27 · D-02: other copies read the saved list; this one shows it.
+      if (saved) sayLanded(LandedData.coachBusiness, uid, from: this);
       if (!saved) {
         failure = _couldntNothingChanged(what);
       } else if (_writeConfirmed(uid, epoch)) {
@@ -1139,7 +1215,7 @@ class _ProfileTab extends StatelessWidget {
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       _Field('Tagline', taglineCtrl, 'Your one-line pitch to clients'),
       _Field('Bio', bioCtrl, 'Tell clients about your coaching style and background', maxLines: 5),
-      _Field('Monthly Price (\$)', priceCtrl, '149', inputType: TextInputType.number,
+      _Field('Monthly Price (\$)', priceCtrl, '149', inputType: decimalKeyboard,
         errorText: priceError, focusNode: priceFocus, onChanged: onPriceChanged),
       _Field('Years Experience', yearsCtrl, '5', inputType: TextInputType.number,
         errorText: yearsError, focusNode: yearsFocus, onChanged: onYearsChanged),
@@ -1160,7 +1236,7 @@ class _ProfileTab extends StatelessWidget {
       _SectionHeader('Transformation Photos', onAdd: onAddPhoto,
           addLabel: 'Add transformation photo', busy: uploadingPhoto),
       const SizedBox(height: 8),
-      SizedBox(height: 120, child: ListView(
+      SizedBox(height: _addTile(context, uploadingPhoto).height, child: ListView(
         scrollDirection: Axis.horizontal,
         children: [
           ...transformationUrls.map((url) => Container(
@@ -1185,7 +1261,7 @@ class _ProfileTab extends StatelessWidget {
             child: GestureDetector(
               onTap: uploadingPhoto ? null : onAddPhoto,
               child: Container(
-                width: 100, height: 120,
+                width: _addTile(context, uploadingPhoto).width,
                 decoration: BoxDecoration(color: _card, borderRadius: BorderRadius.circular(12), border: Border.all(color: _brd, style: BorderStyle.solid)),
                 child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                   uploadingPhoto
@@ -1195,7 +1271,7 @@ class _ProfileTab extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(uploadingPhoto ? 'Adding…' : 'Add Photo',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: _mut, fontSize: 11)),
+                      style: _addTileStyle),
                 ]),
               ),
             ),
@@ -1204,6 +1280,33 @@ class _ProfileTab extends StatelessWidget {
       )),
     ]),
   );
+}
+
+const _addTileStyle = TextStyle(color: _mut, fontSize: 11);
+
+/// The "Add Photo" tile: 100 x 120 dp, or wider and taller when its words need
+/// it. M17 · UX-22: at large text "Photo" was broken across lines and the
+/// words overflowed the tile (from 2x). The photos share the list's height.
+Size _addTile(BuildContext context, bool uploading) {
+  final label = uploading ? 'Adding…' : 'Add Photo';
+  // As the Text renders it: over the theme's style (its line height too).
+  final style = DefaultTextStyle.of(context).style.merge(_addTileStyle);
+  var width = 100.0;
+  for (final word in label.split(' ')) {
+    final w = lineWidth(context, word, _addTileStyle) + 2 + 8;
+    if (w > width) width = w;
+  }
+  final text = TextPainter(
+    text: TextSpan(text: label, style: style),
+    textDirection: TextDirection.ltr,
+    textAlign: TextAlign.center,
+    textScaler: MediaQuery.textScalerOf(context),
+  )..layout(maxWidth: width - 2);
+  // The icon (28), the gap (4), the words, the border (2) and room above
+  // and below.
+  final height = 28 + 4 + text.height + 2 + 24;
+  text.dispose();
+  return Size(width, height > 120 ? height : 120);
 }
 
 class _SpecialtiesTab extends StatelessWidget {
@@ -1216,7 +1319,12 @@ class _SpecialtiesTab extends StatelessWidget {
     padding: const EdgeInsets.all(20),
     child: Wrap(spacing: 10, runSpacing: 10, children: all.map((s) {
       final isOn = selected.contains(s);
-      return GestureDetector(
+      // M18 · VM-7: says whether it is chosen, as a button (it was colour only),
+      // as the sign-up role chips do. Nothing drawn changes.
+      return MergeSemantics(child: Semantics(
+        button: true,
+        selected: isOn,
+        child: GestureDetector(
         onTap: () => onToggle(s),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
@@ -1227,7 +1335,7 @@ class _SpecialtiesTab extends StatelessWidget {
             border: Border.all(color: isOn ? _brand : _brd)),
           child: Text(s, style: TextStyle(color: isOn ? _wht : _mut, fontWeight: FontWeight.w600, fontSize: 13)),
         ),
-      );
+      )));
     }).toList()),
   );
 }
@@ -1344,9 +1452,11 @@ class _SectionHeader extends StatelessWidget {
   const _SectionHeader(this.title,
       {required this.onAdd, required this.addLabel, this.busy = false});
   @override
-  Widget build(BuildContext context) => Row(children: [
+  // M17 · UX-22: "+ Add" goes under the title when both do not fit
+  // ("Transformation Photos" overflowed from 1x on 320 dp).
+  Widget build(BuildContext context) => SpreadWrap(
+      crossAxisAlignment: WrapCrossAlignment.center, children: [
     Text(title, style: const TextStyle(color: _wht, fontSize: 14, fontWeight: FontWeight.w700)),
-    const Spacer(),
     // A >= 44 px target around the same pill (the pill itself is unchanged).
     Semantics(
       button: true,

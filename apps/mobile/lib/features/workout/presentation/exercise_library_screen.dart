@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import '../../../core/widgets/chip_strip.dart';
 import '../../../shared/widgets/app_scaffold.dart';
 import '../../exercise_database/domain/exercise_database_provider.dart';
 import '../../exercise_database/domain/custom_exercise_provider.dart';
@@ -106,7 +107,8 @@ class _ExerciseLibraryScreenState extends ConsumerState<ExerciseLibraryScreen> {
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
           child: Column(children: [
             Container(
-              height: 50,
+              // Mission 17 · UX-50: a fixed size cut the text off at large text; it grows with it.
+              constraints: const BoxConstraints(minHeight: 50),
               decoration: BoxDecoration(
                 color: _C.surfaceContainerHigh.withValues(alpha: 0.6),
                 borderRadius: BorderRadius.circular(14),
@@ -128,15 +130,19 @@ class _ExerciseLibraryScreenState extends ConsumerState<ExerciseLibraryScreen> {
                       contentPadding: EdgeInsets.zero))),
               ])),
             const SizedBox(height: 14),
-            SizedBox(
-              height: 36,
+            // Mission 17 · UX-48: a fixed height cut the chips' words off at large text.
+            ChipStrip(
+              base: 36,
+              style: const TextStyle(fontSize: 11, letterSpacing: 1), padding: 2,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: _tabs.length,
                 separatorBuilder: (_, __) => const SizedBox(width: 8),
                 itemBuilder: (_, i) {
                   final active = i == _activeTab;
-                  return GestureDetector(
+                  // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+                  // of several); its name stays the drawn text.
+                  return MergeSemantics(child: Semantics(button: true, selected: active, inMutuallyExclusiveGroup: true, child: GestureDetector(
                     onTap: () => setState(() => _activeTab = i),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 200),
@@ -156,7 +162,7 @@ class _ExerciseLibraryScreenState extends ConsumerState<ExerciseLibraryScreen> {
                           color: active ? _C.primary : _C.onSurfaceVar,
                           fontSize: 11,
                           fontWeight: active ? FontWeight.w700 : FontWeight.w400,
-                          letterSpacing: 1))));
+                          letterSpacing: 1))))));
                 })),
             const SizedBox(height: 16),
           ])),
@@ -219,15 +225,25 @@ class _ExerciseLibraryScreenState extends ConsumerState<ExerciseLibraryScreen> {
                                 style: const TextStyle(color: _C.onSurfaceVar, fontSize: 13, height: 1.4),
                                 maxLines: 2, overflow: TextOverflow.ellipsis),
                               const SizedBox(height: 10),
-                              Row(children: [
-                                Icon(Icons.sports_gymnastics_outlined, color: _C.primary, size: 14),
-                                const SizedBox(width: 4),
-                                Text(ex.equipment,
-                                  style: const TextStyle(color: _C.onSurfaceVar, fontSize: 12)),
-                                const SizedBox(width: 16),
-                                Icon(Icons.chevron_right, color: _C.outline, size: 16),
-                                Text('View Details',
-                                  style: TextStyle(color: _C.primary.withValues(alpha: 0.7), fontSize: 12)),
+                              // M17 · UX-20: "View Details" goes under the
+                              // equipment when both do not fit (a Row: it
+                              // overflowed from 1x in the test font).
+                              Wrap(
+                                spacing: 16,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                Row(mainAxisSize: MainAxisSize.min, children: [
+                                  Icon(Icons.sports_gymnastics_outlined, color: _C.primary, size: 14),
+                                  const SizedBox(width: 4),
+                                  Flexible(child: Text(ex.equipment,
+                                    style: const TextStyle(color: _C.onSurfaceVar, fontSize: 12))),
+                                ]),
+                                Row(mainAxisSize: MainAxisSize.min, children: [
+                                  Icon(Icons.chevron_right, color: _C.outline, size: 16),
+                                  Flexible(child: Text('View Details',
+                                    style: TextStyle(color: _C.primary.withValues(alpha: 0.7), fontSize: 12))),
+                                ]),
                               ]),
                             ])),
                         ])));

@@ -95,6 +95,10 @@ void main() {
       }
       final edit = tester.getRect(find.text('Edit Profile'));
       expect(edit.right, lessThanOrEqualTo(320));
+      // J12 (P5 app-journey audit, P3): the header's settings icon had no
+      // name; the failed-read copy of this header already said 'Settings'.
+      expect(find.byTooltip('Settings'), findsOneWidget,
+          reason: 'THE defect: the settings icon had no name');
       await unmount(tester);
     });
 

@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/finite_number.dart';
 import '../../../core/utils/read_all_rows.dart';
 import 'models/exercise_model.dart';
 import 'models/workout_model.dart';
@@ -259,8 +260,18 @@ class WorkoutService {
       result.putIfAbsent(exId, () => []).add({
         'completed': row['completed'] != false,
         'reps': row['reps'],
-        'weight': row['weight_kg'],
-        'rpe': row['rpe'],
+        // M24-NF-R2: NaN and ±Infinity arrive as strings and threw at every
+        // `as num?` reader of a resumed set (its row, Finish's Volume, the
+        // next save). Unreadable is read as missing, the rule each of those
+        // already has; so the next save of such a set writes what a missing
+        // weight writes (the prescription, or 0), as for a stored null.
+        'weight': finiteNumberOrNull(
+            row['weight_kg'], 'workout_set_logs.weight_kg ${row['id']}'),
+        // M24-NF-RPE: the same for `rpe` (numeric, no CHECK), read by the
+        // set's row, its next save and its correction dialog. Unreadable is
+        // missing, so the next save writes no RPE, as for a stored null.
+        'rpe': finiteNumberOrNull(
+            row['rpe'], 'workout_set_logs.rpe ${row['id']}'),
         'notes': row['notes'],
         'set_id': row['set_id'],
         'set_number': row['set_number'],
@@ -407,7 +418,11 @@ class WorkoutService {
         // UTC date, so an evening session in New York was plotted on tomorrow
         // and one that crossed UTC midnight became two points.
         final date = localWorkoutDate(row['logged_at'] as String);
-        final weight = (row['weight_kg'] as num?)?.toDouble() ?? 0.0;
+        // M24 · M23-NF-04: NaN/±Infinity (sent as strings) threw and the
+        // chart could not load; read as a missing weight (0).
+        final weight = finiteNumberOrNull(
+                row['weight_kg'], 'workout_set_logs.weight_kg ${row['id']}') ??
+            0.0;
         final reps = (row['reps'] as int?) ?? 0;
         if (!grouped.containsKey(date)) {
           grouped[date] = {'date': date, 'max_weight': 0.0, 'total_volume': 0.0, 'sets_count': 0};
@@ -430,8 +445,9 @@ class WorkoutService {
     if (uid == null) return [];
     try {
       // One entry per exercise (227): two spellings of one keyed exercise
-      // are listed once, under the name used most.
-      final rows = await _readWithKey('exercise_name', (c) => _supabase
+      // are listed once, under the name used most. `id`: see
+      // getTotalVolumeLifted (M24 · M23-NF-05).
+      final rows = await _readWithKey('id, exercise_name', (c) => _supabase
           .from('workout_set_logs')
           .select(c)
           .eq('user_id', uid)
@@ -477,9 +493,10 @@ class WorkoutService {
     if (uid == null) return 0;
     // Every workout (C-APP-05): the newest 30 rows capped the streak at 30
     // days -- fewer for a member who trains twice a day.
+    // `id`: see getTotalVolumeLifted (M24 · M23-NF-05).
     final data = await readAllRows(() => _supabase
         .from('workout_logs')
-        .select('completed_at')
+        .select('id, completed_at')
         .eq('user_id', uid)
         .order('completed_at', ascending: false)
         .order('id', ascending: false));
@@ -504,8 +521,11 @@ class WorkoutService {
     return data.length;
   }
 
-  /// Completion rate over last 30 days: completed / (completed + abandoned)
-  Future<double> getCompletionRate() async {
+  /// Completion rate over last 30 days: completed / (completed + abandoned).
+  /// M18 · CL-3: null when there is nothing to rate (no ended session), not 0:
+  /// "0%" reads as "quit everything" (as M17 WK-6 for the coach's view of the
+  /// same figure). Signed out is still 0 (A-G6: an answer, not a failure).
+  Future<double?> getCompletionRate() async {
     final uid = _uid;
     if (uid == null) return 0;
     // A UTC instant: a zoneless string is read as UTC, which moved the 30-day
@@ -519,7 +539,7 @@ class WorkoutService {
         .gte('started_at', cutoff)
         .inFilter('status', ['completed', 'abandoned']);
     final all = (rows as List);
-    if (all.isEmpty) return 0;
+    if (all.isEmpty) return null;
     final completed = all.where((r) => r['status'] == 'completed').length;
     return completed / all.length;
   }
@@ -536,7 +556,8 @@ class WorkoutService {
     try {
       // Every confirmed set, not an arbitrary first 1000 (C-APP-04); one
       // record per exercise by its library key where it has one (227).
-      final rows = await _readWithKey('exercise_name, weight_kg, reps', (c) => _supabase
+      // `id`: see getTotalVolumeLifted (M24 · M23-NF-05).
+      final rows = await _readWithKey('id, exercise_name, weight_kg, reps', (c) => _supabase
           .from('workout_set_logs')
           .select(c)
           .eq('user_id', uid)
@@ -553,15 +574,24 @@ class WorkoutService {
   Future<double> getTotalVolumeLifted() async {
     final uid = _uid;
     if (uid == null) return 0;
+    // M24 · M23-NF-05: `id` is selected so that readAllRows can see a server
+    // answering the next page with the same full page again (a proxy dropping
+    // `offset`) and stop, rather than asking without end: its check compares
+    // the `id`s at a page's ends, and only when the rows carry them. Nothing
+    // here reads it.
     final data = await readAllRows(() => _supabase
         .from('workout_set_logs')
-        .select('weight_kg, reps')
+        .select('id, weight_kg, reps')
         .eq('user_id', uid)
         .eq('completed', true)
         .order('id', ascending: true));
     double total = 0;
     for (final row in data) {
-      total += ((row['weight_kg'] as num?)?.toDouble() ?? 0) * ((row['reps'] as int?) ?? 0);
+      // M24 · M23-NF-04: as getExerciseProgression.
+      total += (finiteNumberOrNull(
+                  row['weight_kg'], 'workout_set_logs.weight_kg ${row['id']}') ??
+              0) *
+          ((row['reps'] as int?) ?? 0);
     }
     return total;
   }
@@ -582,7 +612,8 @@ class WorkoutService {
 
   Future<List<Map<String, dynamic>>> getClientPersonalRecords(String clientId) async {
     try {
-      final rows = await _readWithKey('exercise_name, weight_kg, reps', (c) => _supabase
+      // `id`: see getTotalVolumeLifted (M24 · M23-NF-05).
+      final rows = await _readWithKey('id, exercise_name, weight_kg, reps', (c) => _supabase
           .from('workout_set_logs')
           .select(c)
           .eq('user_id', clientId)

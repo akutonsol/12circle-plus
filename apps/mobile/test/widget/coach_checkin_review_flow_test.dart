@@ -219,6 +219,33 @@ void main() {
     expect(_service.submitted, isEmpty);
   });
 
+  // Mission 15 (check-ins, round 2): "Adjust plan" is a step inside the
+  // review (FIT-033), as the dashboard opens the same route (push). It used
+  // `go`, which replaced the review: the coach's unsent reply was thrown away
+  // and the screen came back on the queue's first check-in, not this one.
+  testWidgets('Adjust plan and back: the reply and the client are still there',
+      (tester) async {
+    await _pump(tester, _six(), startAt: 2);
+    expect(find.textContaining('Priya'), findsWidgets, reason: 'premise');
+    final reply = find.byWidgetPredicate((w) =>
+        w is TextField &&
+        w.decoration?.hintText == "Write feedback for this client's week...");
+    await tester.enterText(reply, 'Great week, keep the deload');
+    await tester.pump();
+    await _tap(tester, find.bySemanticsLabel('Adjust plan'));
+    expect(find.text('AT /program-builder'), findsOneWidget);
+    final router = GoRouter.of(tester.element(find.text('AT /program-builder')));
+    expect(router.canPop(), isTrue,
+        reason: 'THE defect: the review was replaced, not covered');
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Great week, keep the deload'), findsOneWidget,
+        reason: "the coach's reply is kept");
+    expect(find.textContaining('Priya'), findsWidgets,
+        reason: 'the same check-in is open');
+    expect(_service.submitted, isEmpty, reason: 'nothing was sent');
+  });
+
   group('the board copy', () {
     testWidgets('carries no pronoun over the client\'s own words',
         (tester) async {
@@ -319,6 +346,35 @@ void main() {
         expect(d.hasAction(SemanticsAction.tap), isTrue,
             reason: '$label announces a button it cannot perform (F-20)');
       }
+      handle.dispose();
+    });
+
+    // J10 (P5 app-journey audit, P3): the "+" that adds a recommendation and
+    // the cross that removes one were bare GestureDetectors: a screen reader
+    // found nothing, and the cross was a 16 dp target.
+    testWidgets('adding and removing a recommendation are named buttons',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      await _pump(tester, _six());
+      final field = find.byWidgetPredicate((w) =>
+          w is TextField && w.decoration?.hintText == 'e.g. Add a 4th rest day');
+      await tester.ensureVisible(field);
+      await tester.enterText(field, 'Sleep by eleven');
+      await tester.pumpAndSettle();
+
+      final add = find.bySemanticsLabel('Add recommendation');
+      expect(add, findsOneWidget, reason: 'THE defect: the "+" had no name');
+      await _tap(tester, add);
+      expect(find.text('Sleep by eleven'), findsOneWidget, reason: 'premise: added');
+
+      final remove = find.bySemanticsLabel('Remove recommendation: Sleep by eleven');
+      expect(remove, findsOneWidget, reason: 'THE defect: the cross had no name');
+      final d = tester.getSemantics(remove).getSemanticsData();
+      expect(d.flagsCollection.isButton, isTrue);
+      expect(d.hasAction(SemanticsAction.tap), isTrue);
+      expect(tester.getSize(remove).height, greaterThanOrEqualTo(44));
+      await _tap(tester, remove);
+      expect(find.text('Sleep by eleven'), findsNothing);
       handle.dispose();
     });
 

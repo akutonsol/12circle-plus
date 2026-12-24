@@ -318,7 +318,11 @@ void main() {
     // Widened 2026-12-03 (W2-PAY remediation): a Checkout session that completes
     // 'unpaid' (delayed payment methods) now grants on the async success event
     // and records the async failure, so those two events joined the set.
-    test('the handler switches on exactly five Stripe events', () {
+    // Widened 2026-12-04 (Phase 6 WP1, R2-8 + review W1-3, migration 245): a
+    // subscription made live outside Checkout is checked against the expected
+    // prices and, if unexpected, queued for review -- `customer.subscription.
+    // created` joined the set. The runbook lists it (six events).
+    test('the handler switches on exactly six Stripe events', () {
       final hook = _edgeFn('stripe-webhook');
       final cases = RegExp(r"case '([a-z_.]+)':")
           .allMatches(hook)
@@ -330,6 +334,7 @@ void main() {
             'checkout.session.completed',
             'checkout.session.async_payment_succeeded',
             'checkout.session.async_payment_failed',
+            'customer.subscription.created',
             'customer.subscription.updated',
             'customer.subscription.deleted',
           },
@@ -344,6 +349,7 @@ void main() {
         'checkout.session.completed',
         'checkout.session.async_payment_succeeded',
         'checkout.session.async_payment_failed',
+        'customer.subscription.created',
         'customer.subscription.updated',
         'customer.subscription.deleted',
       ]) {

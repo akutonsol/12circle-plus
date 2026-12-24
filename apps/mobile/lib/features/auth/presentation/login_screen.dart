@@ -225,6 +225,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         _showError(authErrorText(authState.error));
         return;
       }
+      // Signed in: these credentials worked, so the platform may offer to save them.
+      TextInput.finishAutofillContext();
       await _handlePostAuthNavigation();
     } finally {
       _signingIn = false;
@@ -362,15 +364,29 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       title: 'Welcome back',
       footer: AuthFooterLink(prefix: 'New here?', action: 'Create an account', onTap: () => context.go('/signup')),
       children: [
-        AuthField(controller: _emailCtrl, label: 'Email', hint: 'you@example.com',
-            keyboardType: TextInputType.emailAddress),
-        const SizedBox(height: 16),
-        AuthField(controller: _passwordCtrl, label: 'Password', hint: 'Your password', isPassword: true),
+        // M23 · G-10: one autofill context, so a password manager can fill
+        // both. (newPassword on Create Account / reset waits for an iOS
+        // device check: it changes the iOS UI.)
+        // M23 review AD F-1: cancel on dispose, so leaving after a failed or
+        // abandoned sign-in never offers to save the credentials; a successful
+        // sign-in commits them (_signIn).
+        AutofillGroup(onDisposeAction: AutofillContextAction.cancel, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          AuthField(controller: _emailCtrl, label: 'Email', hint: 'you@example.com',
+              keyboardType: TextInputType.emailAddress,
+              autofillHints: const [AutofillHints.email]),
+          const SizedBox(height: 16),
+          AuthField(controller: _passwordCtrl, label: 'Password', hint: 'Your password', isPassword: true,
+              autofillHints: const [AutofillHints.password]),
+        ])),
         const SizedBox(height: 14),
-        Align(alignment: Alignment.centerRight, child: GestureDetector(
+        // M18 · OA-1 (the role only): it was text with a tap, not a button.
+        // Its text-height size is unchanged: QA_EVIDENCE F-7 recorded that as
+        // an owner decision (OWNER_DECISIONS_M18, OD-M18-05).
+        Align(alignment: Alignment.centerRight, child: MergeSemantics(
+          child: Semantics(button: true, child: GestureDetector(
           onTap: () => context.go('/forgot-password'),
           child: const Text('Forgot password?',
-            style: TextStyle(color: AuthColors.purpleLight, fontSize: 13, fontWeight: FontWeight.w500)))),
+            style: TextStyle(color: AuthColors.purpleLight, fontSize: 13, fontWeight: FontWeight.w500)))))),
         const SizedBox(height: 22),
         // A role read in flight while signed in shows the loading view, not
         // this form; one still finishing for an account that has signed out
@@ -381,10 +397,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         const SizedBox(height: 22),
         AuthSocialButton(label: 'Continue with Apple',
           icon: const Icon(Icons.apple, color: AuthColors.text, size: 18),
-          onTap: isLoading ? () {} : _signInWithApple),
+          onTap: isLoading ? null : _signInWithApple),
         const SizedBox(height: 10),
         AuthSocialButton(label: 'Continue with Google', icon: const GoogleGlyph(),
-          onTap: isLoading ? () {} : _signInWithGoogle),
+          onTap: isLoading ? null : _signInWithGoogle),
       ],
     );
   }

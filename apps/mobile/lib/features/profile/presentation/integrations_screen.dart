@@ -2,10 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
+import '../domain/connected_apps.dart' show connectedAppsCountProvider;
 
 const _bg   = Color(0xFF0E0E0F);
 const _pri  = Color(0xFFDDB7FF);
@@ -202,6 +206,12 @@ class _IntegrationsScreenState extends State<IntegrationsScreen> {
     if (_accountChanged('_toggleConnect', 'Changing an integration', owner)) return;
     if (!_loaded || _busy.contains(provider)) return;
     bool mine() => _uid == owner && _owner == owner;
+    // (None only where the screen is built by itself, with no provider scope.)
+    ProviderContainer? container;
+    if (context.findAncestorWidgetOfExactType<UncontrolledProviderScope>() !=
+        null) {
+      container = ProviderScope.containerOf(context, listen: false);
+    }
     setState(() => _busy.add(provider));
     try {
       final List<dynamic> rows;
@@ -220,6 +230,12 @@ class _IntegrationsScreenState extends State<IntegrationsScreen> {
             .select('provider');
       }
       if (rows.isEmpty) throw StateError('user_integrations write matched no row');
+      // M26 · FOLLOW1: Profile's count is read again on the member's container
+      // of now, this screen gone or not (A -> B -> A).
+      if (container != null) {
+        refreshForAccount(container, owner,
+            (live) => live.invalidate(connectedAppsCountProvider));
+      }
       if (!mounted || !mine()) return;
       setState(() {
         _busy.remove(provider);
@@ -256,11 +272,15 @@ class _IntegrationsScreenState extends State<IntegrationsScreen> {
           decoration: const BoxDecoration(
             color: Color(0x99201F20),
             border: Border(bottom: BorderSide(color: Color(0x1A4B444F)))),
-          child: SizedBox(height: 56, child: Row(children: [
+          // M17 · UX-51: at least 56 high, and taller when the title wraps at
+          // large text (a fixed 56 cut a wrapped title off).
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 56),
+            child: Row(children: [
             IconButton(
               icon: const Icon(Icons.arrow_back_ios_new, color: _pri, size: 20),
               tooltip: 'Back',
-              onPressed: () => Navigator.of(context).pop()),
+              onPressed: () => Navigator.of(context).canPop() ? Navigator.of(context).pop() : context.go('/settings')),
             const Expanded(child: Center(child: Text('INTEGRATIONS',
               style: TextStyle(color: _pri, fontSize: 16,
                 fontWeight: FontWeight.w800, letterSpacing: 2)))),
@@ -454,7 +474,8 @@ class _IntegrationsScreenState extends State<IntegrationsScreen> {
       await _showOAuthSheet(id, owner);
       return;
     }
-    await _toggleConnect(id, true, owner);
+    // M21 · G-03: an app with neither a device permission nor a provider
+    // callback cannot be connected from here; nothing is marked connected.
   }
 
   void _showPermissionSheet(String id, String? owner) {
@@ -531,8 +552,10 @@ class _IntegrationsScreenState extends State<IntegrationsScreen> {
                 _say(couldntMessage('open ${names[id] ?? id}', error));
                 return;
               }
-              // In production, handle the deep link callback here to store tokens
-              await _toggleConnect(id, true, owner);
+              // M21 · G-03 (PD-B23 / M-05): opening the provider's page
+              // connects nothing. Only a provider callback that stores tokens
+              // may mark the app connected; there is none yet, so nothing is
+              // written and the row stays "Connect".
             }
           : null,
       )));

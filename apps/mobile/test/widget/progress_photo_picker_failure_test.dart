@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:circle_fitness/core/data/storage_object_missing.dart';
 import 'package:circle_fitness/core/observability/app_failure.dart';
 import 'package:circle_fitness/features/progress/presentation/progress_screen.dart';
 import 'package:flutter/material.dart';
@@ -75,7 +76,28 @@ class _Server extends RowCheckingPostgrest {
     final path = request.url.path;
     if ((request.method == 'GET' || path.contains('/object/sign/')) &&
         TwoMemberPostgrest.who(request) == _uidB) {
-      readAsB.add('${request.url}');
+      // M23 R2-1: the baseline batch sign names its paths in the body, not in
+      // the URL; they are what it reads.
+      readAsB.add(path == '/storage/v1/object/sign/progress-photos'
+          ? '${request.url} ${(request as http.Request).body}'
+          : '${request.url}');
+    }
+    // M23 R2 · E-19: the baselines are signed in ONE request
+    // (`createSignedUrlsResult`): a POST to `sign/progress-photos` naming the
+    // paths, answered as the storage API answers it, one entry per path.
+    if (path == '/storage/v1/object/sign/progress-photos') {
+      final paths =
+          ((jsonDecode((request as http.Request).body) as Map)['paths'] as List)
+              .cast<String>();
+      return json([
+        for (final p in paths)
+          {
+            'path': p,
+            'signedURL': null,
+            'error':
+                storageObjectMissingError,
+          },
+      ], 200, request);
     }
     if (path.startsWith('/storage/v1/object/sign/')) {
       return json({'statusCode': '404', 'error': 'not_found', 'message': 'no'},

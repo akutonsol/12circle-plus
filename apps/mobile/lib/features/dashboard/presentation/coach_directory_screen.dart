@@ -54,9 +54,11 @@ class CoachDirectoryScreen extends ConsumerWidget {
                         Container(width: 6, height: 6, decoration: const BoxDecoration(
                             shape: BoxShape.circle, color: Color(0xFF6FFBBE))),
                         const SizedBox(width: 8),
-                        const Text('COACH TOOLS',
-                            style: TextStyle(color: Color(0xFF6FFBBE), fontSize: 11,
-                                fontWeight: FontWeight.w800, letterSpacing: 2)),
+                        const Flexible(
+                          child: Text('COACH TOOLS',
+                              style: TextStyle(color: Color(0xFF6FFBBE), fontSize: 11,
+                                  fontWeight: FontWeight.w800, letterSpacing: 2)),
+                        ),
                       ]),
                       const SizedBox(height: 6),
                       const Text('Coach Directory',
@@ -71,14 +73,34 @@ class CoachDirectoryScreen extends ConsumerWidget {
               ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(20, 12, 20, 40),
-                sliver: SliverGrid(
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2, crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.0),
-                  delegate: SliverChildBuilderDelegate(
-                    (_, i) => _CoachCard(tile: tiles[i]),
-                    childCount: tiles.length,
-                  ),
-                ),
+                // M17 · UX-34: two to a row, square as before unless a
+                // tool's name and line need more — then the row is as tall as
+                // they are. A fixed 1:1 grid overflowed at large text.
+                sliver: SliverLayoutBuilder(builder: (context, box) {
+                  final side = (box.crossAxisExtent - 12) / 2;
+                  final rows = (tiles.length + 1) ~/ 2;
+                  return SliverList(
+                    delegate: SliverChildBuilderDelegate(
+                      (_, r) => Padding(
+                        padding: EdgeInsets.only(bottom: r == rows - 1 ? 0 : 12),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(minHeight: side),
+                          child: IntrinsicHeight(
+                            child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                              Expanded(child: _CoachCard(tile: tiles[2 * r])),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                  child: 2 * r + 1 < tiles.length
+                                      ? _CoachCard(tile: tiles[2 * r + 1])
+                                      : const SizedBox()),
+                            ]),
+                          ),
+                        ),
+                      ),
+                      childCount: rows,
+                    ),
+                  );
+                }),
               ),
             ],
           ),

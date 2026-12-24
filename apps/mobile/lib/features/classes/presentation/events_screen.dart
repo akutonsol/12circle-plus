@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../shared/widgets/app_scaffold.dart';
+import '../../../core/utils/count_label.dart';
+import '../../../core/utils/decimal_input.dart' show dollarText;
 import '../domain/whats_on_provider.dart';
 import 'event_ticket_screen.dart';
 
@@ -88,7 +90,11 @@ class _EventCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final title       = event['title'] as String? ?? 'Event';
     final description = event['description'] as String?;
-    final location    = event['location'] as String?;
+    // M18 · VM-6: a blank location (stored as '') is no location: it drew a
+    // pin with no place beside it.
+    final rawLocation = event['location'] as String?;
+    final location    =
+        rawLocation == null || rawLocation.trim().isEmpty ? null : rawLocation;
     final host        = event['host_name'] as String?;
     final eventDateRaw = event['event_date'] as String?;
     final maxCap      = event['max_capacity'] as int?;
@@ -138,7 +144,8 @@ class _EventCard extends StatelessWidget {
                           ? _C.teal.withValues(alpha: 0.4)
                           : _C.amber.withValues(alpha: 0.4))),
                   child: Text(
-                    isFree ? 'FREE' : '\$${price ?? ''}',
+                    // M18 · VM-3: a stored 20.0 / 12.5 read "$20.0" / "$12.5".
+                    isFree ? 'FREE' : price is num ? dollarText(price) : '\$${price ?? ''}',
                     style: TextStyle(
                       color: isFree ? _C.teal : _C.amber,
                       fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 1)))),
@@ -169,14 +176,17 @@ class _EventCard extends StatelessWidget {
                 if (spotsLeft != null)
                   _chip(
                     Icons.people_outline_rounded,
-                    isFull ? 'Full' : '$spotsLeft spots left',
+                    isFull ? 'Full' : '${countLabel(spotsLeft, 'spot')} left',
                     isFull ? Colors.redAccent : _C.teal),
               ]),
               const SizedBox(height: 14),
               SizedBox(
                 width: double.infinity,
+                // M17 · UX-51: at least 42 high, and taller when the label
+                // wraps (a fixed 42 cut it off from 1.3x on 320 dp).
                 child: Container(
-                  height: 42,
+                  constraints: const BoxConstraints(minHeight: 42),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   decoration: BoxDecoration(
                     gradient: isFull ? null : const LinearGradient(
                       colors: [Color(0xFF00A572), Color(0xFF6FFBBE)],
@@ -186,6 +196,7 @@ class _EventCard extends StatelessWidget {
                   child: Center(
                     child: Text(
                       isFull ? 'Event Full' : 'View & Register',
+                      textAlign: TextAlign.center,
                       style: TextStyle(
                         color: isFull ? _C.onSurfVar : Colors.black87,
                         fontSize: 13, fontWeight: FontWeight.w700))))),
@@ -203,7 +214,8 @@ class _EventCard extends StatelessWidget {
     mainAxisSize: MainAxisSize.min, children: [
       Icon(icon, color: color.withValues(alpha: 0.7), size: 13),
       const SizedBox(width: 4),
-      Text(label, style: TextStyle(color: color.withValues(alpha: 0.8), fontSize: 12)),
+      // M17 · UX-34: wraps beside its icon (a long place ran off the card).
+      Flexible(child: Text(label, style: TextStyle(color: color.withValues(alpha: 0.8), fontSize: 12))),
     ]);
 
   String _fmtDateTime(DateTime d) {

@@ -308,8 +308,8 @@ void main() {
           reason: 'the helper plus both call sites');
     });
 
-    test('I-NOT-05 · a failure is still null, and each entry point reports '
-        'under its own name', () {
+    test('I-NOT-05 · each entry point reports a failure under its own name',
+        () {
       // Named reporters, not one shared reporter taking the origin as a
       // parameter. Two reasons, and the second is why this assertion is
       // written by name rather than by shape:

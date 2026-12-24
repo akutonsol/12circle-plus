@@ -22,8 +22,15 @@ class CoachInsightCard extends StatelessWidget {
   });
 
   ({String message, IconData icon, Color accent}) _buildInsight() {
-    final proteinRemaining = (proteinGoal - protein).clamp(0, proteinGoal);
-    final calRemaining = (calorieGoal - calories).clamp(0, calorieGoal);
+    // M24 · M23-NF-07: a negative target (no CHECK on the plan; the pre-M15
+    // form sent "-70") made a negative upper bound, and clamp(0, goal) threw
+    // ArgumentError. The bound is floored at 0 (-0.0 too, REVIEW_M M-6); the
+    // result is then the existing lower bound, 0. The stored value is not
+    // changed.
+    final proteinRemaining =
+        (proteinGoal - protein).clamp(0, proteinGoal > 0 ? proteinGoal : 0);
+    final calRemaining =
+        (calorieGoal - calories).clamp(0, calorieGoal > 0 ? calorieGoal : 0);
 
     if (proteinRemaining <= 0) {
       return (

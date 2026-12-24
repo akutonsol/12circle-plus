@@ -91,6 +91,29 @@ String _sliceFrom(String source, String anchor, {int lines = 40}) {
   return source.substring(i).split('\n').take(lines).join('\n');
 }
 
+/// M26 · W5 · REVIEW_W2 F4: [source] from [anchor] to the end of the first
+/// `catch (…) { … }` block after it (braces matched), instead of a fixed
+/// number of lines. A harmless line added above the catch no longer pushes
+/// the rollback or the rethrow out of the window; nothing after that catch
+/// is read, as the 22-line window read nothing after it either.
+String _toEndOfFirstCatch(String source, String anchor) {
+  final i = source.indexOf(anchor);
+  if (i < 0) {
+    throw StateError('anchor not found in source: $anchor');
+  }
+  final m = RegExp(r'\bcatch\s*\([^)]*\)\s*\{')
+      .firstMatch(source.substring(i));
+  if (m == null) {
+    throw StateError('no catch after: $anchor');
+  }
+  var depth = 0;
+  for (var j = i + m.end - 1; j < source.length; j++) {
+    if (source[j] == '{') depth++;
+    if (source[j] == '}' && --depth == 0) return source.substring(i, j + 1);
+  }
+  throw StateError('the catch after $anchor is not closed');
+}
+
 bool _hasCatch(String dart) =>
     RegExp(r'\bcatch\s*[({]').hasMatch(_withoutLineComments(dart));
 
@@ -228,7 +251,9 @@ void main() {
     test('setMode detects a 0-row update, rolls back, and rethrows', () {
       final src = _read(
           'apps/mobile/lib/features/coaching_mode/domain/coaching_mode_provider.dart');
-      final body = _sliceFrom(src, 'Future<void> setMode', lines: 22);
+      // M26 · W5 · REVIEW_W2 F4: to the end of the write's catch, not a
+      // fixed 22 lines (which had no slack left: `rethrow` was the 22nd).
+      final body = _toEndOfFirstCatch(src, 'Future<void> setMode');
       expect(body, contains(".select('id')"),
           reason: 'without .select() an RLS-dropped update looks like success');
       expect(body, contains('isEmpty'));
@@ -237,6 +262,11 @@ void main() {
           reason: 'an optimistic update must roll back when the write did not '
               'land, or the UI keeps asserting something untrue');
       expect(body, contains('rethrow'));
+      // M26 · W5: and the rollback and the rethrow are the catch's own.
+      final caught = body.substring(body.lastIndexOf(RegExp(r'\bcatch\b')));
+      expect(caught, contains('state = prev'),
+          reason: 'the rollback is made when the write failed');
+      expect(caught, contains('rethrow'));
     });
 
     test('updateExercise turns a 0-row update into a stated refusal', () {

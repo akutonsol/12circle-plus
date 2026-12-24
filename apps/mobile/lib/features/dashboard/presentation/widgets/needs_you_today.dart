@@ -21,12 +21,18 @@ class NeedsYouToday extends ConsumerWidget {
   final int inactivityDays;
   final int blockEndHorizonDays;
 
+  /// What `All N clients` does. M17 · UX-9 · it went to `/coach-dashboard`,
+  /// the screen it is drawn on, so nothing happened; the dashboard now passes
+  /// one that shows its roster. Without one, as before.
+  final VoidCallback? onAllClients;
+
   const NeedsYouToday({
     super.key,
     required this.clients,
     required this.totalClients,
     required this.inactivityDays,
     required this.blockEndHorizonDays,
+    this.onAllClients,
   });
 
   @override
@@ -75,22 +81,30 @@ class NeedsYouToday extends ConsumerWidget {
           button: true,
           label: roster,
           excludeSemantics: true,
-          onTap: () => context.go('/coach-dashboard'),
+          onTap: onAllClients ?? () => context.go('/coach-dashboard'),
           child: GestureDetector(
-            onTap: () => context.go('/coach-dashboard'),
+            onTap: onAllClients ?? () => context.go('/coach-dashboard'),
             behavior: HitTestBehavior.opaque,
+            // Post-review (as R2-F2 on Home): the target is the link's own
+            // width, 44 dp tall — not the whole row.
             child: Container(
               constraints: const BoxConstraints(minHeight: 44),
-              alignment: Alignment.centerLeft,
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Text(roster,
-                    style: const TextStyle(
-                        color: _violetTxt,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500)),
-                const SizedBox(width: 6),
-                const Icon(Icons.arrow_forward, color: _violetTxt, size: 15),
-              ]),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                widthFactor: 1,
+                // UX-59: the words wrap at large text, not off the row.
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Flexible(
+                    child: Text(roster,
+                        style: const TextStyle(
+                            color: _violetTxt,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500)),
+                  ),
+                  const SizedBox(width: 6),
+                  const Icon(Icons.arrow_forward, color: _violetTxt, size: 15),
+                ]),
+              ),
             ),
           ),
         ),

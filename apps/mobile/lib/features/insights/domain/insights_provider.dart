@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/time/local_day.dart' show localWeekStart;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/finite_number.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../checkins/domain/checkin_columns.dart';
 /// Aggregated, real performance data for the Insights screen.
@@ -52,8 +54,10 @@ final insightsProvider = FutureProvider.autoDispose<InsightsData>((ref) async {
   if (uid == null) return InsightsData.empty();
 
   final now = DateTime.now();
-  final weekAgo = now.subtract(const Duration(days: 6));
-  final weekStart = now.subtract(Duration(days: now.weekday - 1));
+  // M18 · WEEK: both by the calendar; 24-hour steps back across a clock
+  // change landed a day late (six days in "the last 7", a Tuesday week).
+  final weekAgo = DateTime(now.year, now.month, now.day - 6);
+  final weekStart = localWeekStart(now);
   final today = now.toIso8601String().split('T')[0];
 
   try {
@@ -85,8 +89,9 @@ final insightsProvider = FutureProvider.autoDispose<InsightsData>((ref) async {
         .from('weekly_checkins')
         // Both families are selected: new rows carry the canonical 001 columns,
         // rows written before PD-B02 carry only the baseline pair. See
-        // checkins/domain/checkin_columns.dart.
-        .select('energy_level, energy, sleep_hours, sleep_hours_avg, stress_level, weight_kg, created_at')
+        // checkins/domain/checkin_columns.dart. M25 · C-3: `id`, so that a
+        // value recorded as unreadable names its check-in (it read "null").
+        .select('id, energy_level, energy, sleep_hours, sleep_hours_avg, stress_level, weight_kg, created_at')
         .eq('user_id', uid)
         .order('created_at', ascending: false)
         .limit(1)
@@ -115,7 +120,10 @@ final insightsProvider = FutureProvider.autoDispose<InsightsData>((ref) async {
       energy: checkin == null ? null : checkinEnergy(checkin)?.toInt(),
       sleepHours: checkin == null ? null : checkinSleepHours(checkin)?.toDouble(),
       stress: (checkin?['stress_level'] as num?)?.toInt(),
-      weightKg: (checkin?['weight_kg'] as num?)?.toDouble(),
+      // M24 · M23-NF-04: NaN/±Infinity (sent as strings) threw, and the
+      // whole screen said "Could not load insights."; read as no weight.
+      weightKg: finiteNumberOrNull(
+          checkin?['weight_kg'], 'weekly_checkins.weight_kg ${checkin?['id']}'),
       lastCheckin: checkin?['created_at'] != null
           ? DateTime.tryParse(checkin!['created_at'] as String)
           : null,

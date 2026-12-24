@@ -1,9 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/observability/app_failure.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../challenges/domain/challenge_provider.dart';
-import '../../dashboard/domain/still_reading.dart' show hasAuthClient, heldFor;
+import '../../dashboard/domain/still_reading.dart'
+    show accountLeft, hasAuthClient, heldFor, signedInUid;
 import 'class_provider.dart';
 import 'whats_on.dart';
 
@@ -20,19 +22,30 @@ import 'whats_on.dart';
 /// already renders, **unreachable**. A failed read arrived as an empty list and
 /// the screen said there were no events. The copy for the failure was written;
 /// the catch made sure nobody ever saw it.
+///
+/// M25 · EA-I4-07: and the failure is recorded, once per read: "Could not
+/// load events" was on screen and nowhere else. Not when the account changed
+/// while it was asked: that is not an outage.
 final whatsOnEventsProvider =
     FutureProvider<List<Map<String, dynamic>>>((ref) async {
   // A UTC instant, as Home's Upcoming panel sends it (#89): zoneless is read as UTC.
   final now = DateTime.now().toUtc().toIso8601String();
-  final data = await Supabase.instance.client
-      .from('events')
-      .select()
-      .eq('status', 'upcoming')
-      .gte('event_date', now)
-      // The 30 SOONEST: a bare `order()` is descending, so the limit kept the
-      // furthest 30 and dropped this week's events (as #89 found on Home).
-      .order('event_date', ascending: true)
-      .limit(30);
+  final asked = signedInUid();
+  final Object? data;
+  try {
+    data = await Supabase.instance.client
+        .from('events')
+        .select()
+        .eq('status', 'upcoming')
+        .gte('event_date', now)
+        // The 30 SOONEST: a bare `order()` is descending, so the limit kept the
+        // furthest 30 and dropped this week's events (as #89 found on Home).
+        .order('event_date', ascending: true)
+        .limit(30);
+  } catch (e, st) {
+    if (!accountLeft(asked)) reportError('whatsOnEventsProvider', e, st);
+    rethrow;
+  }
   return List<Map<String, dynamic>>.from(data as List);
 });
 

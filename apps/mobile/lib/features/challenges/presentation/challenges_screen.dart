@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/count_label.dart';
 import '../../../core/animations/app_animations.dart';
 import '../domain/challenge_provider.dart';
 import '../../classes/domain/whats_on.dart';
@@ -89,7 +90,7 @@ class _ChallengesScreenState extends ConsumerState<ChallengesScreen>
                     // a number the screen cannot support, the same class as
                     // /train's "0 workouts" and /home's "0%". An em dash says
                     // the count is unknown and needs no new copy to do it.
-                    Text(failed || pending ? '— active challenges' : '${joined.length} active challenges',
+                    Text(failed || pending ? '— active challenges' : countLabel(joined.length, 'active challenge'),
                         style: const TextStyle(color: AppColors.textSecondary, fontSize: 14))
                         .fadeSlideIn(delay: 100.ms),
                     const SizedBox(height: 24),
@@ -112,7 +113,10 @@ class _ChallengesScreenState extends ConsumerState<ChallengesScreen>
                               children: [
                                 Text('🏆', style: TextStyle(fontSize: 20)),
                                 SizedBox(width: 8),
-                                Text('My Active Challenges', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                                // M17 · UX-31: wraps instead of overflowing.
+                                Flexible(
+                                  child: Text('My Active Challenges', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                                ),
                               ],
                             ),
                             const SizedBox(height: 12),
@@ -121,11 +125,15 @@ class _ChallengesScreenState extends ConsumerState<ChallengesScreen>
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
+                                  // M17 · UX-31: the name wraps; the percentage stays
+                                  // at the right.
                                   Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                     children: [
-                                      Text('${c.emoji} ${c.title}',
-                                          style: const TextStyle(color: AppColors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                                      Expanded(
+                                        child: Text('${c.emoji} ${c.title}',
+                                            style: const TextStyle(color: AppColors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                                      ),
+                                      const SizedBox(width: 8),
                                       Text('${(c.progressPercent * 100).toInt()}%',
                                           style: const TextStyle(color: Colors.white70, fontSize: 12)),
                                     ],

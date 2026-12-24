@@ -559,8 +559,15 @@ void main() {
       await become(tester, memberB);
       await pumpUntil(tester, () => seen(boris()), what: "B's roster");
       await frames(tester);
-      expect(find.text('No check-in'), findsOneWidget,
+      // M18 · CW-5: while B's check-ins are still out the row says nothing
+      // about them (it said "No check-in", which this checked); A's answer
+      // must still not stand in for them, in either badge.
+      expect(find.text('⚠️ Needs Attention'), findsNothing,
           reason: "THE defect: A's check-in was shown on B's client");
+      expect(find.text('✓ Checked In'), findsNothing,
+          reason: "THE defect: A's check-in was shown on B's client");
+      expect(find.text('No check-in'), findsNothing,
+          reason: 'an unread list is not "no check-in" (D4)');
       await openTab(tester, 'Check-Ins');
       expect(find.text('4/5'), findsNothing, reason: "A's stress figure");
       expect(find.byType(CircularProgressIndicator), findsWidgets);

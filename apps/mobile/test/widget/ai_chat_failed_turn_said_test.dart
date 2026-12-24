@@ -80,6 +80,8 @@ void main() {
         await show(t, width: w.toDouble(), scale: s);
         expect(recordOverflows(), isEmpty);
         expectTextNotShrunk(t, find.byType(AiChatBubble), s);
+        // M17 · UX-51: and no text cut off by a fixed-size box.
+        expectNoTextClipped(t, find.byType(AiChatBubble));
         for (final m in [_notice, sendItAgainLabel]) {
           expect(renderedFontSize(t, find.text(m)), closeTo(13 * s, 0.01));
         }

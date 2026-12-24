@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/theme/app_theme.dart';
 import '../../dashboard/domain/still_reading.dart';
 import '../domain/action_item_provider.dart';
@@ -79,6 +80,10 @@ class _AssignSheetState extends State<_AssignSheet> {
       return;
     }
     setState(() => _saving = true);
+    // M26 · W1 · M26-TRI-04: taken before the wait. The refresh below follows
+    // the account (refreshForAccount): the sheet is gone after A -> B -> A,
+    // and `if (mounted)` skipped it for A's new generation.
+    final container = ProviderScope.containerOf(context, listen: false);
     final ok = await widget.ref.read(actionItemServiceProvider).assignActionItem(
           clientId: widget.clientId,
           title: _title.text.trim(),
@@ -91,10 +96,14 @@ class _AssignSheetState extends State<_AssignSheet> {
         'report assigned action item')) {
       return;
     }
+    if (ok) {
+      refreshForAccount(container, _owner, (live) {
+        live.invalidate(clientActionItemsProvider(widget.clientId));
+        live.invalidate(actionCompletionProvider(widget.clientId));
+      });
+    }
     if (!mounted) return;
     if (ok) {
-      widget.ref.invalidate(clientActionItemsProvider(widget.clientId));
-      widget.ref.invalidate(actionCompletionProvider(widget.clientId));
       Navigator.pop(context, true);
     } else {
       setState(() => _saving = false);
@@ -160,7 +169,10 @@ class _AssignSheetState extends State<_AssignSheet> {
           runSpacing: 8,
           children: _categories.map((c) {
             final sel = _category == c.$1;
-            return GestureDetector(
+            // M26 · W1 · EA-I4-08: the choice is said, not only drawn.
+            return MergeSemantics(child: Semantics(
+              button: true, selected: sel, inMutuallyExclusiveGroup: true,
+              child: GestureDetector(
               onTap: () => setState(() => _category = c.$1),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -176,7 +188,7 @@ class _AssignSheetState extends State<_AssignSheet> {
                         fontSize: 12,
                         fontWeight: FontWeight.w600)),
               ),
-            );
+            )));
           }).toList(),
         ),
         const SizedBox(height: 16),

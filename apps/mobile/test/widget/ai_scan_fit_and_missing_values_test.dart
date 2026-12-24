@@ -166,6 +166,8 @@ void main() {
         await mount(t);
         expect(seen, isEmpty);
         expectTextNotShrunk(t, view, scale);
+        // M17 · UX-51: and no text cut off by a fixed-size box.
+        expectNoTextClipped(t, view);
         for (final (text, size) in [
           ('Take or upload a photo of your meal', 13.0),
           ('Scan Meal', 15.0),
@@ -206,6 +208,8 @@ void main() {
             find.textContaining("Couldn't open your photos"), findsOneWidget);
         expect(seen, isEmpty);
         expectTextNotShrunk(t, view, scale);
+        // M17 · UX-51: and no text cut off by a fixed-size box.
+        expectNoTextClipped(t, view);
       });
 
       testWidgets('analysing, $at: nothing overflows in a short sheet',
@@ -225,6 +229,8 @@ void main() {
         expect(find.text('Analyzing your meal...'), findsOneWidget);
         expect(seen, isEmpty);
         expectTextNotShrunk(t, view, scale);
+        // M17 · UX-51: and no text cut off by a fixed-size box.
+        expectNoTextClipped(t, view);
         server.hold!.complete();
         t.view.physicalSize = Size(width.toDouble(), 6000);
         await pumpUntil(t, () => find.text('Retake').evaluate().isNotEmpty,
@@ -246,6 +252,8 @@ void main() {
           // (The analysing stage it passes through is in [seen] too.)
           expect(seen, isEmpty);
           expectTextNotShrunk(t, view, scale);
+          // M17 · UX-51: and no text cut off by a fixed-size box.
+          expectNoTextClipped(t, view);
           expect(renderedFontSize(t, find.text('Retake')),
               closeTo(14 * scale, 0.01));
           expect(find.text('Chicken, rice and mixed greens'), findsOneWidget);

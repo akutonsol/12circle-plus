@@ -285,7 +285,7 @@ class AdminCrossLink extends StatelessWidget {
 /// IT FILTERS SERVER-SIDE. Every admin list renders a `limit`-capped page, so filtering what
 /// is already on screen would search a twenty-row window and answer "no match" for records
 /// that exist. The query goes to the query.
-class AdminSearchBox extends StatelessWidget {
+class AdminSearchBox extends StatefulWidget {
   const AdminSearchBox({
     required this.hint,
     required this.fieldsNote,
@@ -304,22 +304,69 @@ class AdminSearchBox extends StatelessWidget {
   final ValueChanged<String> onChanged;
 
   @override
-  Widget build(BuildContext context) => Column(
+  State<AdminSearchBox> createState() => _AdminSearchBoxState();
+}
+
+/// M24 · C2 · C-5: ONE controller for the life of the box, disposed with it. It was
+/// built in `build`, so every keystroke (onChanged → the query provider → a rebuild)
+/// leaked a controller and swapped in a new one with the cursor at the end.
+class _AdminSearchBoxState extends State<AdminSearchBox> {
+  late final TextEditingController _controller =
+      TextEditingController.fromValue(_atEnd(widget.value));
+
+  static TextEditingValue _atEnd(String v) =>
+      TextEditingValue(text: v, selection: TextSelection.collapsed(offset: v.length));
+
+  @override
+  void didUpdateWidget(AdminSearchBox old) {
+    super.didUpdateWidget(old);
+    // `value` is the single source of truth, so a provider reset clears the box. A
+    // keystroke comes back as the text the box already holds, and is left alone.
+    if (widget.value != _controller.text) _controller.value = _atEnd(widget.value);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // M24 · C2 · C-1: the box is never taller than 44px SCALED WITH THE TEXT. At 1x
+    // that is exactly 44 — the base `SizedBox(height: 44)`, laid out the same way in
+    // any theme — so nothing changes size at normal text (UX-49/50). Without the cap
+    // the prefix icon's 48px minimum (and the app theme's 16px padding) made it 48–52.
+    // At large text the cap grows with the text, so the box still grows (in the
+    // app theme it is short of a whole line from 1x to about 1.33x: M24-NF-C2-1).
+    // M24 · C3 · C2-R1: the cap grows by the factor the field's OWN text gets.
+    // Scaling 44 as if it were a font size is wrong under a non-linear scaler:
+    // at 200% Android 14+ maps 13.5 sp to 25.5 but 44 only to 50.4 (AOSP
+    // FontScaleConverterFactory): `scale(44)` grew the cap to 50.4 where the
+    // text's own factor gives 44 × 25.5 / 13.5 = 83.1. (That the input was
+    // then cut is from test-font metrics, REVIEW_I3_C2; not measured on a
+    // device.)
+    final scaler = MediaQuery.textScalerOf(context);
+    final k = scaler.scale(AdminDims.typeSmallSize) / AdminDims.typeSmallSize;
+    final cap = AdminDims.sizeControl * (k < 1 ? 1 : k);
+    return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SizedBox(
-            height: AdminDims.sizeControl, // 44px, RESPONSIVE.md
+          ConstrainedBox(
+            // M24 · M17-ENG5: at least 44px (RESPONSIVE.md) and taller when large text
+            // needs it; a fixed 44 cut the placeholder and the query off at 3x.
+            constraints: BoxConstraints(
+                minHeight: AdminDims.sizeControl,
+                maxHeight: cap),
             child: TextField(
-              // `value` is the single source of truth, so a provider reset clears the box.
-              controller: TextEditingController(text: value)
-                ..selection = TextSelection.collapsed(offset: value.length),
-              onChanged: onChanged,
+              controller: _controller,
+              onChanged: widget.onChanged,
               style: const TextStyle(
                   color: AdminColors.colorTextPrimary,
                   fontSize: AdminDims.typeSmallSize),
               decoration: InputDecoration(
                 isDense: true,
-                hintText: hint,
+                hintText: widget.hint,
                 hintStyle: const TextStyle(
                     color: AdminColors.colorTextMuted,
                     fontSize: AdminDims.typeSmallSize),
@@ -328,9 +375,10 @@ class AdminSearchBox extends StatelessWidget {
               ),
             ),
           ),
-          AdminFootnote(fieldsNote),
+          AdminFootnote(widget.fieldsNote),
         ],
       );
+  }
 }
 
 /// The "State system" panel the design places on People, Trust, Operations and Settings, and
@@ -474,4 +522,33 @@ class AdminEnvironmentStrip extends StatelessWidget implements PreferredSizeWidg
           )),
     );
   }
+}
+
+/// M23 · H-14 · owns a dialog's text controllers and disposes them when the dialog's own
+/// subtree goes — after its fields have stopped listening to them. NOT when `showDialog`
+/// returns: that is the start of the exit animation, while the fields are still mounted
+/// (which is why these dialogs used to leave their controllers undisposed). The caller
+/// still reads `.text` as soon as `showDialog` returns, exactly as before.
+class AdminDialogControllers extends StatefulWidget {
+  const AdminDialogControllers(
+      {super.key, required this.controllers, required this.child});
+
+  final List<TextEditingController> controllers;
+  final Widget child;
+
+  @override
+  State<AdminDialogControllers> createState() => _AdminDialogControllersState();
+}
+
+class _AdminDialogControllersState extends State<AdminDialogControllers> {
+  @override
+  void dispose() {
+    for (final c in widget.controllers) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

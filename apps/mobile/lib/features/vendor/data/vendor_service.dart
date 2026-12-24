@@ -1,6 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/identity/account_scope.dart' show signedInUid;
+import '../../../core/utils/read_all_rows.dart';
 
 /// Module 15 — Vendor Portal data access.
 /// A vendor owns events (vendor_id) and can read / check-in their attendees.
@@ -72,7 +75,16 @@ class VendorService {
   /// attendees.
   Future<List<Map<String, dynamic>>> getRegistrations(String eventId,
       {required String owner}) async {
-    final registrations = List<Map<String, dynamic>>.from(await _db
+    // M25 · W6 · PS-I4-10: every registration, a page at a time (one read was
+    // cut at max_rows: past 1000, the earliest registrants were missing), and
+    // not one page more once another account is signed in.
+    void stillOwner() {
+      if (signedInUid() != owner) {
+        throw StateError('getRegistrations: the signed-in account changed');
+      }
+    }
+
+    final registrations = await readAllRows(() => _db
         .from('event_registrations')
         // I-COM-01 · `ticket_code` DOES NOT EXIST. The column is `qr_code`
         // (`001:285`), so this read returned PostgREST 400 `42703` and the vendor
@@ -91,20 +103,28 @@ class VendorService {
         // not tell those attendees from paying ones.
         .select('id, status, checked_in_at, registered_at, user_id, paid')
         .eq('event_id', eventId)
-        .order('registered_at') as List);
-    if (signedInUid() != owner) {
-      throw StateError('getRegistrations: the signed-in account changed');
-    }
+        .order('registered_at')
+        // A unique key last, for readAllRows' pages.
+        .order('id'), beforeNextPage: stillOwner);
+    stillOwner();
     final attendeeIds = registrations
         .map((r) => r['user_id'] as String?)
         .whereType<String>()
         .toList();
-    final attendeeProfiles = attendeeIds.isEmpty
-        ? const <Map<String, dynamic>>[]
-        : List<Map<String, dynamic>>.from(await _db
-            .from('event_attendee_profiles')
-            .select('id, first_name, last_name, email, avatar_url')
-            .inFilter('id', attendeeIds) as List);
+    // 100 ids per request. postgrest-dart quotes each uuid and the URL encodes
+    // it: 45 bytes an id, so 100 ids are a ~4.6 kB request target (W6b,
+    // REVIEW_W6 F5, measured by m25_w6b_f5_vendor_profile_url_length_test);
+    // 200 were ~9.1 kB, over the 8 KiB request-line buffer many servers use.
+    const chunk = 100;
+    final attendeeProfiles = <Map<String, dynamic>>[];
+    for (var i = 0; i < attendeeIds.length; i += chunk) {
+      if (i > 0) stillOwner();
+      attendeeProfiles.addAll(List<Map<String, dynamic>>.from(await _db
+          .from('event_attendee_profiles')
+          .select('id, first_name, last_name, email, avatar_url')
+          .inFilter('id', attendeeIds.sublist(
+              i, math.min(i + chunk, attendeeIds.length))) as List));
+    }
     final profileById = {
       for (final p in attendeeProfiles) p['id'] as String: p,
     };

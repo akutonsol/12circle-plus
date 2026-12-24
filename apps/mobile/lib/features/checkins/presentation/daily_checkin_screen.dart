@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'widgets/checkin_pickers.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../data/weekly_checkin_service.dart';
 import '../domain/checkin_hub.dart' show checkinSubmitLabel;
 import '../domain/checkin_provider.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/time/local_day.dart' show localWeekStart;
 import '../../coach/domain/coach_provider.dart';
 import '../../coach/domain/coach_ecosystem_provider.dart'
     show todayScoreProvider, weekScoresProvider;
@@ -126,6 +128,11 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
       _reading     = false;
       _answered    = true;
     });
+    await _readStreak(epoch);
+  }
+
+  /// The week streak, for the member the form was built for ([epoch]).
+  Future<void> _readStreak(int epoch) async {
     final streak = await _weekly.getCheckinStreak();
     if (!_holds(epoch)) return _dropIfLeft(epoch);
     if (mounted) setState(() => _streak = streak);
@@ -160,6 +167,8 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
 
   Future<void> _submit() async {
     final epoch = _epoch;
+    final container = ProviderScope.containerOf(context, listen: false);
+    final owner = _owner;
     setState(() => _saving = true);
     // Writes to `weekly_checkins`, which exists. `workedOut` and
     // `hitWaterGoal` are not passed because that table has no column for them
@@ -189,6 +198,18 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
       await _load();
       return;
     }
+    // The week is written and its points awarded: none of these re-read
+    // themselves, so the hub and Home would go on showing the week before.
+    // M26 · FOLLOW1: on the member's container of now, this form gone or not.
+    if (ok) {
+      refreshForAccount(container, owner, (live) {
+        live.invalidate(checkinHistoryProvider);
+        live.invalidate(todayScoreProvider);
+        live.invalidate(weekScoresProvider);
+        live.invalidate(myScoreProvider);
+        live.invalidate(recentScoreEventsProvider);
+      });
+    }
     if (!mounted) return;
     // Its outcome is the member's who left, and so is the dialog that says it.
     if (!_holds(epoch)) return _dropIfLeft(epoch);
@@ -199,16 +220,12 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
       // and system Back (which barrierDismissible does not stop) closed the
       // dialog onto an enabled Submit that wrote the week again.
       setState(() => _alreadyDone = CheckinKnown.done);
-      // The week is written and its points awarded: none of these re-read
-      // themselves, so the hub and Home would go on showing the week before.
-      ref.invalidate(checkinHistoryProvider);
-      ref.invalidate(todayScoreProvider);
-      ref.invalidate(weekScoresProvider);
-      ref.invalidate(myScoreProvider);
-      ref.invalidate(recentScoreEventsProvider);
       // DD-B3: "Your coach has been notified" only when this save notified one.
       _showSuccess(coachNotified &&
           WeeklyCheckinService.needsCoachAttention(energy: _energy, stress: _stress));
+      // M15: the streak was read once, when the screen opened, so the chip
+      // went on showing the streak from before this week was checked in.
+      await _readStreak(epoch);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Failed to save. Please try again.')));
@@ -226,7 +243,10 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
       builder: (dialogContext) => _OwnersDialog(owner: owner, child: Dialog(
         backgroundColor: _card,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-        child: Padding(
+        // M24 · EA-I4-02: it cannot be dismissed, so Back to Home must stay
+        // reachable: the content scrolls (as the warm-up's, EA-I4-01, and the
+        // admin dialogs', I3_C) instead of overflowing past it at large text.
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(28),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Container(
@@ -290,8 +310,10 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
     final epoch = _epoch;
     final top = MediaQuery.of(context).padding.top;
     final now = DateTime.now();
-    final weekStart = now.subtract(Duration(days: now.weekday - 1));
-    final weekEnd   = weekStart.add(const Duration(days: 6));
+    // M18 · WEEK (CH-5): by the calendar ("Mar 23 – Mar 30" across a clock
+    // change).
+    final weekStart = localWeekStart(now);
+    final weekEnd   = DateTime(weekStart.year, weekStart.month, weekStart.day + 6);
     final weekLabel = '${_monthAbbr(weekStart.month)} ${weekStart.day} '
         '– ${_monthAbbr(weekEnd.month)} ${weekEnd.day}';
 
@@ -423,7 +445,8 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
                           const SizedBox(width: 10),
                           Expanded(child: _CheckinLink(
                             label: 'Add a progress photo',
-                            onTap: () => context.go('/progress'))),
+                            // M17 · CN-5 · on the Photos tab, not Weight.
+                            onTap: () => context.go('/progress?tab=photos'))),
                         ]),
                       ]))),
           ])),
@@ -432,63 +455,88 @@ class _WeeklyCheckinState extends ConsumerState<DailyCheckinScreen> {
   }
 
   Widget _buildHeader(double top) {
+    final back = Semantics(
+        button: true,
+        label: 'Back',
+        child: GestureDetector(
+        onTap: () => context.go('/home'),
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+          alignment: Alignment.center,
+          child: Container(
+          width: 36, height: 36,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: Colors.white.withValues(alpha: 0.07),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.08))),
+          child: const Icon(Icons.arrow_back_ios_new,
+            color: _white, size: 16)))));
+    // M17 · UX-13: the "Week streak" pill sat unbounded beside the title and,
+    // from 2× text, pushed the row past the screen. Beside the title it now
+    // takes at most 40% of the width and its words wrap; above 1.3× it goes
+    // under the title. The title keeps its one-line ellipsis (P5-APP-03).
+    final pill = GestureDetector(
+        onTap: () => context.go('/checkins'),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [_brand.withValues(alpha: 0.3), _brand.withValues(alpha: 0.1)]),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: _brand.withValues(alpha: 0.5))),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (knownStreak(_streak) != null) ...[
+              const Icon(Icons.local_fire_department,
+                color: _brand, size: 13),
+              const SizedBox(width: 4),
+              Text('${knownStreak(_streak)}', style: const TextStyle(
+                color: _primary, fontSize: 11,
+                fontWeight: FontWeight.w700)),
+              const SizedBox(width: 4),
+            ],
+            // Weeks, not days: PD-B01 retired the daily check-in, so a bare
+            // "Streak" beside a weekly count would say something untrue.
+            // UX-13: the words wrap rather than push the row off the screen.
+            const Flexible(child: Text('Week streak', style: TextStyle(
+              color: _primary, fontSize: 11,
+              fontWeight: FontWeight.w600))),
+          ])));
+    final large = MediaQuery.textScalerOf(context).scale(1) > 1.3;
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       decoration: BoxDecoration(
         color: _bg.withValues(alpha: 0.8),
         border: Border(bottom: BorderSide(
           color: _brand.withValues(alpha: 0.1)))),
-      child: Row(children: [
-        Semantics(
-          button: true,
-          label: 'Back',
-          child: GestureDetector(
-          onTap: () => context.go('/home'),
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            alignment: Alignment.center,
-            child: Container(
-            width: 36, height: 36,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: Colors.white.withValues(alpha: 0.07),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.08))),
-            child: const Icon(Icons.arrow_back_ios_new,
-              color: _white, size: 16))))),
-        const SizedBox(width: 12),
-        // P5-APP-03: fits a 320 dp phone and large text.
-        const Expanded(child: Text('Weekly Check-In',
-          maxLines: 1, overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: _white, fontSize: 18,
-            fontWeight: FontWeight.w800, letterSpacing: -0.3))),
-        const SizedBox(width: 8),
-        GestureDetector(
-          onTap: () => context.go('/checkins'),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: [_brand.withValues(alpha: 0.3), _brand.withValues(alpha: 0.1)]),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: _brand.withValues(alpha: 0.5))),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              if (knownStreak(_streak) != null) ...[
-                const Icon(Icons.local_fire_department,
-                  color: _brand, size: 13),
-                const SizedBox(width: 4),
-                Text('${knownStreak(_streak)}', style: const TextStyle(
-                  color: _primary, fontSize: 11,
-                  fontWeight: FontWeight.w700)),
-                const SizedBox(width: 4),
-              ],
-              // Weeks, not days: PD-B01 retired the daily check-in, so a bare
-              // "Streak" beside a weekly count would say something untrue.
-              const Text('Week streak', style: TextStyle(
-                color: _primary, fontSize: 11,
-                fontWeight: FontWeight.w600)),
-            ]))),
-      ]));
+      child: large
+          ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                back,
+                const SizedBox(width: 12),
+                // P5-APP-03: fits a 320 dp phone and large text.
+                const Expanded(child: Text('Weekly Check-In',
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: _white, fontSize: 18,
+                    fontWeight: FontWeight.w800, letterSpacing: -0.3))),
+              ]),
+              const SizedBox(height: 8),
+              pill,
+            ])
+          : Row(children: [
+              back,
+              const SizedBox(width: 12),
+              // P5-APP-03: fits a 320 dp phone and large text.
+              const Expanded(child: Text('Weekly Check-In',
+                maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: _white, fontSize: 18,
+                  fontWeight: FontWeight.w800, letterSpacing: -0.3))),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width * 0.4),
+                child: pill),
+            ]));
   }
 
   Widget _sectionLabel(String text) => Text(text,
@@ -562,7 +610,9 @@ class _SleepSlider extends StatelessWidget {
   const _SleepSlider({required this.value, required this.onChanged});
 
   String get _label => value >= 8 ? 'Optimal' : value >= 6 ? 'Good' : 'Low';
-  Color  get _labelColor => value >= 7 ? _green : _error;
+  // M15: the colour turned to the error colour below 7 h while the label said
+  // "Good" from 6 h. It follows the label: only "Low" is the error colour.
+  Color  get _labelColor => value >= 6 ? _green : _error;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -598,6 +648,8 @@ class _SleepSlider extends StatelessWidget {
           overlayColor: _brand.withValues(alpha: 0.2)),
         child: Slider(
           value: value, min: 3, max: 12, divisions: 18,
+          // M25 · W6 · EA-I4-09: the hours drawn above it, not a percentage.
+          semanticFormatterCallback: (v) => '${v.toStringAsFixed(1)} hrs',
           onChanged: onChanged)),
       Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
         Text('3h', style: TextStyle(color: _muted.withValues(alpha: 0.35),
@@ -683,9 +735,11 @@ class _CoachNotice extends StatelessWidget {
     child: Row(children: [
       Icon(Icons.info_outline, color: _error, size: 14),
       const SizedBox(width: 8),
-      Text('Your coach will be notified',
+      // M25 · W6 · M24-X1-COACHNOTICE: wraps at large text instead of running
+      // out of the Row; laid out as before where it fits.
+      Flexible(child: Text('Your coach will be notified',
         style: TextStyle(color: _error.withValues(alpha: 0.85),
-          fontSize: 11, fontWeight: FontWeight.w500)),
+          fontSize: 11, fontWeight: FontWeight.w500))),
     ]));
 }
 
@@ -701,9 +755,15 @@ class _GradientBtn extends StatelessWidget {
   @override
   Widget build(BuildContext context) => GestureDetector(
     onTap: onTap,
+    // M17 · UX-13: a fixed 56 dp single line overflowed and cut its label from
+    // 1.3× text on 320–360 dp phones and from 2× on every phone ("Send to
+    // <coach>" sooner). The label now wraps, centred, and the button grows
+    // past 56 dp when it must; at normal text it is 56 dp, one line, as before.
     child: AnimatedContainer(
       duration: const Duration(milliseconds: 150),
-      width: double.infinity, height: 56,
+      width: double.infinity,
+      constraints: const BoxConstraints(minHeight: 56),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(18),
         gradient: LinearGradient(
@@ -725,9 +785,10 @@ class _GradientBtn extends StatelessWidget {
                 Icon(icon, color: _white, size: 20),
                 const SizedBox(width: 8),
               ],
-              Text(label, style: const TextStyle(
-                color: _white, fontSize: 16,
-                fontWeight: FontWeight.w800)),
+              Flexible(child: Text(label, textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: _white, fontSize: 16,
+                  fontWeight: FontWeight.w800))),
             ]))));
 }
 

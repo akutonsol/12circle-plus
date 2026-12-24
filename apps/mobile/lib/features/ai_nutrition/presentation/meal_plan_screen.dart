@@ -6,6 +6,8 @@ import '../../../features/nutrition/domain/nutrition_provider.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../domain/ai_nutrition_provider.dart';
 import '../domain/meal_plan.dart';
+import '../../../core/utils/count_label.dart';
+import '../../../core/widgets/spread_wrap.dart';
 
 class MealPlanScreen extends ConsumerStatefulWidget {
   const MealPlanScreen({super.key});
@@ -115,6 +117,26 @@ class _MealPlanScreenState extends ConsumerState<MealPlanScreen> {
           children: [
             const Text('Set Your Targets', style: TextStyle(color: AppColors.white, fontSize: 18, fontWeight: FontWeight.w600)),
             const SizedBox(height: 16),
+            // M18 AW-6: until the member's targets have loaded, the sliders
+            // would show this screen's own 1800 / 140 / 180 / 60 as theirs, and
+            // every control that builds a plan would send them. A failed read
+            // is said (with Try again); a read in flight shows that it is
+            // loading; the three build controls wait for the targets.
+            if (!_goalsLoaded && goals.hasError)
+              SectionLoadFailure(
+                what: 'your targets',
+                error: goals.error,
+                busy: goals.isLoading,
+                onRetry: () => ref.invalidate(nutritionGoalsProvider),
+              )
+            else if (!_goalsLoaded)
+              Semantics(
+                label: 'Loading your targets',
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 24),
+                  child: Center(child: SizedBox(width: 20, height: 20,
+                    child: CircularProgressIndicator(color: AppColors.purple, strokeWidth: 2)))))
+            else
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -140,7 +162,9 @@ class _MealPlanScreenState extends ConsumerState<MealPlanScreen> {
                 return Expanded(
                   child: Padding(
                     padding: const EdgeInsets.only(right: 8),
-                    child: GestureDetector(
+                    // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+                    // of several); its name stays the drawn text.
+                    child: MergeSemantics(child: Semantics(button: true, selected: isSelected, inMutuallyExclusiveGroup: true, child: GestureDetector(
                       onTap: () => setState(() => _days = days),
                       child: Container(
                         padding: const EdgeInsets.symmetric(vertical: 12),
@@ -150,12 +174,12 @@ class _MealPlanScreenState extends ConsumerState<MealPlanScreen> {
                           border: Border.all(color: isSelected ? AppColors.purple : AppColors.surfaceDarkElevated),
                         ),
                         child: Text(
-                          '$days days',
+                          countLabel(days, 'day'),
                           textAlign: TextAlign.center,
                           style: TextStyle(color: isSelected ? AppColors.white : AppColors.textSecondary, fontWeight: FontWeight.w500, fontSize: 13),
                         ),
                       ),
-                    ),
+                    ))),
                   ),
                 );
               }).toList(),
@@ -168,7 +192,9 @@ class _MealPlanScreenState extends ConsumerState<MealPlanScreen> {
               runSpacing: 8,
               children: _restrictionOptions.map((option) {
                 final isSelected = _restrictions.contains(option);
-                return GestureDetector(
+                // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen
+                // (several may be); its name stays the drawn text.
+                return MergeSemantics(child: Semantics(button: true, selected: isSelected, child: GestureDetector(
                   onTap: () => setState(() {
                     if (isSelected) _restrictions.remove(option);
                     else _restrictions.add(option);
@@ -182,19 +208,20 @@ class _MealPlanScreenState extends ConsumerState<MealPlanScreen> {
                     ),
                     child: Text(option, style: TextStyle(color: isSelected ? AppColors.purple : AppColors.textSecondary, fontSize: 13)),
                   ),
-                );
+                )));
               }).toList(),
             ),
             const SizedBox(height: 32),
             ElevatedButton(
-              onPressed: _isLoading ? null : _generatePlan,
+              onPressed: _isLoading || !_goalsLoaded ? null : _generatePlan,
               child: _isLoading
                   ? const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)),
                         SizedBox(width: 12),
-                        Text('Generating your meal plan...'),
+                        // Mission 17 · UX-47: it overflowed from 1x; it wraps.
+                        Flexible(child: Text('Generating your meal plan...')),
                       ],
                     )
                   : const Text('Generate Meal Plan'),
@@ -235,7 +262,7 @@ class _MealPlanScreenState extends ConsumerState<MealPlanScreen> {
                     ),
                     const SizedBox(height: 16),
                     OutlinedButton(
-                      onPressed: _isLoading ? null : _generatePlan,
+                      onPressed: _isLoading || !_goalsLoaded ? null : _generatePlan,
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size(double.infinity, 56),
                         side: const BorderSide(color: AppColors.purple),
@@ -287,7 +314,7 @@ class _MealPlanScreenState extends ConsumerState<MealPlanScreen> {
               const SizedBox(height: 12),
               // FIT-092's third control, which had no equivalent at all.
               TextButton(
-                onPressed: _isLoading ? null : _generatePlan,
+                onPressed: _isLoading || !_goalsLoaded ? null : _generatePlan,
                 child: const Text(mealPlanRebuildLabel,
                     style: TextStyle(color: AppColors.textTertiary)),
               ),
@@ -302,8 +329,10 @@ class _MealPlanScreenState extends ConsumerState<MealPlanScreen> {
   Widget _buildSlider(String label, double value, double min, double max, Function(double) onChanged, Color color, String unit) {
     return Column(
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        // M17 · UX-30: the value goes under its label when the two do not fit.
+        SpreadWrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(label, style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
             Text('${value.toInt()} $unit', style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w600)),
@@ -316,7 +345,18 @@ class _MealPlanScreenState extends ConsumerState<MealPlanScreen> {
             thumbColor: color,
             overlayColor: color.withValues(alpha: 0.2),
           ),
-          child: Slider(value: value, min: min, max: max, onChanged: onChanged),
+          // M18 AW-7: a coach's target outside the track (keto carbs, a large
+          // athlete's calories) broke the Slider's assertion. The thumb stays
+          // on the track; the figure above is still the member's own.
+          child: Slider(value: value.clamp(min, max), min: min, max: max, onChanged: onChanged,
+              // M25 · W6 · EA-I4-09: says the figure drawn above it (the
+              // member's own, also off the track), not a percentage; a step
+              // either way says the track's value.
+              // M25 · FIX4 · M25-DI-07: in the figure's own form (toInt, as it
+              // is drawn above): a step to 179.99999999999997 was said "180 g"
+              // and then drawn "179 g".
+              semanticFormatterCallback: (v) =>
+                  '${((v - value.clamp(min, max)).abs() < 1e-6 ? value : v).toInt()} $unit'),
         ),
       ],
     );

@@ -1,12 +1,88 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_animate/flutter_animate.dart';
-import 'package:url_launcher/url_launcher.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/open_link.dart';
 import '../../../core/animations/app_animations.dart';
+import '../../../core/widgets/spread_wrap.dart';
+import '../../../core/observability/app_failure.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid;
+import '../../workout/presentation/widgets/section_load_failure.dart';
+import '../data/models/class_model.dart';
 import '../domain/class_provider.dart';
 import 'widgets/cancel_booking_control.dart';
+
+/// M18 BK-4 · "Book Class" / "Register" / "Join Waitlist".
+///
+/// The booking was awaited with no `try` and no in-flight flag: a failed one
+/// showed nothing, was recorded nowhere, and left the button live, so each tap
+/// sent another booking. As the sibling Cancel does (FIT-088), the button is
+/// busy while the booking is in flight; a failure is recorded and said, and the
+/// member stays here to try again. A booking that worked behaves as before.
+class _BookButton extends ConsumerStatefulWidget {
+  final FitnessClass fitnessClass;
+  const _BookButton({required this.fitnessClass});
+
+  @override
+  ConsumerState<_BookButton> createState() => _BookButtonState();
+}
+
+class _BookButtonState extends ConsumerState<_BookButton> {
+  bool _busy = false;
+
+  Future<void> _book() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final container = ProviderScope.containerOf(context, listen: false);
+    final owner = signedInUid();
+    try {
+      final status =
+          await ref.read(liveClassServiceProvider).bookClass(widget.fitnessClass.id);
+      // M26 · FOLLOW1: the list is read again for who booked, this screen gone
+      // or not (A -> B -> A), as ClassCard's Book does.
+      refreshForAccount(container, owner,
+          (live) => live.read(refreshClassesProvider.notifier).state++);
+      if (!mounted) return;
+      AppAnimations.hapticSuccess();
+      // M23 · B-12: the server may give a waitlist place instead of a seat
+      // (the class filled since this screen read it); that is said, not
+      // passed off as a booking. Taken before the pop: the list shows it.
+      final messenger = ScaffoldMessenger.of(context);
+      context.pop();
+      if (status == 'waitlisted') {
+        messenger.showSnackBar(
+            const SnackBar(content: Text('You\'re on the waitlist')));
+      }
+    } catch (e, st) {
+      reportError('ClassDetailScreen.book', e, st);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(couldntMessage('book this class', e))));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fitnessClass = widget.fitnessClass;
+    return ElevatedButton(
+      onPressed: _busy ? null : _book,
+      style: ElevatedButton.styleFrom(
+        // Virtual classes are unlimited → always a straight register.
+        backgroundColor: (!fitnessClass.isVirtual && fitnessClass.isFull)
+            ? AppColors.warning : AppColors.purple,
+      ),
+      child: Text((!fitnessClass.isVirtual && fitnessClass.isFull)
+          ? 'Join Waitlist'
+          : (fitnessClass.isVirtual ? 'Register' : 'Book Class')),
+    );
+  }
+}
 
 class ClassDetailScreen extends ConsumerWidget {
   const ClassDetailScreen({super.key});
@@ -28,7 +104,9 @@ class ClassDetailScreen extends ConsumerWidget {
         slivers: [
           SliverAppBar(
             backgroundColor: AppColors.bgDark,
-            expandedHeight: 220,
+            // M17 · UX-36: as tall as the header it holds (220 dp when that
+            // fits, as before; as the challenge's, UX-31).
+            expandedHeight: _headerHeight(context, fitnessClass, emoji),
             pinned: true,
             leading: IconButton(
               icon: const Icon(Icons.arrow_back, color: AppColors.white),
@@ -45,11 +123,13 @@ class ClassDetailScreen extends ConsumerWidget {
                   ),
                 ),
                 child: Center(
+                  child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: _headerPad),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       const SizedBox(height: 40),
-                      Text(emoji, style: const TextStyle(fontSize: 56))
+                      Text(emoji, style: _emojiStyle)
                           .animate().scale(duration: 400.ms, curve: Curves.elasticOut),
                       const SizedBox(height: 8),
                       if (fitnessClass.isLive)
@@ -67,11 +147,12 @@ class ClassDetailScreen extends ConsumerWidget {
                         ).animate(onPlay: (c) => c.repeat(reverse: true)).fade(duration: 800.ms),
                       const SizedBox(height: 8),
                       Text(fitnessClass.title,
-                          style: const TextStyle(color: AppColors.white, fontSize: 20, fontWeight: FontWeight.bold),
+                          style: _titleStyle,
                           textAlign: TextAlign.center),
                       Text(fitnessClass.instructor.name,
-                          style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
+                          style: _coachStyle, textAlign: TextAlign.center),
                     ],
+                  ),
                   ),
                 ),
               ),
@@ -91,7 +172,9 @@ class ClassDetailScreen extends ConsumerWidget {
                       // Online group calls are unlimited — only show seats for in-person.
                       if (!fitnessClass.isVirtual) ...[
                         const SizedBox(width: 12),
-                        _buildStat('${fitnessClass.spotsLeft} left', Icons.people_outline),
+                        // M25 · W6 · NUM-11: booked past capacity is "0 left",
+                        // not "-2 left".
+                        _buildStat('${math.max(0, fitnessClass.spotsLeft)} left', Icons.people_outline),
                       ] else ...[
                         const SizedBox(width: 12),
                         _buildStat('Online', Icons.videocam_outlined),
@@ -110,17 +193,22 @@ class ClassDetailScreen extends ConsumerWidget {
                         child: const Icon(Icons.person_outline, color: AppColors.purple, size: 24),
                       ),
                       const SizedBox(width: 12),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(fitnessClass.instructor.name,
-                              style: const TextStyle(color: AppColors.white, fontSize: 15, fontWeight: FontWeight.w600)),
-                          Text(fitnessClass.instructor.role,
-                              style: const TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-                        ],
+                      // M17 · UX-36: the name takes the row (it wraps); the
+                      // rating keeps its width at the right.
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(fitnessClass.instructor.name,
+                                style: const TextStyle(color: AppColors.white, fontSize: 15, fontWeight: FontWeight.w600)),
+                            Text(fitnessClass.instructor.role,
+                                style: const TextStyle(color: AppColors.textSecondary, fontSize: 12)),
+                          ],
+                        ),
                       ),
-                      const Spacer(),
+                      const SizedBox(width: 12),
                       Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
                           const Icon(Icons.star, color: Color(0xFFFFD700), size: 16),
                           const SizedBox(width: 4),
@@ -141,8 +229,11 @@ class ClassDetailScreen extends ConsumerWidget {
                     children: [
                       const Icon(Icons.location_on_outlined, color: AppColors.textTertiary, size: 16),
                       const SizedBox(width: 6),
-                      Text(fitnessClass.location,
-                          style: const TextStyle(color: AppColors.textSecondary, fontSize: 14)),
+                      // M17 · UX-36: wraps beside its icon.
+                      Flexible(
+                        child: Text(fitnessClass.location,
+                            style: const TextStyle(color: AppColors.textSecondary, fontSize: 14)),
+                      ),
                       if (fitnessClass.isVirtual) ...[
                         const SizedBox(width: 8),
                         Container(
@@ -162,8 +253,12 @@ class ClassDetailScreen extends ConsumerWidget {
                     const SizedBox(height: 12),
                     if (fitnessClass.isBooked && (fitnessClass.streamUrl?.isNotEmpty ?? false))
                       GestureDetector(
-                        onTap: () => launchUrl(Uri.parse(fitnessClass.streamUrl!),
-                            mode: LaunchMode.externalApplication),
+                        // M17 · LNK-1: a link that did not open said nothing.
+                        onTap: () => openExternalLink(
+                            context, fitnessClass.streamUrl!,
+                            what: 'the class link',
+                            origin: 'ClassDetailScreen.openClassLink',
+                            next: 'Try again, or ask the instructor for the link.'),
                         child: Container(
                           padding: const EdgeInsets.all(14),
                           decoration: BoxDecoration(
@@ -215,8 +310,10 @@ class ClassDetailScreen extends ConsumerWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          // M17 · UX-36: the count goes under "Capacity" when
+                          // the two do not fit.
+                          SpreadWrap(
+                            spacing: 8,
                             children: [
                               const Text('Capacity', style: TextStyle(color: AppColors.white, fontSize: 14, fontWeight: FontWeight.w600)),
                               Text('${fitnessClass.bookedCount}/${fitnessClass.capacity}',
@@ -289,11 +386,23 @@ class ClassDetailScreen extends ConsumerWidget {
                     // that hands the seat to the next person on the waitlist,
                     // and no failure path at all.
                     CancelBookingControl(
-                      onCancel: () => ref
-                          .read(liveClassServiceProvider)
-                          .cancelBooking(fitnessClass.id),
+                      // M26 · FOLLOW1: the re-read is made here, not in
+                      // [onCancelled], which a gone control never calls.
+                      onCancel: () async {
+                        final container =
+                            ProviderScope.containerOf(context, listen: false);
+                        final owner = signedInUid();
+                        await ref
+                            .read(liveClassServiceProvider)
+                            .cancelBooking(fitnessClass.id);
+                        refreshForAccount(
+                            container,
+                            owner,
+                            (live) => live
+                                .read(refreshClassesProvider.notifier)
+                                .state++);
+                      },
                       onCancelled: () {
-                        ref.read(refreshClassesProvider.notifier).state++;
                         if (context.mounted) context.pop();
                       },
                     ),
@@ -322,30 +431,19 @@ class ClassDetailScreen extends ConsumerWidget {
                       ),
                     ),
                   ] else ...[
-                    ElevatedButton(
-                      onPressed: () async {
-                        await ref.read(liveClassServiceProvider).bookClass(fitnessClass.id);
-                        AppAnimations.hapticSuccess();
-                        ref.read(refreshClassesProvider.notifier).state++;
-                        if (context.mounted) context.pop();
-                      },
-                      style: ElevatedButton.styleFrom(
-                        // Virtual classes are unlimited → always a straight register.
-                        backgroundColor: (!fitnessClass.isVirtual && fitnessClass.isFull)
-                            ? AppColors.warning : AppColors.purple,
-                      ),
-                      child: Text((!fitnessClass.isVirtual && fitnessClass.isFull)
-                          ? 'Join Waitlist'
-                          : (fitnessClass.isVirtual ? 'Register' : 'Book Class')),
-                    ).animate(delay: 800.ms).fadeIn(duration: 400.ms),
+                    _BookButton(fitnessClass: fitnessClass)
+                        .animate(delay: 800.ms).fadeIn(duration: 400.ms),
                   ],
                   if (fitnessClass.isLive && fitnessClass.isBooked && fitnessClass.isVirtual)
                     Padding(
                       padding: const EdgeInsets.only(top: 12),
                       child: ElevatedButton.icon(
                         onPressed: (fitnessClass.streamUrl?.isNotEmpty ?? false)
-                            ? () => launchUrl(Uri.parse(fitnessClass.streamUrl!),
-                                mode: LaunchMode.externalApplication)
+                            ? () => openExternalLink(
+                                context, fitnessClass.streamUrl!,
+                                what: 'the class link',
+                                origin: 'ClassDetailScreen.openClassLink',
+                                next: 'Try again, or ask the instructor for the link.')
                             : null,
                         icon: const Icon(Icons.videocam, size: 18),
                         label: const Text('Join Live Class'),
@@ -361,6 +459,44 @@ class ClassDetailScreen extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  static const _headerPad = 16.0;
+  static const _emojiStyle = TextStyle(fontSize: 56);
+  static const _titleStyle = TextStyle(color: AppColors.white, fontSize: 20, fontWeight: FontWeight.bold);
+  static const _coachStyle = TextStyle(color: AppColors.textSecondary, fontSize: 13);
+  static const _liveStyle = TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold);
+
+  /// The app bar's expanded height: 220 dp, or the header it holds measured
+  /// at this width and text size when that is taller (as the challenge's).
+  double _headerHeight(BuildContext context, FitnessClass c, String emoji) {
+    final width = MediaQuery.sizeOf(context).width - 2 * _headerPad;
+    final scaler = MediaQuery.textScalerOf(context);
+    // The header sits in the Scaffold's Material, whose text style is the
+    // theme's body style (its line height matters), not this context's.
+    final base = Theme.of(context).textTheme.bodyMedium ??
+        DefaultTextStyle.of(context).style;
+    double height(String text, TextStyle style) {
+      final p = TextPainter(
+        text: TextSpan(text: text, style: base.merge(style)),
+        textDirection: TextDirection.ltr,
+        textAlign: TextAlign.center,
+        textScaler: scaler,
+      )..layout(maxWidth: width);
+      final h = p.height;
+      p.dispose();
+      return h;
+    }
+
+    // 40, the emoji, 8, the LIVE pill (its text and 4 + 4) when live, 8, the
+    // name, the instructor — as the Column below lays them out.
+    final live = c.isLive ? 8 + height('LIVE NOW', _liveStyle) : 0;
+    final content = 40 + height(emoji, _emojiStyle) + 8 + live + 8 +
+        height(c.title, _titleStyle) + height(c.instructor.name, _coachStyle);
+    // Measured as the header renders it (the same text and style), so a
+    // header that fits 220 keeps it.
+    final need = content.ceilToDouble();
+    return need > 220 ? need : 220;
   }
 
   Widget _buildStat(String value, IconData icon) {

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/widgets/line_width.dart';
 import '../../../shared/theme/app_background.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../payments/data/payment_service.dart'
@@ -11,7 +13,11 @@ import '../../payments/presentation/checkout_launcher.dart'
     show recordOutcomeNotShown;
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../data/coach_relationship_service.dart' show AccountChangedError;
+import '../data/package_service.dart' show packageRecurs;
 import '../domain/package_provider.dart';
+import '../../../core/utils/count_label.dart';
+import '../../../core/utils/decimal_input.dart';
+import '../../../core/utils/finite_number.dart';
 
 const _card   = Color(0xFF0E0B16);
 const _border = Color(0xFF1A1020);
@@ -29,8 +35,11 @@ const _defaultSpread = {
   5: [0, 1, 2, 3, 4], 6: [0, 1, 2, 3, 4, 5], 7: [0, 1, 2, 3, 4, 5, 6],
 };
 
+// M18 · VM-2: Hybrid and Consultation in the coach's own words
+// (coach_packages_screen.dart); they read as the raw type.
 String _typeLabel(String t) => switch (t) {
-      'per_session' => 'Per Session', 'bulk' => 'Session Package', 'monthly' => 'Monthly Plan', _ => t };
+      'per_session' => 'Per Session', 'bulk' => 'Session Package', 'monthly' => 'Monthly Plan',
+      'hybrid' => 'Hybrid Membership', 'consultation' => 'Consultation', _ => t };
 Color _typeColor(String t) => switch (t) {
       'per_session' => _mint, 'bulk' => _amber, _ => _brand };
 
@@ -167,6 +176,17 @@ class _ChoosePackageScreenState extends ConsumerState<ChoosePackageScreen> {
     final svc = ref.read(packageServiceProvider);
     final payments = ref.read(paymentServiceProvider);
     final selected = _selected!;
+    // M24 · NUM-01 (interim; OD open: what an unreadable price means). A price
+    // that is stored but cannot be read is neither free nor charged: nothing is
+    // saved and checkout is not asked; the failure is said where a failed save
+    // is said, and recorded (finiteNumberOrNull).
+    final readPrice = finiteNumberOrNull(
+        selected['price'], 'coach_packages.price ${selected['id']}');
+    if (readPrice == null && selected['price'] != null) {
+      setState(() => _saveError = couldntMessage('save your schedule',
+          StateError('coach_packages.price ${selected['id']} is unreadable')));
+      return;
+    }
     setState(() {
       _saving = true;
       _saveError = null;
@@ -208,7 +228,10 @@ class _ChoosePackageScreenState extends ConsumerState<ChoosePackageScreen> {
       });
       return;
     }
-    container.invalidate(myScheduleProvider);
+    // M25 · FIX5: read again in the container [client]'s generation holds
+    // now (A -> B -> A: not this one, disposed); never another account's.
+    refreshForAccount(
+        container, client, (c) => c.invalidate(myScheduleProvider));
     // Left, or another client signed in: no booking or payment for them.
     // P0-RM-1 (C15-63b-04): the schedule IS saved; when the account changed
     // that is an outcome nobody was shown, recorded once — nothing of it (no
@@ -216,7 +239,7 @@ class _ChoosePackageScreenState extends ConsumerState<ChoosePackageScreen> {
     if (_outcomeDropped(client, seq)) return;
     if (!mounted || ref.read(currentUserProvider)?.id != client) return;
 
-    final price = (selected['price'] as num?)?.toDouble() ?? 0;
+    final price = readPrice ?? 0;
     // Free package (price 0) — nothing to charge. Hand off to booking.
     if (price <= 0) {
       setState(() => _saving = false);
@@ -387,21 +410,31 @@ class _ChoosePackageScreenState extends ConsumerState<ChoosePackageScreen> {
 
   String _buttonLabel() {
     if (_selected == null) return 'Select a package';
-    final price = (_selected!['price'] as num?)?.toDouble() ?? 0;
+    // M24 · NUM-01: the same reader as `_save`'s checkout read.
+    final price = finiteNumberOrNull(
+            _selected!['price'], 'coach_packages.price ${_selected!['id']}') ??
+        0;
     if (price <= 0) return 'Confirm & save schedule';
     final type = _selected!['type'] as String? ?? '';
-    final per = type == 'monthly' ? '/mo' : '';
-    return 'Continue to payment · \$${price.toStringAsFixed(0)}$per';
+    final per = packageRecurs(type) ? '/mo' : '';
+    return 'Continue to payment · ${dollarText(price)}$per';
   }
 
   Widget _pkgCard(Map<String, dynamic> p) {
     final type = p['type'] as String? ?? 'monthly';
     final color = _typeColor(type);
-    final price = (p['price'] as num?)?.toDouble() ?? 0;
+    // M24 · NUM-01: unreadable ('NaN', ±Infinity) is no price, recorded.
+    final price =
+        finiteNumberOrNull(p['price'], 'coach_packages.price ${p['id']}') ?? 0;
     final sessions = (p['sessions'] as num?)?.toInt() ?? 0;
-    final per = type == 'monthly' ? '/mo' : type == 'per_session' ? '/session' : '';
+    final per = packageRecurs(type) ? '/mo' : type == 'per_session' ? '/session' : '';
     final selected = _selected?['id'] == p['id'];
-    return GestureDetector(
+    // M18 · VM-7: says whether it is chosen, as a button (it was colour only),
+    // as the sign-up role chips do. Nothing drawn changes.
+    return MergeSemantics(child: Semantics(
+      button: true,
+      selected: selected,
+      child: GestureDetector(
       onTap: () => setState(() => _selected = p),
       child: Container(
         margin: const EdgeInsets.only(bottom: 12),
@@ -412,39 +445,56 @@ class _ChoosePackageScreenState extends ConsumerState<ChoosePackageScreen> {
           borderRadius: BorderRadius.circular(18),
           border: Border.all(color: selected ? color : color.withValues(alpha: 0.25), width: selected ? 2 : 1),
         ),
-        child: Row(children: [
+        // M17 · UX-22: the price goes under the details when it needs more
+        // than 30% of the row (it overflowed from 1x on 320 dp); the type and
+        // CURRENT PLAN wrap.
+        child: LayoutBuilder(builder: (context, box) {
+          final priceText = '${dollarText(price)}$per';
+          final priceStyle =
+              TextStyle(color: color, fontSize: 18, fontWeight: FontWeight.w800);
+          final under =
+              lineWidth(context, priceText, priceStyle) > box.maxWidth * 0.3;
+          final priceLabel = Text(priceText, style: priceStyle);
+          return Row(children: [
           Icon(selected ? Icons.check_circle_rounded : Icons.circle_outlined, color: color),
           const SizedBox(width: 12),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
+            Wrap(spacing: 8, runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center, children: [
               Text(_typeLabel(type), style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700)),
-              if (p['id'] == _currentPackageId) ...[
-                const SizedBox(width: 8),
+              if (p['id'] == _currentPackageId)
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                   decoration: BoxDecoration(color: color.withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(20), border: Border.all(color: color.withValues(alpha: 0.5))),
                   child: Text('CURRENT PLAN', style: TextStyle(color: color, fontSize: 9, fontWeight: FontWeight.w800)),
                 ),
-              ],
             ]),
             Text(p['name'] as String? ?? '', style: const TextStyle(color: _white, fontSize: 16, fontWeight: FontWeight.w700)),
-            if (type == 'bulk') Text('$sessions sessions', style: const TextStyle(color: _muted, fontSize: 12)),
+            if (type == 'bulk') Text(countLabel(sessions, 'session'), style: const TextStyle(color: _muted, fontSize: 12)),
+            if (type == 'hybrid' && sessions > 0) Text('${countLabel(sessions, 'session')}/mo included',
+                style: const TextStyle(color: _muted, fontSize: 12)),
             if ((p['description'] as String?)?.isNotEmpty ?? false)
               Text(p['description'] as String, style: const TextStyle(color: _muted, fontSize: 12)),
+            if (under) ...[const SizedBox(height: 6), priceLabel],
           ])),
-          Text('\$${price.toStringAsFixed(0)}$per',
-              style: TextStyle(color: color, fontSize: 18, fontWeight: FontWeight.w800)),
-        ]),
+          if (!under) ...[const SizedBox(width: 8), priceLabel],
+        ]);
+        }),
       ),
-    );
+    )));
   }
 
   Widget _daysPicker() => Wrap(
         spacing: 8, runSpacing: 8,
         children: List.generate(7, (i) {
           final on = _days.contains(i);
-          return GestureDetector(
+          // M18 · VM-7: says whether it is chosen, as a button (it was colour only),
+          // as the sign-up role chips do. Nothing drawn changes.
+          return MergeSemantics(child: Semantics(
+            button: true,
+            selected: on,
+            child: GestureDetector(
             onTap: () => setState(() {
               if (on) {
                 _days.remove(i);
@@ -463,7 +513,7 @@ class _ChoosePackageScreenState extends ConsumerState<ChoosePackageScreen> {
               child: Text(_dayNames[i].substring(0, 3),
                   style: TextStyle(color: on ? _white : _muted, fontWeight: FontWeight.w600)),
             ),
-          );
+          )));
         }),
       );
 

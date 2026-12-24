@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../data/models/challenge_model.dart';
+import '../../../../core/widgets/line_width.dart';
 
 class LeaderboardTile extends StatelessWidget {
   final LeaderboardEntry entry;
@@ -27,8 +28,24 @@ class LeaderboardTile extends StatelessWidget {
     }
   }
 
+  String get _score => entry.score.toString().replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]},');
+
+  TextStyle get _scoreStyle => TextStyle(
+        color: entry.isMe ? AppColors.purple : AppColors.white,
+        fontSize: 13, fontWeight: FontWeight.w600,
+      );
+
   @override
   Widget build(BuildContext context) {
+    // M17 · UX-31: the score goes under the name when beside it it would
+    // need more than 30% of the row.
+    return LayoutBuilder(builder: (context, box) {
+      final beside = lineWidth(context, _score, _scoreStyle) <= (box.maxWidth - 34) * 0.3;
+      return _tile(beside);
+    });
+  }
+
+  Widget _tile(bool beside) {
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -68,11 +85,14 @@ class LeaderboardTile extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Text(
-                      entry.isMe ? 'You' : entry.userName,
-                      style: TextStyle(
-                        color: entry.isMe ? AppColors.purple : AppColors.white,
-                        fontSize: 14, fontWeight: entry.isMe ? FontWeight.bold : FontWeight.w500,
+                    // M17 · UX-31: a long name wraps beside its tag.
+                    Flexible(
+                      child: Text(
+                        entry.isMe ? 'You' : entry.userName,
+                        style: TextStyle(
+                          color: entry.isMe ? AppColors.purple : AppColors.white,
+                          fontSize: 14, fontWeight: entry.isMe ? FontWeight.bold : FontWeight.w500,
+                        ),
                       ),
                     ),
                     if (entry.isMe) ...[
@@ -100,17 +120,17 @@ class LeaderboardTile extends StatelessWidget {
                     minHeight: 4,
                   ),
                 ),
+                if (!beside) ...[
+                  const SizedBox(height: 4),
+                  Text(_score, style: _scoreStyle),
+                ],
               ],
             ),
           ),
-          const SizedBox(width: 10),
-          Text(
-            entry.score.toString().replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]},'),
-            style: TextStyle(
-              color: entry.isMe ? AppColors.purple : AppColors.white,
-              fontSize: 13, fontWeight: FontWeight.w600,
-            ),
-          ),
+          if (beside) ...[
+            const SizedBox(width: 10),
+            Text(_score, style: _scoreStyle),
+          ],
         ],
       ),
     ).animate(delay: Duration(milliseconds: index * 60))

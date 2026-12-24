@@ -3,7 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../domain/admin_metrics.dart';
 import '../domain/admin_provider.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid;
 import 'admin_chrome.dart';
 import 'admin_metric_tile.dart';
 import 'admin_tokens.dart';
@@ -346,12 +348,18 @@ class _UserRow extends ConsumerWidget {
       );
 
   Future<void> _rename(BuildContext context, WidgetRef ref) async {
+    // M25 · I4A-04 (M19 SA-7 (b)): taken before the first wait. [ref] is this
+    // widget's; refreshing the directory through it after the operator left threw, and
+    // an applied write was recorded as refused.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final owner = signedInUid();
     final first = TextEditingController(text: entry.firstName ?? '');
     final last = TextEditingController(text: entry.lastName ?? '');
 
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      // M23 · H-14: the two controllers go with the dialog.
+      builder: (ctx) => AdminDialogControllers(controllers: [first, last], child: AlertDialog(
         backgroundColor: AdminColors.colorBgSurface,
         title: const Text('Edit profile',
             style: TextStyle(
@@ -388,7 +396,7 @@ class _UserRow extends ConsumerWidget {
                     fontWeight: FontWeight.w700)),
           ),
         ],
-      ),
+      )),
     );
     if (ok != true) return;
 
@@ -414,7 +422,6 @@ class _UserRow extends ConsumerWidget {
             firstName: newFirst,
             lastName: newLast,
           );
-      ref.invalidate(adminUserDirectoryProvider);
     } catch (e, st) {
       // The names are NOT put in the error payload. 161 refuses to record them in its own
       // audit row because the values re-identify a pseudonymous subject, and an error
@@ -429,7 +436,14 @@ class _UserRow extends ConsumerWidget {
               style: TextStyle(color: AdminColors.colorStatusDangerText)),
         ));
       }
+      return;
     }
+    // Applied: the directory is read again for the account that acted, open
+    // screen or not. An account change disposes this container and its tree.
+    // M25 · FIX5: back as the same account (A -> B -> A), its generation's
+    // container now.
+    refreshForAccount(
+        container, owner, (c) => c.invalidate(adminUserDirectoryProvider));
   }
 
   /// Null when unchanged or emptied — 161 refuses a blank name, so an emptied box is not

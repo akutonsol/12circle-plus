@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show Supabase;
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
 import '../../auth/domain/auth_provider.dart';
@@ -19,6 +20,9 @@ import '../../home/domain/home_session_card.dart';
 import '../../workout/data/models/workout_model.dart' show Workout;
 import '../../workout/domain/workout_provider.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
+import '../../../core/utils/count_label.dart';
+import '../../classes/domain/class_badge.dart';
+import '../../../core/widgets/app_top_nav.dart' show greetingForNow;
 
 // ── Palette ───────────────────────────────────────────────────────────────────
 class _C {
@@ -45,6 +49,9 @@ final _memberWeek = forMember<List<Map<String, dynamic>>>(weekScoresProvider);
 // P0-FL-60b round 4 · today's totals were `valueOrNull`: A's kcal and macros,
 // drawn as B's while B's read was pending or after it failed.
 final _memberToday = forMember<Map<String, double>>(todayNutritionProvider);
+// M18 · NP-2: the calorie card's goal is the member's own (the coach's plan,
+// or the provider's no-plan default), as on Meals and the overview.
+final _memberGoals = forMember<Map<String, double>>(nutritionGoalsProvider);
 
 /// What a total not known for this member is drawn as. Never '0': 0 is only
 /// for a read that said 0.
@@ -240,11 +247,14 @@ class _ActivityScreenState extends ConsumerState<ActivityScreen> {
     const nameStyle = TextStyle(color: _C.onSurface, fontSize: 20, fontWeight: FontWeight.w700);
     const barTaken = 20 + 44 + 10 + 8 + 44 + 4 + 44 + 20; // padding, buttons, gaps
     final barRoom = MediaQuery.sizeOf(context).width - barTaken;
+    // M18 BK-10: by the hour, as the app's top bar greets (was a literal
+    // "Good Morning" at every hour).
+    final hello = greetingForNow();
     final greetingInBar = !large &&
-        _lineWidth(context, 'Good Morning', helloStyle) <= barRoom &&
+        _lineWidth(context, hello, helloStyle) <= barRoom &&
         _lineWidth(context, userName, nameStyle) <= barRoom;
     final greeting = Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('Good Morning', style: helloStyle),
+      Text(hello, style: helloStyle),
       Text(userName, style: nameStyle),
     ]);
 
@@ -603,8 +613,7 @@ class _PerformanceCardState extends ConsumerState<_PerformanceCard>
   double _targetProgress = 0;
   int _targetActivities = 0;
   int _percentInt = 0;
-  int _ptsDiff = 0;
-  bool _improving = true;
+  bool _started = false;
 
   @override
   void initState() {
@@ -616,12 +625,11 @@ class _PerformanceCardState extends ConsumerState<_PerformanceCard>
   @override
   void dispose() { _ctrl.dispose(); super.dispose(); }
 
-  void _startAnimation(double progress, int activities, int pct, int diff, bool up) {
+  void _startAnimation(double progress, int activities, int pct) {
+    _started = true;
     _targetProgress = progress;
     _targetActivities = activities;
     _percentInt = pct;
-    _ptsDiff = diff;
-    _improving = up;
     Future.delayed(const Duration(milliseconds: 200), () { if (mounted) _ctrl.forward(from: 0); });
   }
 
@@ -636,7 +644,17 @@ class _PerformanceCardState extends ConsumerState<_PerformanceCard>
         padding: const EdgeInsets.all(20),
         child: const SizedBox(height: 120, child: Center(
           child: CircularProgressIndicator(color: _C.primary, strokeWidth: 2)))),
-      error: (_, __) => const SizedBox.shrink(),
+      // M18 BK-5: a failed month read is said, as the sibling cards say theirs
+      // (it was `SizedBox.shrink()`: the card vanished without a word).
+      error: (e, __) => _GlassCard(
+        glowBorder: true,
+        padding: const EdgeInsets.all(20),
+        child: SectionLoadFailure(
+          what: 'your monthly score',
+          error: e,
+          busy: ref.watch(_memberMonth).busy,
+          onRetry: () => ref.invalidate(monthScoresProvider),
+          accent: _C.primary, textColor: _C.onSurface, mutedColor: _C.onSurfVar)),
       data: (monthRows) {
         const maxPerDay = 100;
         final daysInMonth = DateTime.now().day;
@@ -650,20 +668,25 @@ class _PerformanceCardState extends ConsumerState<_PerformanceCard>
           (r) => ((r['workout_points'] as num?)?.toInt() ?? 0) > 0).length;
         final progress = pct / 100.0;
 
-        int diff = 0;
-        bool improving = true;
-        weekAsync.whenData((weekRows) {
-          if (weekRows.length >= 2) {
-            final latest = (weekRows.last['total_score'] as num?)?.toInt() ?? 0;
-            final oldest = (weekRows.first['total_score'] as num?)?.toInt() ?? 0;
-            diff = latest - oldest;
-            improving = diff >= 0;
-          }
-        });
+        // M18 BK-5: the week's change is read from the week's answer on every
+        // build, and is null (drawn '—', no arrow) while the week is unknown —
+        // still reading, or failed. It was captured only when the MONTH figure
+        // changed, as 0 by default: a failed week read "▲ 0 pts", a week that
+        // answered after the month stayed 0, and on the first of a month
+        // (month figure 0, unchanged) the animation never ran at all.
+        final weekRows = weekAsync.hasError ? null : weekAsync.valueOrNull;
+        final int? diff = weekRows == null
+            ? null
+            : weekRows.length >= 2
+                ? ((weekRows.last['total_score'] as num?)?.toInt() ?? 0) -
+                    ((weekRows.first['total_score'] as num?)?.toInt() ?? 0)
+                : 0;
 
-        if (_targetProgress != progress || _targetActivities != activitiesCompleted) {
+        if (!_started ||
+            _targetProgress != progress ||
+            _targetActivities != activitiesCompleted) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _startAnimation(progress, activitiesCompleted, pct, diff.abs(), improving);
+            if (mounted) _startAnimation(progress, activitiesCompleted, pct);
           });
         }
 
@@ -687,19 +710,25 @@ class _PerformanceCardState extends ConsumerState<_PerformanceCard>
                 Text(headline,
                   style: const TextStyle(color: _C.onSurface, fontSize: 14, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 3),
-                AnimatedBuilder(animation: _anim, builder: (_, __) {
-                  final d = (_anim.value * _ptsDiff).round();
-                  return Row(children: [
-                    Icon(
-                      _improving ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
-                      color: _improving ? _C.green : _C.error, size: 12),
-                    const SizedBox(width: 3),
-                    Flexible(child: Text('$d pts vs last week',
-                      style: TextStyle(
-                        color: _improving ? _C.green : _C.error,
-                        fontSize: 11, fontWeight: FontWeight.w600))),
-                  ]);
-                }),
+                if (diff == null)
+                  Text('$_unknown pts vs last week',
+                    style: const TextStyle(
+                      color: _C.onSurfVar, fontSize: 11, fontWeight: FontWeight.w600))
+                else
+                  AnimatedBuilder(animation: _anim, builder: (_, __) {
+                    final improving = diff >= 0;
+                    final d = (_anim.value * diff.abs()).round();
+                    return Row(children: [
+                      Icon(
+                        improving ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
+                        color: improving ? _C.green : _C.error, size: 12),
+                      const SizedBox(width: 3),
+                      Flexible(child: Text('$d pts vs last week',
+                        style: TextStyle(
+                          color: improving ? _C.green : _C.error,
+                          fontSize: 11, fontWeight: FontWeight.w600))),
+                    ]);
+                  }),
               ])),
             ]),
             const SizedBox(height: 20),
@@ -819,12 +848,16 @@ class _CaloriesCard extends ConsumerWidget {
     // Unknown (B's first read pending, or failed with nothing held) is a dash,
     // not 0. A failure is said once, on the macros section.
     final totals = ref.watch(_memberToday).value;
-    final calories = ((totals?['calories'] ?? 0.0) as num).toInt();
-    const goal = 2000;
+    // M18 · review S12-3: rounded, as Meals rounds the same day (NP-3).
+    final calories = ((totals?['calories'] ?? 0.0) as num).round();
+    // M18 · NP-2: was `const goal = 2000` whatever the coach set. A goal not
+    // read (pending or failed) is a dash and an empty bar, never 2000.
+    final goal = ref.watch(_memberGoals).value?['calories'];
+    final known = goal != null && goal > 0;
     final bar = ClipRRect(
       borderRadius: BorderRadius.circular(3),
       child: LinearProgressIndicator(
-        value: (calories / goal).clamp(0.0, 1.0),
+        value: known ? (calories / goal).clamp(0.0, 1.0) : 0.0,
         minHeight: 4,
         backgroundColor: Colors.white.withValues(alpha: 0.07),
         valueColor: const AlwaysStoppedAnimation<Color>(_C.error)));
@@ -846,9 +879,9 @@ class _CaloriesCard extends ConsumerWidget {
         const Text('kcal', style: TextStyle(color: _C.error, fontSize: 12)),
         const SizedBox(height: 6),
         // Unknown: the bar is drawn empty, and says no "0%".
-        totals == null ? ExcludeSemantics(child: bar) : bar,
+        totals == null || !known ? ExcludeSemantics(child: bar) : bar,
         const SizedBox(height: 4),
-        Text('Goal: $goal kcal', style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.5), fontSize: 10)),
+        Text('Goal: ${known ? goal.round() : _unknown} kcal', style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.5), fontSize: 10)),
       ]),
     );
   }
@@ -862,10 +895,11 @@ class _NutritionGrid extends ConsumerWidget {
     // failure is said here (once for the screen), with what is held beside it.
     final read     = ref.watch(_memberToday);
     final totals   = read.value;
-    final calories = ((totals?['calories'] ?? 0.0) as num).toInt();
-    final protein  = ((totals?['protein']  ?? 0.0) as num).toInt();
-    final carbs    = ((totals?['carbs']    ?? 0.0) as num).toInt();
-    final fat      = ((totals?['fat']      ?? 0.0) as num).toInt();
+    // M18 · review S12-3: rounded, as Meals rounds the same day (NP-3).
+    final calories = ((totals?['calories'] ?? 0.0) as num).round();
+    final protein  = ((totals?['protein']  ?? 0.0) as num).round();
+    final carbs    = ((totals?['carbs']    ?? 0.0) as num).round();
+    final fat      = ((totals?['fat']      ?? 0.0) as num).round();
     String or(String known) => totals == null ? _unknown : known;
 
     final items = [
@@ -1073,7 +1107,8 @@ class _ChallengeSection extends ConsumerWidget {
             return Column(
               children: List.generate(active.length, (i) {
                 final c = active[i];
-                final daysLeft = c.endDate.difference(DateTime.now()).inDays.clamp(0, 999);
+                // M23 · F-10: in calendar days, as the challenge card counts.
+                final daysLeft = c.daysLeft.clamp(0, 999);
                 final rawProgress = c.targetValue > 0
                     ? (c.myProgress / c.targetValue).clamp(0.0, 1.0)
                     : 0.0;
@@ -1083,7 +1118,7 @@ class _ChallengeSection extends ConsumerWidget {
                     padding: const EdgeInsets.all(14),
                     child: _RowButton(
                         label: 'Open ${c.title}, ${c.participantCount} joined, '
-                            '$daysLeft days left${c.isJoined ? ', joined' : ''}',
+                            '${countLabel(daysLeft, 'day')} left${c.isJoined ? ', joined' : ''}',
                         onTap: () => context.go('/challenges'),
                         leading: _EmojiTile(emoji: c.emoji, color: _C.brand, tint: 0.15),
                         body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1105,7 +1140,7 @@ class _ChallengeSection extends ConsumerWidget {
                           Wrap(spacing: 8, children: [
                             Text('${c.participantCount} joined',
                               style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.8), fontSize: 10)),
-                            Text('$daysLeft days left',
+                            Text('${countLabel(daysLeft, 'day')} left',
                               style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.5), fontSize: 10)),
                           ]),
                         ]),
@@ -1122,13 +1157,23 @@ class _ChallengeSection extends ConsumerWidget {
                             label: 'Join ${c.title}',
                             onTap: () async {
                               if (_left(owner)) return;
+                              // M26 · W2 · M26-TRI-04: taken before the await.
+                              final container = ProviderScope.containerOf(
+                                  context, listen: false);
                               final challenges =
                                   ref.read(challengeNotifierProvider.notifier);
                               final ok = await challenges.joinChallenge(c.id);
-                              if (_left(owner) || !context.mounted) return;
-                              if (ok) {
-                                ref.invalidate(liveChallengesProvider);
-                              } else {
+                              if (_left(owner)) return;
+                              // M26 · W2 · M26-TRI-04: in [owner]'s generation
+                              // NOW, this list open or not (`!context.mounted`
+                              // skipped it after A -> B -> A).
+                              if (ok == true) {
+                                refreshForAccount(container, owner,
+                                    (live) => live.invalidate(liveChallengesProvider));
+                              }
+                              if (!context.mounted) return;
+                              if (ok == null) return; // M18 · MC-3: already joining
+                              if (!ok) {
                                 // P0-FL-53b · recorded by the notifier; said in
                                 // the one voice, announced.
                                 final err = challenges.lastJoinError;
@@ -1225,7 +1270,7 @@ class _CommunitySection extends ConsumerWidget {
               child: _GlassCard(
                 padding: const EdgeInsets.all(14),
                 child: _RowButton(
-                    label: 'Open ${g.name}, ${g.memberCount} members, joined',
+                    label: 'Open ${g.name}, ${countLabel(g.memberCount, 'member')}, joined',
                     onTap: () => context.go('/community'),
                     leading: _EmojiTile(emoji: g.emoji, color: _C.tertiary, tint: 0.12),
                     body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1234,7 +1279,7 @@ class _CommunitySection extends ConsumerWidget {
                         maxLines: large ? null : 1,
                         overflow: large ? null : TextOverflow.ellipsis),
                       const SizedBox(height: 3),
-                      Text('${g.memberCount} members',
+                      Text(countLabel(g.memberCount, 'member'),
                         style: TextStyle(color: _C.onSurfVar.withValues(alpha: 0.7), fontSize: 10)),
                     ]),
                     trailing: ExcludeSemantics(child: Container(
@@ -1470,7 +1515,7 @@ class _NotificationsPanel extends ConsumerWidget {
                       // `name` or `capacity`, so every row read "Class · 0 spots".
                       title: c['title'] as String? ?? 'Class',
                       subtitle: _formatDate(c['scheduled_at'] as String?),
-                      badge: '${c['max_capacity'] as int? ?? 0} spots',
+                      badge: upcomingClassBadge(c),
                       onTap: () { Navigator.pop(context); context.go('/appointments'); },
                     )),
                   ]);

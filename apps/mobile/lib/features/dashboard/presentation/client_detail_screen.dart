@@ -1,4 +1,7 @@
+import '../../../core/utils/finite_number.dart';
 import 'dart:async';
+import '../../../core/utils/decimal_input.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
 import 'package:flutter/material.dart';
@@ -13,12 +16,18 @@ import '../../coach/data/coach_relationship_service.dart';
 import '../../coach/domain/package_provider.dart';
 import '../../scoring/domain/score_provider.dart';
 import '../../../core/widgets/named_icon_button.dart';
+import '../../../core/widgets/line_width.dart';
+import '../../../core/widgets/spread_wrap.dart';
 import '../../checkins/domain/checkin_columns.dart';
 import '../../coach/domain/program_readiness.dart';
 import '../../workout/data/program_schedule.dart' show programWeekLabel;
 import '../domain/workout_streak.dart';
 import '../../workout/domain/workout_day.dart';
 import '../domain/still_reading.dart';
+import '../../../core/utils/count_label.dart';
+import '../../progress/presentation/progress_screen.dart'
+    show progressPhotoCouldntOpenMessage, progressPhotoMissingMessage;
+import '../../admin/presentation/admin_chrome.dart' show AdminDialogControllers;
 const _bg    = Color(0xFF030303);
 const _card  = Color(0xFF0E0B16);
 const _brd   = Color(0xFF1A1020);
@@ -111,8 +120,12 @@ class ClientDetailScreen extends ConsumerStatefulWidget {
   /// The coach whose list this was opened from. With none known (null) the page
   /// is nobody's: it shows a way back and reads nothing, whoever is signed in.
   final String? owner;
+
+  /// The tab to open on: 0 Overview, 1 Assessment, 2 PAR-Q, 3 Progress.
+  /// M17 · UX-10 · the roster card's "Progress" opens on Progress.
+  final int initialTab;
   const ClientDetailScreen({super.key, required this.clientId,
-    required this.clientName, required this.owner});
+    required this.clientName, required this.owner, this.initialTab = 0});
 
   @override
   ConsumerState<ClientDetailScreen> createState() => _ClientDetailScreenState();
@@ -201,7 +214,8 @@ class _ClientDetailScreenState extends ConsumerState<ClientDetailScreen>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 4, vsync: this);
+    _tabs = TabController(
+        length: 4, vsync: this, initialIndex: widget.initialTab.clamp(0, 3));
     _pages = ref.read(openClientPagesProvider)..opened(widget.clientId, _owner);
   }
 
@@ -293,8 +307,9 @@ class _ClientDetailScreenState extends ConsumerState<ClientDetailScreen>
         onTap: () => Navigator.pop(context),
         child: const Icon(Icons.arrow_back_ios, color: _wht, size: 20)),
       const SizedBox(width: 12),
-      Text(name,
-        style: const TextStyle(color: _wht, fontSize: 18, fontWeight: FontWeight.w700)),
+      // M17 · UX-38: a long name wraps.
+      Expanded(child: Text(name,
+        style: const TextStyle(color: _wht, fontSize: 18, fontWeight: FontWeight.w700))),
     ]),
   );
 
@@ -332,20 +347,26 @@ class _OverviewTab extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final score      = detail['today_score'] as Map<String, dynamic>? ?? {};
     final total      = score['total_score'] as int? ?? 0;
-    final wt         = detail['weight_kg'] as num?;
+    // M23 · M22-N1 review F-1: NaN/±Infinity in these numeric columns arrive
+    // as strings; `as num?` threw and the Overview did not draw. Read as
+    // missing (no chip), as a null always was.
+    final wt         = finiteNumberOrNull(
+        detail['weight_kg'], 'user_profiles.weight_kg');
     final fitnessGoal= detail['fitness_goal'] as String? ?? '';
     final habitList  = detail['habits'] as List? ?? [];
     final assignment = detail['program_assignment'] as Map<String, dynamic>?;
     final firstName  = detail['first_name'] as String? ?? '';
     final lastName   = detail['last_name']  as String? ?? '';
     final avatarUrl  = detail['avatar_url'] as String?;
-    final height     = detail['height_cm'] as num?;
+    // The chip prints the stored figure as before ("180cm", not "180.0cm").
+    final height     = finiteNumberOrNull(
+                detail['height_cm'], 'user_profiles.height_cm') == null
+        ? null
+        : detail['height_cm'];
     final gender     = detail['gender'] as String? ?? '';
     final dobStr     = detail['date_of_birth'] as String?;
     final dob        = dobStr != null ? DateTime.tryParse(dobStr) : null;
-    final age        = dob != null
-        ? (DateTime.now().difference(dob).inDays / 365).floor()
-        : null;
+    final age        = dob != null ? calendarAge(dob, DateTime.now()) : null;
     final coachMode  = detail['coaching_mode'] as String? ?? '';
     final startDate  = assignment?['start_date'] as String?;
     // EC-04 · nullable, so _riskBadge can render "NOT ASSESSED" instead of green.
@@ -723,13 +744,20 @@ class _ClientTimeline extends StatelessWidget {
     final assignment = detail['program_assignment'] as Map?;
     final photos     = detail['progress_photos'] as List? ?? [];
     final onboarded  = detail['onboarding_complete'] as bool? ?? false;
+    // Mission 16 · CK-1: a history's oldest row is the client's FIRST only
+    // when the page holds the whole history (`clientDetailProvider`); for a
+    // longer one the first event is not known here, and none is named.
+    final whole = detail['whole_history'] as Map? ?? const {};
+    bool isWhole(String history) => whole[history] == true;
 
+    // M18 · CW-2: on the viewer's own day, as the events below (the stored
+    // instant's first ten characters were the UTC date).
     if (createdAt != null) {
-      events.add({'date': createdAt, 'label': 'Account Created',
+      events.add({'date': localDayOf(createdAt), 'label': 'Account Created',
         'icon': 'person', 'color': 'brand'});
     }
     if (onboarded) {
-      events.add({'date': createdAt ?? '', 'label': 'Onboarding Completed',
+      events.add({'date': localDayOf(createdAt), 'label': 'Onboarding Completed',
         'icon': 'check', 'color': 'tert'});
     }
     if (assignment != null) {
@@ -738,24 +766,26 @@ class _ClientTimeline extends StatelessWidget {
       events.add({'date': startDate, 'label': 'Program Assigned: $progName',
         'icon': 'fitness', 'color': 'brand'});
     }
-    if (checkins.isNotEmpty) {
+    if (checkins.isNotEmpty && isWhole('weekly_checkins')) {
       final first = checkins.last;
       events.add({'date': first['week_start_date'] as String? ?? '',
         'label': 'First Check-In Submitted', 'icon': 'checkin', 'color': 'pri'});
     }
     if (weights.isNotEmpty) {
-      final first = weights.last;
-      events.add({'date': localDayOf(first['logged_at'] as String?),
-        'label': 'First Weight Logged: ${first['weight_kg']}kg',
-        'icon': 'weight', 'color': 'tert'});
+      if (isWhole('weight_logs')) {
+        final first = weights.last;
+        events.add({'date': localDayOf(first['logged_at'] as String?),
+          'label': 'First Weight Logged: ${_kg(first['weight_kg'])}kg',
+          'icon': 'weight', 'color': 'tert'});
+      }
       if (weights.length > 1) {
         final latest = weights.first;
         events.add({'date': localDayOf(latest['logged_at'] as String?),
-          'label': 'Latest Weight: ${latest['weight_kg']}kg',
+          'label': 'Latest Weight: ${_kg(latest['weight_kg'])}kg',
           'icon': 'weight', 'color': 'mut'});
       }
     }
-    if (photos.isNotEmpty) {
+    if (photos.isNotEmpty && isWhole('progress_photos')) {
       events.add({'date': localDayOf(photos.last['logged_at'] as String?),
         'label': 'First Progress Photo', 'icon': 'photo', 'color': 'pri'});
     }
@@ -836,8 +866,10 @@ class _ClientTimeline extends StatelessWidget {
 ({double? price, String? error}) parseCustomPrice(String raw) {
   final t = raw.trim();
   if (t.isEmpty) return (price: null, error: null);
-  final v = double.tryParse(t);
-  if (v == null || v < 0) {
+  // M17 · MNY-1: read as every price is (parsePriceInput): "149,50" is 149.5,
+  // and a third decimal is refused, as everywhere else.
+  final v = parsePriceInput(t);
+  if (v == null) {
     return (price: null, error: 'Enter the monthly price as a number, like 150.');
   }
   return (price: v, error: null);
@@ -863,7 +895,9 @@ void _showCustomPriceDialog(BuildContext context, String clientId, String? owner
   var saving = false;
   showDialog(
     context: context,
-    builder: (dctx) => OpenedByAccount(owner: owner, child: StatefulBuilder(builder: (sctx, setDialogState) => AlertDialog(
+    // M25 · I4A-10: [ctrl] is disposed with the dialog's own subtree, after
+    // its closing animation (H-14's helper); it leaked one per dialog.
+    builder: (dctx) => AdminDialogControllers(controllers: [ctrl], child: OpenedByAccount(owner: owner, child: StatefulBuilder(builder: (sctx, setDialogState) => AlertDialog(
       backgroundColor: _card,
       title: const Text('Custom Price', style: TextStyle(color: _wht, fontWeight: FontWeight.w800)),
       content: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -873,7 +907,7 @@ void _showCustomPriceDialog(BuildContext context, String clientId, String? owner
         const SizedBox(height: 14),
         TextField(
           controller: ctrl,
-          keyboardType: TextInputType.number,
+          keyboardType: decimalKeyboard, // M17 · MNY-1: cents
           onChanged: (_) {
             if (error != null) setDialogState(() => error = null);
           },
@@ -940,7 +974,8 @@ void _showCustomPriceDialog(BuildContext context, String clientId, String? owner
             ScaffoldMessenger.of(dctx).showSnackBar(SnackBar(
                 content: OwnedText(value == null
                     ? 'Custom price cleared — using your standard rate.'
-                    : 'Custom price set to \$${value.toStringAsFixed(0)}/mo.',
+                    // M17 · MNY-1: with its cents ($149.50 was "$150").
+                    : 'Custom price set to \$${priceFieldText(value)}/mo.',
                     owner: owner)));
           },
           child: saving
@@ -951,7 +986,7 @@ void _showCustomPriceDialog(BuildContext context, String clientId, String? owner
               : const Text('Save', style: TextStyle(color: _pri, fontWeight: FontWeight.w700)),
         ),
       ],
-    ))),
+    )))),
   );
 }
 
@@ -1021,7 +1056,7 @@ class _ClientScheduleCard extends ConsumerWidget {
         if (sortedKeys.isEmpty)
           const Text('—', style: TextStyle(color: _mut, fontSize: 13)),
         const SizedBox(height: 6),
-        Text('${dayKeys.length} sessions/week',
+        Text('${countLabel(dayKeys.length, 'session')}/week',
             style: const TextStyle(color: _tert, fontSize: 12, fontWeight: FontWeight.w600)),
       ],
     ]));
@@ -1090,7 +1125,7 @@ class _AssessmentTab extends StatelessWidget {
 
         // Training Availability
         _section('TRAINING AVAILABILITY', [
-          _row('Days per Week', days > 0 ? '$days days' : '—'),
+          _row('Days per Week', days > 0 ? countLabel(days, 'day') : '—'),
           _row('Equipment / Location', locLabel),
         ]),
         const SizedBox(height: 12),
@@ -1199,9 +1234,9 @@ class _ParqHealthTab extends StatelessWidget {
       children: [
         // Risk Level Card
         _cardBox(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
+          // M17 · UX-38: the pill goes under the heading when the two do not fit.
+          SpreadWrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
             const Text('RISK LEVEL', style: TextStyle(color: _mut, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1)),
-            const Spacer(),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               decoration: BoxDecoration(
@@ -1245,7 +1280,14 @@ class _ParqHealthTab extends StatelessWidget {
               if (answered == null) return const SizedBox.shrink();
               return Padding(
                 padding: const EdgeInsets.only(bottom: 10),
-                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                // M24 · EA-I4-03: the answer is named, not only drawn: the
+                // member-side words for it (intake _YesNoBtn 'Yes'/'No').
+                // X1-R1: one node per question — the question is its label,
+                // the answer its value — so each answer is read with its own
+                // question, not run into the card's text.
+                child: MergeSemantics(child: Semantics(
+                  value: answered ? 'Yes' : 'No',
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Container(
                     width: 24, height: 24,
                     decoration: BoxDecoration(
@@ -1259,7 +1301,7 @@ class _ParqHealthTab extends StatelessWidget {
                     style: TextStyle(
                       color: answered ? _wht : _mut, fontSize: 12,
                       fontWeight: answered ? FontWeight.w600 : FontWeight.normal))),
-                ]));
+                ]))));
             }),
         ])),
         const SizedBox(height: 12),
@@ -1275,9 +1317,9 @@ class _ParqHealthTab extends StatelessWidget {
 
         // Injuries
         _cardBox(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
+          // M17 · UX-38: as the risk level's.
+          SpreadWrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
             const Text('INJURIES & LIMITATIONS', style: TextStyle(color: _mut, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1)),
-            const Spacer(),
             if (hasInjuries)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1324,7 +1366,10 @@ class _ProgressTab extends StatelessWidget {
     final workouts   = detail['workout_logs'] as List? ?? [];
     final nutrition  = detail['nutrition_plan'] as Map<String, dynamic>?;
     final goal       = detail['fitness_goal'] as String? ?? '';
-    final goalWeight = (detail['weight_goal_kg'] as num?)?.toDouble();
+    // M23 · M22-N1: NaN/±Infinity (sent as a string) threw and the whole tab
+    // failed; read as no goal, so the Goal Weight row is left out.
+    final goalWeight = finiteNumberOrNull(
+        detail['weight_goal_kg'], 'user_profiles.weight_goal_kg');
 
     // ── Workout Intelligence ──
     final totalWorkouts = workouts.length;
@@ -1339,8 +1384,8 @@ class _ProgressTab extends StatelessWidget {
       final oldest = workouts.last;
       final oldestDate = DateTime.tryParse(oldest['completed_at'] as String? ?? '');
       if (oldestDate != null) {
-        final weeks = DateTime.now().difference(oldestDate).inDays / 7;
-        avgPerWeek = weeks > 0 ? totalWorkouts / weeks : totalWorkouts.toDouble();
+        // WK-8 · a span under a week counts as one: never more than logged.
+        avgPerWeek = workoutsPerWeek(totalWorkouts, oldestDate);
       }
     }
 
@@ -1369,9 +1414,21 @@ class _ProgressTab extends StatelessWidget {
     // ── Nutrition Intelligence ──
     double? weightDelta;
     String weightDirection = '—';
-    if (weights.length >= 2) {
-      final latest  = (weights.first['weight_kg'] as num?)?.toDouble() ?? 0;
-      final earlier = (weights.last['weight_kg'] as num?)?.toDouble() ?? 0;
+    // M24 · M23-NF-04: NaN (sent as a string) threw and the tab failed.
+    // M24 FX · N4-1: read as `?? 0` it was a 0 kg weigh-in ("Total Change
+    // -82.0 kg"). An unreadable weigh-in is left out of the trend, as Body
+    // progress leaves it out; with fewer than two left, as with one weigh-in.
+    // M25 · C-3: the record names the weigh-in (M22's `table.column <row
+    // id>`); the read is `select()`, so its `id` is there.
+    final readable = [
+      for (final w in weights)
+        if (finiteNumberOrNull(
+                w['weight_kg'], 'weight_logs.weight_kg ${w['id']}')
+            case final kg?) kg,
+    ];
+    if (readable.length >= 2) {
+      final latest  = readable.first;
+      final earlier = readable.last;
       weightDelta = latest - earlier;
       if (goal == 'lose_fat') {
         weightDirection = weightDelta < 0 ? '↓ On track' : weightDelta > 0 ? '↑ Gaining — adjust' : '→ Stalled';
@@ -1391,8 +1448,8 @@ class _ProgressTab extends StatelessWidget {
           Row(children: [
             const Icon(Icons.fitness_center_outlined, color: _tert, size: 14),
             const SizedBox(width: 6),
-            const Text('WORKOUT INTELLIGENCE', style: TextStyle(
-              color: _mut, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1)),
+            const Flexible(child: Text('WORKOUT INTELLIGENCE', style: TextStyle(
+              color: _mut, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1))),
           ]),
           const SizedBox(height: 12),
           Row(children: [
@@ -1414,20 +1471,45 @@ class _ProgressTab extends StatelessWidget {
               final name = w['workout_title'] as String? ?? 'Workout';
               final secs = w['duration_seconds'];
               final dur  = secs is num && secs >= 30 ? (secs / 60).round() : null;
+              const minStyle = TextStyle(color: _mut, fontSize: 11);
+              const dayStyle = TextStyle(color: _mut, fontSize: 10);
+              final minutes = dur == null ? null : '${dur}m';
               return Padding(
                 padding: const EdgeInsets.only(bottom: 6),
-                child: Row(children: [
-                  Container(
+                // M17 · UX-38: the minutes and day stay at the right of the
+                // name (which wraps) while they take at most 30% of the row;
+                // past that they go under it.
+                child: LayoutBuilder(builder: (context, box) {
+                  final figures = (minutes == null ? 0 : lineWidth(context, minutes, minStyle) + 8) +
+                      8 + lineWidth(context, dateStr, dayStyle);
+                  final dot = Container(
                     width: 6, height: 6,
-                    decoration: const BoxDecoration(shape: BoxShape.circle, color: _tert)),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text(name,
-                    style: const TextStyle(color: _wht, fontSize: 12))),
-                  if (dur != null)
-                    Text('${dur}m', style: const TextStyle(color: _mut, fontSize: 11)),
-                  const SizedBox(width: 8),
-                  Text(dateStr, style: const TextStyle(color: _mut, fontSize: 10)),
-                ]));
+                    decoration: const BoxDecoration(shape: BoxShape.circle, color: _tert));
+                  final title = Text(name,
+                    style: const TextStyle(color: _wht, fontSize: 12));
+                  if (figures <= (box.maxWidth - 14) * 0.3) {
+                    return Row(children: [
+                      dot,
+                      const SizedBox(width: 8),
+                      Expanded(child: title),
+                      if (minutes != null) Text(minutes, style: minStyle),
+                      const SizedBox(width: 8),
+                      Text(dateStr, style: dayStyle),
+                    ]);
+                  }
+                  return Row(children: [
+                    dot,
+                    const SizedBox(width: 8),
+                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      title,
+                      const SizedBox(height: 2),
+                      Wrap(spacing: 8, children: [
+                        if (minutes != null) Text(minutes, style: minStyle),
+                        Text(dateStr, style: dayStyle),
+                      ]),
+                    ])),
+                  ]);
+                }));
             }),
           ] else
             const Text('No workout sessions logged yet',
@@ -1440,8 +1522,8 @@ class _ProgressTab extends StatelessWidget {
           Row(children: [
             const Icon(Icons.restaurant_outlined, color: _pri, size: 14),
             const SizedBox(width: 6),
-            const Text('NUTRITION INTELLIGENCE', style: TextStyle(
-              color: _mut, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1)),
+            const Flexible(child: Text('NUTRITION INTELLIGENCE', style: TextStyle(
+              color: _mut, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1))),
           ]),
           const SizedBox(height: 12),
           if (nutrition != null) ...[
@@ -1481,11 +1563,14 @@ class _ProgressTab extends StatelessWidget {
                   width: 6, height: 6,
                   decoration: const BoxDecoration(shape: BoxShape.circle, color: _pri)),
                 const SizedBox(width: 8),
-                Text('${w['weight_kg']} kg',
-                  style: const TextStyle(color: _wht, fontSize: 12, fontWeight: FontWeight.w600)),
-                const Spacer(),
-                Text(localDayOf(w['logged_at'] as String?),
-                  style: const TextStyle(color: _mut, fontSize: 11)),
+                // M17 · UX-38: the day goes under the weight when the two do
+                // not fit.
+                Expanded(child: SpreadWrap(spacing: 8, children: [
+                  Text('${_kg(w['weight_kg'])} kg',
+                    style: const TextStyle(color: _wht, fontSize: 12, fontWeight: FontWeight.w600)),
+                  Text(localDayOf(w['logged_at'] as String?),
+                    style: const TextStyle(color: _mut, fontSize: 11)),
+                ])),
               ]))),
           ],
         ])),
@@ -1496,8 +1581,8 @@ class _ProgressTab extends StatelessWidget {
           Row(children: [
             const Icon(Icons.insights_outlined, color: _brand, size: 14),
             const SizedBox(width: 6),
-            const Text('CHECK-IN INTELLIGENCE', style: TextStyle(
-              color: _mut, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1)),
+            const Flexible(child: Text('CHECK-IN INTELLIGENCE', style: TextStyle(
+              color: _mut, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1))),
           ]),
           const SizedBox(height: 12),
           if (allCheckins.isEmpty)
@@ -1539,19 +1624,26 @@ class _ProgressTab extends StatelessWidget {
               final mood    = c['mood'] as int?;
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: Row(children: [
+                // M17 · UX-38: the figures go under the day when they do not
+                // fit beside it, and onto further lines when they do not fit
+                // on one.
+                child: SpreadWrap(spacing: 8, runSpacing: 2, crossAxisAlignment: WrapCrossAlignment.center, children: [
                   Text(dateStr, style: const TextStyle(color: _mut, fontSize: 11)),
-                  const Spacer(),
-                  if (mood != null) ...[
-                    Icon(Icons.sentiment_satisfied_outlined, color: _pri, size: 12),
-                    Text(' $mood', style: const TextStyle(color: _mut, fontSize: 11)),
-                    const SizedBox(width: 8),
-                  ],
-                  Icon(Icons.bolt, color: _tert, size: 12),
-                  Text(' ${energy ?? '—'}', style: const TextStyle(color: _mut, fontSize: 11)),
-                  const SizedBox(width: 8),
-                  Icon(Icons.psychology_outlined, color: _red, size: 12),
-                  Text(' ${stress ?? '—'}', style: const TextStyle(color: _mut, fontSize: 11)),
+                  Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                    if (mood != null)
+                      Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(Icons.sentiment_satisfied_outlined, color: _pri, size: 12),
+                        Text(' $mood', style: const TextStyle(color: _mut, fontSize: 11)),
+                      ]),
+                    Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.bolt, color: _tert, size: 12),
+                      Text(' ${energy ?? '—'}', style: const TextStyle(color: _mut, fontSize: 11)),
+                    ]),
+                    Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.psychology_outlined, color: _red, size: 12),
+                      Text(' ${stress ?? '—'}', style: const TextStyle(color: _mut, fontSize: 11)),
+                    ]),
+                  ]),
                 ]));
             }),
           ],
@@ -1583,7 +1675,11 @@ class _ProgressTab extends StatelessWidget {
                       borderRadius: BorderRadius.circular(8),
                       child: AspectRatio(aspectRatio: 3 / 4,
                         child: Image.network(e.$3!, fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => Container(color: _brd))))),
+                          // M25 · FIX4 · M25-A11Y-08: a blank box said
+                          // nothing; it is named, in the existing words.
+                          errorBuilder: (_, __, ___) => Semantics(
+                              label: progressPhotoCouldntOpenMessage,
+                              child: Container(color: _brd)))))),
                   const SizedBox(height: 4),
                   Text(e.$2, style: const TextStyle(color: _mut, fontSize: 11)),
                 ])),
@@ -1609,13 +1705,36 @@ class _ProgressTab extends StatelessWidget {
             itemCount: photos.length,
             itemBuilder: (_, i) {
               final url = photos[i]['url'] as String? ?? '';
+              // M23 · E-07: a photo with no url (storage would not sign it) or
+              // whose image does not load says so, as the member's own
+              // Progress screen does; it was a blank grey box. No url: "no
+              // longer available" (`progressPhotoMissingMessage`). A load that
+              // failed (offline, a storage 5xx, an expired url) is not a photo
+              // that is gone: "Couldn't open", the member screen's wording for
+              // it (`progressPhotoCouldntOpenMessage`, progress_screen.dart;
+              // M24 · M23-NU-FU-1: shared, it was a copy here).
+              // M24 · M23-NF-08: nor is a signature that failed (no url, but
+              // marked by the provider): "Couldn't open" too.
+              final signFailed = photos[i][clientPhotoSignFailed] == true;
+              Widget unavailable(String words) => Container(
+                color: _brd,
+                alignment: Alignment.center,
+                padding: const EdgeInsets.all(6),
+                child: Text(words,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: _mut, fontSize: 11)));
               return GestureDetector(
                 onTap: url.isEmpty ? null : () => _showPhoto(context, url),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(8),
-                  child: Image.network(url,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => Container(color: _brd))));
+                  child: url.isEmpty
+                    ? unavailable(signFailed
+                        ? progressPhotoCouldntOpenMessage
+                        : progressPhotoMissingMessage)
+                    : Image.network(url,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) =>
+                            unavailable(progressPhotoCouldntOpenMessage))));
             }),
         ])),
       ],
@@ -1635,8 +1754,10 @@ class _ProgressTab extends StatelessWidget {
           Center(child: InteractiveViewer(
             child: Image.network(url, fit: BoxFit.contain,
               errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, color: _mut, size: 48)))),
+          // M17 · UX-38: named, as every other close control (A-G8).
           Positioned(top: 40, right: 20,
-            child: GestureDetector(
+            child: NamedIconButton(
+              label: 'Close',
               onTap: () => Navigator.pop(dctx),
               child: const Icon(Icons.close, color: _wht, size: 28))),
         ]),
@@ -1644,11 +1765,11 @@ class _ProgressTab extends StatelessWidget {
     );
   }
 
+  // M17 · UX-38: the value goes under its label when the two do not fit.
   Widget _statRow(String label, String value) => Padding(
     padding: const EdgeInsets.only(bottom: 6),
-    child: Row(children: [
+    child: SpreadWrap(spacing: 12, runSpacing: 2, children: [
       Text(label, style: const TextStyle(color: _mut, fontSize: 12)),
-      const Spacer(),
       Text(value, style: const TextStyle(color: _wht, fontSize: 12, fontWeight: FontWeight.w600)),
     ]));
 }
@@ -1741,7 +1862,9 @@ class _ClientScoreCard extends ConsumerWidget {
     // Not read yet, or not readable: no figure. `valueOrNull` made both read
     // "0 · 0 · Lvl 1 Bronze" — a client's real score shown as a beginner's.
     final known = unreadNote(async, failed: '') == null;
-    final cycle = known ? '${(s?['current_cycle_score'] as num?)?.toInt() ?? 0}' : '—';
+    // "This month" through cycleScoreOf, as the client's own screens: the raw
+    // figure is last month's until the next award (mission 15).
+    final cycle = known ? '${cycleScoreOf(s)}' : '—';
     final lifetime = known ? '${(s?['lifetime_score'] as num?)?.toInt() ?? 0}' : '—';
     final level = known ? 'Lvl ${(s?['level'] as num?)?.toInt() ?? 1}' : '—';
     final rank = known ? (s?['rank'] as String? ?? 'Bronze') : 'Level';
@@ -1880,7 +2003,9 @@ class _CoachActionCenterState extends ConsumerState<_CoachActionCenter> {
     final ctrl = TextEditingController(text: _text(a));
     showDialog(
       context: context,
-      builder: (dctx) => OpenedByAccount(owner: widget.owner, child: AlertDialog(
+      // M25 · I4A-10: [ctrl] is disposed with the dialog's own subtree, after
+      // its closing animation (H-14's helper); it leaked one per dialog.
+      builder: (dctx) => AdminDialogControllers(controllers: [ctrl], child: OpenedByAccount(owner: widget.owner, child: AlertDialog(
         backgroundColor: _card,
         title: const Text('Edit Action', style: TextStyle(color: _wht, fontSize: 16)),
         content: TextField(
@@ -1905,7 +2030,7 @@ class _CoachActionCenterState extends ConsumerState<_CoachActionCenter> {
               setState(() => _edited[_key(a)] = txt);
             },
             child: const Text('Save', style: TextStyle(color: _brand))),
-        ])));
+        ]))));
   }
 
   @override
@@ -2017,7 +2142,13 @@ class _ScoreRing extends StatelessWidget {
     // now grows with the text scale (72dp at 1x, as before; capped at 112 so
     // the breakdown beside it keeps room), and the readout is scaled down
     // only if it still would not fit.
-    final d = MediaQuery.textScalerOf(context).scale(72).clamp(72.0, 112.0);
+    // M25 · REVIEW_I3_C3 C3-R4: by the factor the readout's own font (18)
+    // gets, not `scale(72)` (72 as if it were a font: Android 14+'s
+    // non-linear scaling grows a 72 sp font far less than an 18 sp one, so
+    // the box stayed near 72 and the readout was shrunk). The same at 1x and
+    // under linear scaling.
+    final k = MediaQuery.textScalerOf(context).scale(18) / 18;
+    final d = (72 * k).clamp(72.0, 112.0);
     return SizedBox(
       width: d, height: d,
       child: Stack(alignment: Alignment.center, children: [
@@ -2268,6 +2399,23 @@ class _AssignProgramSheetState extends ConsumerState<_AssignProgramSheet> {
   String? _selectedProgramId;
   bool _saving = false;
 
+  Widget _programsLoadFailed({required bool busy}) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text('Could not load programs', style: TextStyle(color: _mut)),
+          const SizedBox(height: 8),
+          TextButton(
+            onPressed: busy ? null : () => ref.invalidate(myProgramsProvider),
+            style: TextButton.styleFrom(minimumSize: const Size(48, 44)),
+            child: busy
+                ? const SizedBox(width: 14, height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: _brand))
+                : const Text('Try again', style: TextStyle(color: _brand)),
+          ),
+        ],
+      );
+
   /// P0-FL-59f: whose sheet this is. Saved as them, or not at all; the sheet
   /// itself closes when they leave ([OpenedByAccount]). Same for the two below.
   final String? _owner = signedInUid();
@@ -2286,9 +2434,13 @@ class _AssignProgramSheetState extends ConsumerState<_AssignProgramSheet> {
         // sheet. Laid out in a plain Column, a coach's ordinary library ran past
         // the bottom of a phone and took "Assign Program" with it.
         Flexible(child: SingleChildScrollView(child: programsAsync.when(
-          loading: () => const Center(child: CircularProgressIndicator(color: _brand)),
-          error: (e, _) => const Text('Could not load programs',
-              style: TextStyle(color: _mut)),
+          // J6 · a failed read of the programs offers Try again (it was a dead
+          // end: the coach had to close the sheet and open it again). The
+          // message stays, busy, while the retry runs.
+          loading: () => programsAsync.hasError
+              ? _programsLoadFailed(busy: true)
+              : const Center(child: CircularProgressIndicator(color: _brand)),
+          error: (e, _) => _programsLoadFailed(busy: programsAsync.isLoading),
           data: (programs) => programs.isEmpty
             ? const Text('No programs yet. Create a program first.',
                 style: TextStyle(color: _mut))
@@ -2298,7 +2450,14 @@ class _AssignProgramSheetState extends ConsumerState<_AssignProgramSheet> {
                 // program_readiness.dart for how one comes to exist.
                 final empty = isKnownEmptyProgram(p);
                 final goal = ((p['goal'] as String?) ?? '').trim();
-                return Opacity(opacity: empty ? 0.45 : 1, child: GestureDetector(
+                // M26 · W1 · EA-I4-08: the program chosen is said, not only
+                // drawn (flags only; a dimmed one's drawn line says why, and
+                // M26 · FOLLOW2: it is said to be disabled).
+                return MergeSemantics(child: Semantics(button: true,
+                  enabled: !empty,
+                  selected: _selectedProgramId == p['id'],
+                  inMutuallyExclusiveGroup: true,
+                  child: Opacity(opacity: empty ? 0.45 : 1, child: GestureDetector(
                 onTap: empty ? null : () => setState(() => _selectedProgramId = p['id'] as String),
                 child: Container(
                   margin: const EdgeInsets.only(bottom: 8),
@@ -2315,12 +2474,12 @@ class _AssignProgramSheetState extends ConsumerState<_AssignProgramSheet> {
                         style: const TextStyle(color: _wht, fontSize: 14, fontWeight: FontWeight.w600)),
                       Text(empty
                           ? 'No training days yet — add workouts in Programs before assigning'
-                          : '${p['duration_weeks']} weeks${goal.isEmpty ? '' : ' • $goal'}',
+                          : '${p['duration_weeks']} ${p['duration_weeks'] == 1 ? 'week' : 'weeks'}${goal.isEmpty ? '' : ' • $goal'}',
                         style: const TextStyle(color: _mut, fontSize: 12)),
                     ])),
                     if (_selectedProgramId == p['id'])
                       const Icon(Icons.check_circle, color: _brand, size: 20),
-                  ]))));
+                  ]))))));
               }).toList()),
         ))),
         const SizedBox(height: 20),
@@ -2356,8 +2515,12 @@ class _AssignProgramSheetState extends ConsumerState<_AssignProgramSheet> {
       // The page behind the sheet reads the assignment through these two, and
       // neither refreshes itself: the Assigned Program card kept naming the
       // program this one had just replaced.
-      container.invalidate(clientDetailProvider(widget.clientId));
-      container.invalidate(clientScheduleProvider(widget.clientId));
+      // M25 · FIX5: [_owner]'s generation's container now (A -> B -> A: not
+      // this one, disposed).
+      refreshForAccount(container, _owner, (c) {
+        rereadClientPageAfterWrite(c, widget.clientId); // W45c · F1
+        c.invalidate(clientScheduleProvider(widget.clientId));
+      });
     } catch (e, s) {
       // Same defect class as the nutrition save: this had no handler, so a
       // failure left the sheet spinning and the coach told nothing.
@@ -2405,6 +2568,9 @@ class _AssignNutritionSheetState extends ConsumerState<_AssignNutritionSheet> {
   bool _loaded = false;
   Object? _loadError;
   int _loadFailures = 0; // consecutive — a repeat failure reads "Still couldn't…"
+  /// Why Save did not save (mission 15): the first target that is blank or
+  /// not a whole number.
+  String? _problem;
 
   @override
   void initState() {
@@ -2489,8 +2655,18 @@ class _AssignNutritionSheetState extends ConsumerState<_AssignNutritionSheet> {
         const Expanded(child: SizedBox()),
       ]),
       const SizedBox(height: 12),
-      _field(_notes, 'Notes (optional)', 'Eat whole foods, avoid processed...'),
+      // M18 · CW-1: words, so the text keyboard (it was the number pad).
+      _field(_notes, 'Notes (optional)', 'Eat whole foods, avoid processed...',
+          keyboardType: TextInputType.text),
       const SizedBox(height: 20),
+      if (_problem != null) ...[
+        Semantics(
+          liveRegion: true,
+          container: true,
+          child: Text(_problem!,
+            style: const TextStyle(color: Color(0xFFFFB4AB), fontSize: 13))),
+        const SizedBox(height: 12),
+      ],
       SizedBox(
         width: double.infinity,
         child: ElevatedButton(
@@ -2506,14 +2682,15 @@ class _AssignNutritionSheetState extends ConsumerState<_AssignNutritionSheet> {
                 style: TextStyle(fontWeight: FontWeight.w700)))),
     ]));
 
-  Widget _field(TextEditingController c, String label, String hint) =>
+  Widget _field(TextEditingController c, String label, String hint,
+          {TextInputType keyboardType = TextInputType.number}) =>
     Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(label, style: const TextStyle(color: _mut, fontSize: 12)),
       const SizedBox(height: 4),
       TextField(
         controller: c,
         enabled: _loaded,
-        keyboardType: TextInputType.number,
+        keyboardType: keyboardType,
         style: const TextStyle(color: _wht),
         decoration: InputDecoration(
           hintText: hint, hintStyle: const TextStyle(color: _mut),
@@ -2534,14 +2711,37 @@ class _AssignNutritionSheetState extends ConsumerState<_AssignNutritionSheet> {
   Future<void> _save() async {
     // Never write a form that was not filled from the server (P0-FL-12).
     if (!_loaded) return;
-    final cal  = int.tryParse(_cal.text);
-    final pro  = int.tryParse(_pro.text);
-    final carb = int.tryParse(_carb.text);
-    final fat  = int.tryParse(_fat.text);
-    if (cal == null || pro == null || carb == null || fat == null) return;
+    // Mission 15: each was `int.tryParse`, and a blank or unreadable target
+    // ("150g", "240.5", "2,200") made Save return with nothing said, while
+    // "-70" was sent. Water, read the same way, was sent as null when it could
+    // not be read, clearing the client's water target. The first problem is
+    // now named here and nothing is written; nothing typed is rewritten.
+    String? problem;
+    int? whole(TextEditingController c, String what, {bool required = true}) {
+      final text = c.text.trim();
+      if (text.isEmpty) {
+        if (required) problem ??= 'Enter the $what.';
+        return null;
+      }
+      final v = parseWholeNumberInput(text, maxDigits: 5);
+      if (v == null) {
+        problem ??= numberInputProblem(text, what: what, whole: true, maxWhole: 5);
+      }
+      return v;
+    }
+    final cal   = whole(_cal, 'calories');
+    final pro   = whole(_pro, 'protein');
+    final carb  = whole(_carb, 'carbs');
+    final fat   = whole(_fat, 'fat');
+    final water = whole(_water, 'water', required: false);
+    if (problem != null || cal == null || pro == null || carb == null || fat == null) {
+      setState(() => _problem = problem);
+      return;
+    }
+    if (_problem != null) setState(() => _problem = null);
     if (stoppedFor(_owner, 'AssignNutritionSheet._save', 'save nutrition plan')) {
       for (final c in [_cal, _pro, _carb, _fat, _water, _notes]) { c.clear(); }
-      setState(() => _loaded = false);
+      setState(() { _loaded = false; _problem = null; });
       return;
     }
     // Read before the await: the sheet can be dismissed while the write is in flight,
@@ -2552,12 +2752,14 @@ class _AssignNutritionSheetState extends ConsumerState<_AssignNutritionSheet> {
       await ref.read(coachProgramServiceProvider).assignNutritionPlan(
         widget.clientId,
         calories: cal, protein: pro, carbs: carb, fat: fat,
-        waterOz: int.tryParse(_water.text),
+        waterOz: water,
         notes: _notes.text.isEmpty ? null : _notes.text);
       if (stoppedFor(_owner, 'AssignNutritionSheet._save', 'report saved plan')) return;
       // The page behind the sheet reads the plan through this and does not refresh
       // itself: it kept saying "No nutrition plan assigned yet".
-      container.invalidate(clientDetailProvider(widget.clientId));
+      // M25 · FIX5: [_owner]'s generation's container now (A -> B -> A).
+      refreshForAccount(container, _owner,
+          (c) => rereadClientPageAfterWrite(c, widget.clientId)); // W45c · F1
     } catch (e, s) {
       // This used to have no handler: a failed save left the sheet spinning and the
       // coach told nothing. Since migration 184 the RPC also refuses (42501) when
@@ -2607,6 +2809,9 @@ class _AssignHabitsSheetState extends ConsumerState<_AssignHabitsSheet> {
     {'name': 'Complete Assigned Workouts', 'emoji': '✅', 'unit': '', 'category': 'fitness', 'value': false, 'default': 1, 'tpl': 'Complete Assigned Workouts'},
   ];
 
+  /// The most whole digits a target may have (Steps reach five).
+  static const _targetMaxWhole = 6;
+
   final Set<int> _selected = {};
   final Map<int, TextEditingController> _vals = {};
   bool _saving = false;
@@ -2620,6 +2825,8 @@ class _AssignHabitsSheetState extends ConsumerState<_AssignHabitsSheet> {
   bool _loaded = false;
   Object? _loadError;
   int _loadFailures = 0; // consecutive — a repeat failure reads "Still couldn't…"
+  /// M17 · RM-5: why a target typed cannot be read, said above Assign.
+  String? _inputError;
 
   @override
   void initState() {
@@ -2699,7 +2906,16 @@ class _AssignHabitsSheetState extends ConsumerState<_AssignHabitsSheet> {
           final p   = _presets[i];
           final sel = _selected.contains(i);
           final hasValue = p['value'] == true;
-          return GestureDetector(
+          // M26 · W1 · EA-I4-08: what is chosen is said, not only drawn
+          // (several may be). Its own node (`container`), so a chosen preset's
+          // target stays a text field of its own. (M26 · FOLLOW2: a
+          // precaution; MergeSemantics was observed to do the same here, W1
+          // mutant EA08_2b.)
+          // M26 · FIXR4 · R4X-1: not tappable until the current habits are read,
+          // and said so.
+          return Semantics(container: true, button: true, selected: sel,
+            enabled: _loaded,
+            child: GestureDetector(
             onTap: _loaded
                 ? () => setState(() => sel ? _selected.remove(i) : _selected.add(i))
                 : null,
@@ -2723,7 +2939,7 @@ class _AssignHabitsSheetState extends ConsumerState<_AssignHabitsSheet> {
                     child: TextField(
                       controller: _vals[i],
                       enabled: _loaded,
-                      keyboardType: TextInputType.number,
+                      keyboardType: decimalKeyboard, // M17 · RM-5: "7.5" h
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: _wht, fontSize: 13),
                       decoration: InputDecoration(
@@ -2738,9 +2954,14 @@ class _AssignHabitsSheetState extends ConsumerState<_AssignHabitsSheet> {
                   SizedBox(width: 46, child: Text(p['unit'] as String,
                     style: const TextStyle(color: _mut, fontSize: 11))),
                 ],
-              ])));
+              ]))));
         })),
       const SizedBox(height: 16),
+      if (_inputError != null) ...[
+        Semantics(liveRegion: true, child: Text(_inputError!,
+            style: const TextStyle(color: _red, fontSize: 13, height: 1.35))),
+        const SizedBox(height: 12),
+      ],
       SizedBox(
         width: double.infinity,
         child: ElevatedButton(
@@ -2768,20 +2989,46 @@ class _AssignHabitsSheetState extends ConsumerState<_AssignHabitsSheet> {
     }
     // Read before the await, as in the nutrition sheet.
     final container = ProviderScope.containerOf(context);
-    setState(() => _saving = true);
+    // M17 · RM-5: a target that could not be read (`int.tryParse`: "7.5",
+    // "7,5", "8,000") was replaced by the preset's default — a stored 7.5 h
+    // was re-assigned as 8 on every Assign. It is read as every measured value
+    // is, and one that cannot be read is said; nothing is written (this save
+    // switches every active habit off first). Blank still means the default.
+    for (final i in _selected) {
+      final p = _presets[i];
+      if (p['value'] != true) continue;
+      final problem = numberInputProblem(_vals[i]!.text,
+          what: '${p['name']} target', maxWhole: _targetMaxWhole);
+      if (problem != null) {
+        setState(() => _inputError = problem);
+        return;
+      }
+    }
+    setState(() {
+      _saving = true;
+      _inputError = null;
+    });
     final habits = _selected.map((i) {
       final p = _presets[i];
-      final v = p['value'] == true ? int.tryParse(_vals[i]!.text) : null;
+      final v = p['value'] == true
+          ? parseDecimalInput(_vals[i]!.text, maxWhole: _targetMaxWhole)
+          : null;
       return {
         'name': p['name'], 'emoji': p['emoji'], 'unit': p['unit'], 'category': p['category'],
-        'target_value': v ?? (p['default'] as int),
+        // A whole target goes as a whole number, as before (final review
+        // R1-F3): sent as 8.0, the numeric column keeps "8.0".
+        'target_value': v == null
+            ? (p['default'] as int)
+            : v == v.truncateToDouble() ? v.toInt() : v,
       };
     }).toList();
     try {
       await ref.read(coachProgramServiceProvider).assignHabits(widget.clientId, habits);
       if (stoppedFor(_owner, 'AssignHabitsSheet._save', 'report assigned habits')) return;
       // The page lists the client's habits from this and does not refresh itself.
-      container.invalidate(clientDetailProvider(widget.clientId));
+      // M25 · FIX5: [_owner]'s generation's container now (A -> B -> A).
+      refreshForAccount(container, _owner,
+          (c) => rereadClientPageAfterWrite(c, widget.clientId)); // W45c · F1
     } catch (e, s) {
       reportError('AssignHabitsSheet._save', e, s);
       if (!mounted || !stillSignedIn(_owner)) return;
@@ -2801,6 +3048,20 @@ class _AssignHabitsSheetState extends ConsumerState<_AssignHabitsSheet> {
   }
 }
 
+/// Whole years from [dob] to [now] by the calendar: one more on each birthday
+/// (a 29 February birthday turns over on 1 March in a common year).
+///
+/// M18 · CW-3: the page divided the days lived by 365, so the age went up a
+/// few days before each birthday (one day per leap year lived). The server's
+/// own computations of the same age use `age(date_of_birth)`, the calendar.
+@visibleForTesting
+int calendarAge(DateTime dob, DateTime now) {
+  final age = now.year - dob.year;
+  final beforeBirthday = now.month < dob.month ||
+      (now.month == dob.month && now.day < dob.day);
+  return beforeBirthday ? age - 1 : age;
+}
+
 /// `yyyy-mm-dd` of a stored instant in the viewer's own zone, or '' when absent.
 ///
 /// The timeline and the weigh-in list took the first ten characters of the
@@ -2816,3 +3077,8 @@ String localDayOf(String? iso) {
   return '${d.year.toString().padLeft(4, '0')}-'
       '${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 }
+
+/// M18 · NP-8: a stored weight to one decimal, as the header (`toStringAsFixed`)
+/// and stats on this page: `weight_kg` printed raw read "72" or "80.09".
+String _kg(Object? weight) =>
+    weight is num ? weight.toStringAsFixed(1) : '—';

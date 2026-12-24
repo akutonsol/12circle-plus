@@ -9,7 +9,13 @@ import '../data/coach_program_service.dart';
 import '../domain/coach_ecosystem_provider.dart';
 import '../domain/engine_generation.dart';
 import '../../../core/widgets/role_gate.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/widgets/line_width.dart';
+import '../../../core/utils/count_label.dart';
+import '../../../core/utils/finite_number.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid;
+import '../../workout/presentation/widgets/section_load_failure.dart';
 
 const _bg     = Color(0xFF0A0A0B);
 const _panel  = Color(0xFF14101E);
@@ -20,6 +26,9 @@ const _muted  = Color(0xFF9A93A6);
 const _pass   = Color(0xFF10B981);
 const _warn   = Color(0xFFF59E0B);
 const _fail   = Color(0xFFEF4444);
+
+const _labelStyle =
+    TextStyle(color: _text, fontSize: 12, fontWeight: FontWeight.w600);
 
 class DynamicProgramBuilderScreen extends ConsumerStatefulWidget {
   const DynamicProgramBuilderScreen({
@@ -47,6 +56,10 @@ class _State extends ConsumerState<DynamicProgramBuilderScreen> {
   bool _busy = false, _saving = false;
   Map<String, dynamic>? _plan;
   String? _status;
+  // The plan the saved programme was created from (Mission 17, WK-2): Create
+  // is offered once per plan, so a second tap does not save a second, identical
+  // programme. A new plan can be saved as a new programme.
+  Map<String, dynamic>? _savedPlan;
 
   // "Generate week 1" — only after the programme is saved.
   String? _programId;
@@ -76,6 +89,7 @@ class _State extends ConsumerState<DynamicProgramBuilderScreen> {
     _type = 'Hypertrophy'; _duration = 12; _frequency = 4;
     _progression = 'linear'; _focus = 'Full Body';
     _busy = false; _saving = false; _plan = null; _status = null;
+    _savedPlan = null;
     _programId = null; _programType = null;
     _generating = false; _genStatus = null; _genOk = false;
   }
@@ -85,23 +99,51 @@ class _State extends ConsumerState<DynamicProgramBuilderScreen> {
     setState(() { _busy = true; _status = null; });
     final p = await _svc.planProgram(_strategy);
     if (!mounted || !_member.isCurrent(session)) return;
-    setState(() { _busy = false; _plan = p; });
+    // Mission 17 (WK-3): a failed plan said nothing and erased the plan on
+    // screen. It is said, and the plan already shown stays.
+    setState(() {
+      _busy = false;
+      if (p != null) {
+        _plan = p;
+      } else {
+        _status = 'Planning failed — check your connection and try again.';
+      }
+    });
   }
 
   Future<void> _create() async {
     final plan = _plan;
     if (plan == null) return;
     final session = _member.session;
+    if (_saving || identical(plan, _savedPlan)) return;
+    // Read before the write: the coach can leave while it is in flight.
+    final container = ProviderScope.containerOf(context, listen: false);
+    // M25 · FIX5: and who wrote, for the refresh below.
+    final owner = signedInUid();
     setState(() { _saving = true; _status = null; });
     final id = await _svc.createEngineProgram(_strategy, plan);
+    // Mission 17 (WK-1): Programs and the Assign sheet read the coach's
+    // programmes from `myProgramsProvider`, kept for the life of the app; the
+    // hand-built path refreshes it after every write (_refreshProgramDays).
+    // M25 · FIX5: in [owner]'s generation's container now (A -> B -> A: not
+    // this one, disposed); nothing for another account.
+    if (id != null) {
+      refreshForAccount(
+          container, owner, (c) => c.invalidate(myProgramsProvider));
+    }
     if (!mounted || !_member.isCurrent(session)) return;
     setState(() {
       _saving = false;
+      if (id != null) _savedPlan = plan;
       _programId = id;
       _programType = id == null ? null : _type;
       _genStatus = null;
+      // M24 · M23-NF-02: a failed save told the coach to "apply migration
+      // 093" (a developer's step); now the app's own failure sentence, in the
+      // words Program Builder says for it, with why it failed (recorded by
+      // the service).
       _status = id == null
-          ? 'Save failed — apply migration 093.'
+          ? couldntMessage('create the program', _svc.lastError)
           // This used to tell the coach to "materialize week 1 from Coach Copilot /
           // the client program view". No screen does that: the program is saved
           // with its plan and NO training days, and it cannot be assigned until it
@@ -120,10 +162,21 @@ class _State extends ConsumerState<DynamicProgramBuilderScreen> {
     final id = _programId;
     if (id == null || _generating) return;
     final session = _member.session;
+    final container = ProviderScope.containerOf(context, listen: false);
+    // M25 · FIX5: and who asked, for the refresh below.
+    final owner = signedInUid();
     setState(() { _generating = true; _genStatus = null; });
     try {
       final res = await _svc.materializeWeek(
           id, 1, engineContextFor(programType: _programType ?? _type, replaceExisting: replace));
+      // WK-1: the programme now has training days; the Assign sheet counts them.
+      // Its days too, as the hand-built path does (_refreshProgramDays): a
+      // builder of this programme opened before (a Replace) kept the old ones.
+      // M25 · FIX5: in [owner]'s generation's container now.
+      refreshForAccount(container, owner, (c) {
+        c.invalidate(myProgramsProvider);
+        c.invalidate(programWorkoutsProvider(id));
+      });
       if (!mounted || !_member.isCurrent(session)) return;
       final summary = summarizeMaterialization(res);
       setState(() {
@@ -131,7 +184,7 @@ class _State extends ConsumerState<DynamicProgramBuilderScreen> {
         _genOk = summary != null;
         _genStatus = summary == null
             ? coachMessageFor(EngineFailure.outdatedEngine)
-            : 'Week 1 is ready — ${summary.days} training days, ${summary.exercises} exercises. '
+            : 'Week 1 is ready — ${countLabel(summary.days, 'training day')}, ${countLabel(summary.exercises, 'exercise')}. '
               'Review or edit them in Programs before assigning the program.';
       });
     } catch (e, s) {
@@ -215,7 +268,8 @@ class _State extends ConsumerState<DynamicProgramBuilderScreen> {
         if (_plan != null) ..._planView(_plan!),
         if (_status != null) Padding(padding: const EdgeInsets.only(top: 12),
           child: Text(_status!, style: TextStyle(
-              color: _status!.contains('failed') ? _warn : _pass, fontSize: 13, fontWeight: FontWeight.w700))),
+              color: _status!.contains('failed') || _status!.startsWith("Couldn't") ? _warn : _pass,
+              fontSize: 13, fontWeight: FontWeight.w700))),
         if (widget.engineWeekGeneration && _programId != null) _generateWeekCard(),
       ]),
     );
@@ -234,12 +288,28 @@ class _State extends ConsumerState<DynamicProgramBuilderScreen> {
       _chips(_durations.map((d) => '$d wk').toList(), '$_duration wk',
           (v) => setState(() => _duration = int.parse(v.split(' ').first))),
       const SizedBox(height: 10),
-      Row(children: [
-        _label('Sessions / week'),
-        Expanded(child: Slider(value: _frequency.toDouble(), min: 2, max: 6, divisions: 4,
-          activeColor: _brand, label: '$_frequency', onChanged: (v) => setState(() => _frequency = v.round()))),
-        Text('$_frequency', style: const TextStyle(color: _brand, fontSize: 15, fontWeight: FontWeight.w900)),
-      ]),
+      // M17 · UX-23: the label goes above the slider when beside it the
+      // slider would keep less than 120 dp (the label overflowed the row from
+      // 1.3x on 320 dp).
+      LayoutBuilder(builder: (context, box) {
+        const value = TextStyle(color: _brand, fontSize: 15, fontWeight: FontWeight.w900);
+        final slider = Row(children: [
+          Expanded(child: Slider(value: _frequency.toDouble(), min: 2, max: 6, divisions: 4,
+            activeColor: _brand, label: '$_frequency',
+            // M26 · W1 · M26-TRI-02: said as drawn beside it ('$_frequency',
+            // the slider's own rounding), not as a percent of the track.
+            semanticFormatterCallback: (v) => '${v.round()}',
+            onChanged: (v) => setState(() => _frequency = v.round()))),
+          Text('$_frequency', style: value),
+        ]);
+        final beside = lineWidth(context, 'Sessions / week', _labelStyle) +
+                lineWidth(context, '$_frequency', value) + 120 <=
+            box.maxWidth;
+        return beside
+            ? Row(children: [_label('Sessions / week'), Expanded(child: slider)])
+            : Column(crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [_label('Sessions / week'), slider]);
+      }),
       _label('Progression model'),
       _chips(_progressions, _progression, (v) => setState(() => _progression = v)),
       const SizedBox(height: 10),
@@ -249,11 +319,14 @@ class _State extends ConsumerState<DynamicProgramBuilderScreen> {
   );
 
   Widget _label(String s) => Padding(padding: const EdgeInsets.only(bottom: 6),
-    child: Text(s, style: const TextStyle(color: _text, fontSize: 12, fontWeight: FontWeight.w600)));
+    child: Text(s, style: _labelStyle));
 
   Widget _chips(List<String> opts, String sel, ValueChanged<String> onTap) => Wrap(
     spacing: 6, runSpacing: 6,
-    children: [for (final o in opts) GestureDetector(
+    // M26 · W1 · EA-I4-08: the choice is said, not only drawn (flags only).
+    children: [for (final o in opts) MergeSemantics(child: Semantics(
+      button: true, selected: sel == o, inMutuallyExclusiveGroup: true,
+      child: GestureDetector(
       onTap: () => onTap(o),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
@@ -263,7 +336,7 @@ class _State extends ConsumerState<DynamicProgramBuilderScreen> {
         child: Text(o, style: TextStyle(
             color: sel == o ? Colors.white : _text, fontSize: 12, fontWeight: FontWeight.w700)),
       ),
-    )],
+    )))],
   );
 
   Widget _generateBtn() => GestureDetector(
@@ -306,13 +379,16 @@ class _State extends ConsumerState<DynamicProgramBuilderScreen> {
       ...weeks.map(_weekRow),
       const SizedBox(height: 16),
       GestureDetector(
-        onTap: _saving ? null : _create,
+        onTap: _saving || identical(_plan, _savedPlan) ? null : _create,
         child: Container(
           width: double.infinity, alignment: Alignment.center, padding: const EdgeInsets.symmetric(vertical: 14),
-          decoration: BoxDecoration(color: _pass, borderRadius: BorderRadius.circular(12)),
+          decoration: BoxDecoration(
+              color: identical(_plan, _savedPlan) ? _pass.withValues(alpha: 0.4) : _pass,
+              borderRadius: BorderRadius.circular(12)),
           child: _saving
               ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-              : const Text('Create program (v1)', style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w800)),
+              : Text(identical(_plan, _savedPlan) ? 'Program saved' : 'Create program (v1)',
+                  style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w800)),
         ),
       ),
     ];
@@ -320,7 +396,10 @@ class _State extends ConsumerState<DynamicProgramBuilderScreen> {
 
   Widget _weekRow(Map<String, dynamic> w) {
     final deload = w['is_deload'] == true;
-    final vol = (w['volume_multiplier'] as num?)?.toDouble() ?? 1.0;
+    // M26 · W1 · M26-TRI-01: not `as num?` (a string threw in build).
+    final vol = finiteNumberOrNull(
+            w['volume_multiplier'], 'plan_program.weeks.volume_multiplier') ??
+        1.0;
     return Container(
       margin: const EdgeInsets.only(bottom: 6), padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(color: _panel, borderRadius: BorderRadius.circular(10)),

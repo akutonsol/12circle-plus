@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:circle_fitness/core/data/storage_object_missing.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -92,7 +93,9 @@ class MemberSwitchServer extends TwoMemberPostgrest {
   /// Storage objects that exist (`uid/front.jpg`).
   final objects = <String>{};
 
-  /// Storage objects whose signing answers 500.
+  /// Storage objects that cannot be signed: one sign answers 500; in a batch
+  /// sign the object is refused in its own entry (an error other than "does
+  /// not exist").
   final unsignable = <String>{};
 
   /// Uploads by this member wait for [uploadGate] (their paths are not known).
@@ -165,6 +168,36 @@ class MemberSwitchServer extends TwoMemberPostgrest {
   }
 
   (Object?, int) _storage(SeenRequest r) {
+    // M23 R2 · createSignedUrlsResult: ONE POST to `sign/progress-photos`
+    // naming many paths. The storage API answers `200` with one entry per
+    // path: signed, or refused with "Either the object does not exist or you
+    // do not have access to it" (two_coach_postgrest.dart answers it the
+    // same). An [unsignable] object stays refused, with another error.
+    final batch = r.body;
+    if (r.target == 'sign/progress-photos' &&
+        batch is Map &&
+        batch['paths'] is List) {
+      return (
+        [
+          for (final p in (batch['paths'] as List).cast<String>())
+            if (unsignable.contains(p))
+              {'path': p, 'signedURL': null, 'error': 'refused SECRET'}
+            else if (objects.contains(p) && p.startsWith(r.who))
+              {
+                'path': p,
+                'signedURL': '/object/sign/progress-photos/$p?token=t',
+                'error': null,
+              }
+            else
+              {
+                'path': p,
+                'signedURL': null,
+                'error': storageObjectMissingError,
+              },
+        ],
+        200
+      );
+    }
     if (r.target.startsWith('sign/')) {
       final object = r.target.substring('sign/progress-photos/'.length);
       if (unsignable.contains(object)) {

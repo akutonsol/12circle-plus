@@ -262,4 +262,58 @@ void main() {
       expect(find.text('10 APPTS'), findsOneWidget);
     });
   });
+
+  // J9 (P5 app-journey audit, P3): the appointment row overflowed at 320 dp --
+  // "with <coach>" had no flex beside the PENDING / JOIN pill.
+  group('/checkins at 320 dp', () {
+    setUp(() {
+      server.slots = [];
+      server.calls = [
+        {
+          ..._call('c-1', 2, 'check_in', 'Jo'),
+          'coach': {'first_name': 'Alexandra', 'last_name': 'Johnson-Whitfield'},
+        },
+        {
+          ..._call('c-2', 3, 'consultation', 'Jo'),
+          'status': 'requested',
+          'coach': {'first_name': 'Alexandra', 'last_name': 'Johnson-Whitfield'},
+        },
+      ];
+    });
+
+    for (final scale in [1.0, 1.3]) {
+      testWidgets('an appointment row does not overflow (${scale}x text)', (tester) async {
+        tester.view.physicalSize = const Size(320, 4000);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final overflows = <String>[];
+        final original = FlutterError.onError;
+        FlutterError.onError = (d) {
+          if (d.exceptionAsString().contains('overflowed')) {
+            overflows.add('${d.exceptionAsString().split('\n').first} @ '
+                '${RegExp(r'lib/[^:]+\.dart:[0-9]+').firstMatch(d.toString())?.group(0)}');
+          } else {
+            original?.call(d);
+          }
+        };
+        try {
+          await tester.pumpWidget(ProviderScope(
+              child: MaterialApp(
+                  builder: (context, child) => MediaQuery(
+                      data: MediaQuery.of(context)
+                          .copyWith(textScaler: TextScaler.linear(scale)),
+                      child: child!),
+                  home: const CheckinScreen())));
+          // The screen animates continuously, so it never settles.
+          for (var i = 0; i < 10; i++) {
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+        } finally {
+          FlutterError.onError = original;
+        }
+        expect(find.textContaining('Johnson-Whitfield'), findsWidgets, reason: 'premise');
+        expect(overflows, isEmpty, reason: 'THE defect: a row overflowed at 320 dp');
+      });
+    }
+  });
 }

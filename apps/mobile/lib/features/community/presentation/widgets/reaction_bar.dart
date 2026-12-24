@@ -31,27 +31,40 @@ class ReactionBar extends StatelessWidget {
       children: [
         Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                // FIT-065/066. This was `_buildReactionEmoji()` — bare emoji
-                // and a bare integer, which a screen reader reads as emoji
-                // characters and a number, saying nothing about what they
-                // are. The picker names each one and makes all five
-                // reachable; only `like` could be written before.
-                Expanded(
-                    child: ReactionPicker(
-                      reactions: post.reactions,
-                      // The reactions carry real user ids, so 'me' never
-                      // marked the one I left once the feed had loaded.
-                      uid: Supabase.instance.client.auth.currentUser?.id,
-                      onReact: onReact,
-                    ),
-                  ),
-                if (commentCount > 0)
-                  Text('$commentCount comments', style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
-              ],
-            ),
+            // M17 · UX-15: the count stays beside the reactions while it takes
+            // at most 40% of the row; otherwise it goes under them, on the
+            // right (unbounded beside them it overflowed from 2×, and
+            // squeezed the reactions).
+            child: LayoutBuilder(builder: (context, box) {
+              // FIT-065/066. This was `_buildReactionEmoji()` — bare emoji
+              // and a bare integer, which a screen reader reads as emoji
+              // characters and a number, saying nothing about what they
+              // are. The picker names each one and makes all five
+              // reachable; only `like` could be written before.
+              final picker = ReactionPicker(
+                reactions: post.reactions,
+                // The reactions carry real user ids, so 'me' never
+                // marked the one I left once the feed had loaded.
+                uid: Supabase.instance.client.auth.currentUser?.id,
+                onReact: onReact,
+              );
+              if (commentCount == 0) return picker;
+              final label = commentCount == 1 ? '1 comment' : '$commentCount comments';
+              final count = Text(label, textAlign: TextAlign.end, style: _countStyle);
+              final beside = _lineWidth(context, label, _countStyle) <= box.maxWidth * 0.4;
+              if (beside) {
+                return Row(children: [
+                  Expanded(child: picker),
+                  const SizedBox(width: 8),
+                  count,
+                ]);
+              }
+              return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                picker,
+                const SizedBox(height: 6),
+                count,
+              ]);
+            }),
           ),
         const Divider(color: AppColors.surfaceDarkElevated, height: 1),
         Padding(
@@ -84,6 +97,23 @@ class ReactionBar extends StatelessWidget {
   }
 
 
+  static const _countStyle = TextStyle(color: AppColors.textSecondary, fontSize: 13);
+
+  /// How wide [text] is on one line, as it will be drawn (style and scale).
+  static double _lineWidth(BuildContext context, String text, TextStyle style) {
+    final p = TextPainter(
+        text: TextSpan(text: text,
+            style: DefaultTextStyle.of(context).style.merge(style)),
+        textDirection: TextDirection.ltr,
+        textScaler: MediaQuery.textScalerOf(context))
+      ..layout();
+    final w = p.width;
+    p.dispose();
+    return w;
+  }
+
+  // Mission 16 (with COM-9): the label is cut short rather than overflow on
+  // a narrow phone (at 320 pt "Comment" overflowed by 29 px).
   Widget _buildActionButton({required IconData icon, required String label, required Color color, required VoidCallback onTap}) {
     return GestureDetector(
       onTap: onTap,
@@ -94,7 +124,12 @@ class ReactionBar extends StatelessWidget {
           children: [
             Icon(icon, color: color, size: 20),
             const SizedBox(width: 6),
-            Text(label, style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w500)),
+            Flexible(
+              child: Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w500)),
+            ),
           ],
         ),
       ),

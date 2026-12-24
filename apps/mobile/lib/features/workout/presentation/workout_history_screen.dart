@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/utils/finite_number.dart';
 import '../../../shared/widgets/app_scaffold.dart';
 import '../domain/load_format.dart';
 import '../domain/workout_provider.dart';
+import 'widgets/section_load_failure.dart';
 
 class _C {
   static const card                 = Color(0xFF131314);
@@ -22,12 +24,41 @@ class _C {
 // Provider for per-session set logs (keyed by sessionId)
 final _sessionLogsProvider = FutureProvider.family<List<Map<String, dynamic>>, String>(
   (ref, sessionId) async {
-    return ref.watch(workoutServiceProvider).getSessionSetLogs(sessionId);
+    final logs =
+        await ref.watch(workoutServiceProvider).getSessionSetLogs(sessionId);
+    // M24 · NUM-06: `weight_kg` and `rpe` are numeric with no CHECK, so a row
+    // can hold NaN/±Infinity (sent as strings; 1e400 decodes to Infinity).
+    // The RPE cell drew "NaN"/"Infinity", and an Infinity weight threw in
+    // formatLoad, failing the session's sets. Unreadable is read as missing
+    // ('—', the cells' own text for it), recorded once per read; a readable
+    // value is kept as it came, so it is shown exactly as before.
+    Object? readable(Map<String, dynamic> log, String column) {
+      final what = 'workout_set_logs.$column ${log['id']}';
+      return finiteNumberOrNull(log[column], what) == null ? null : log[column];
+    }
+    return [
+      for (final log in logs)
+        {
+          ...log,
+          'weight_kg': readable(log, 'weight_kg'),
+          'rpe': readable(log, 'rpe'),
+        },
+    ];
   },
 );
 
 class WorkoutHistoryScreen extends ConsumerWidget {
   const WorkoutHistoryScreen({super.key});
+
+  Widget _historyFailed(WidgetRef ref) => Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('Could not load history',
+            style: TextStyle(color: _C.muted.withValues(alpha: 0.5))),
+          TextButton(
+            onPressed: () => ref.invalidate(workoutHistoryProvider),
+            child: const Text('Try again',
+              style: TextStyle(color: _C.primary))),
+        ]));
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -54,28 +85,38 @@ class WorkoutHistoryScreen extends ConsumerWidget {
           // Kept on screen while a further page is read (C-APP-01).
           child: historyAsync.when(
             skipLoadingOnReload: true,
+            // J8 · a failed reload (a further page, or a refresh) keeps the
+            // sessions already read: the whole-list error is only for a read
+            // with nothing to show — never the empty state — and the failure
+            // is said in the footer, with its own Try again.
+            skipError: true,
             loading: () => const Center(
               child: CircularProgressIndicator(color: _C.brand, strokeWidth: 2)),
-            error: (e, _) => Center(
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Text('Could not load history',
-                  style: TextStyle(color: _C.muted.withValues(alpha: 0.5))),
-                TextButton(
-                  onPressed: () => ref.invalidate(workoutHistoryProvider),
-                  child: const Text('Try again',
-                    style: TextStyle(color: _C.primary))),
-              ])),
+            error: (e, _) => _historyFailed(ref),
             data: (sessions) {
-              if (sessions.isEmpty) return _EmptyState();
+              final pageFailed = historyAsync.hasError;
+              if (sessions.isEmpty) {
+                return pageFailed ? _historyFailed(ref) : _EmptyState();
+              }
               // A full page may have more behind it; fewer means that was all.
-              final more = sessions.length >= limit;
+              // A failed read keeps the footer, which then says so.
+              final more = sessions.length >= limit || pageFailed;
               return ListView.separated(
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
                 itemCount: sessions.length + (more ? 1 : 0),
                 separatorBuilder: (_, __) => const SizedBox(height: 12),
                 itemBuilder: (ctx, i) => i < sessions.length
                     ? _SessionCard(session: sessions[i])
-                    : Center(
+                    : pageFailed
+                        ? SectionLoadFailure(
+                            what: 'sessions',
+                            error: historyAsync.error,
+                            busy: historyAsync.isLoading,
+                            onRetry: () => ref.invalidate(workoutHistoryProvider),
+                            accent: _C.primary,
+                            textColor: _C.onSurface,
+                            mutedColor: _C.muted)
+                        : Center(
                         child: historyAsync.isLoading
                             ? const Padding(
                                 padding: EdgeInsets.all(12),
@@ -145,22 +186,39 @@ class _SessionCardState extends ConsumerState<_SessionCard> {
                   border: Border.all(color: _C.brand.withValues(alpha: 0.3))),
                 child: const Icon(Icons.fitness_center, color: _C.brand, size: 22)),
               const SizedBox(width: 14),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(title,
-                    style: const TextStyle(color: _C.onSurface, fontSize: 15,
-                      fontWeight: FontWeight.w700)),
+              // M17 · UX-20: the time / kcal chips stay beside the title
+              // while the title keeps room for its longest word, else go
+              // under the date (beside it, unbounded, they overflowed from
+              // 2x, or broke the title mid-word).
+              Expanded(child: LayoutBuilder(builder: (context, box) {
+                final chips = Wrap(spacing: 8, runSpacing: 4, children: [
+                  _MiniChip(icon: Icons.timer_outlined, label: durationStr, color: _C.primary),
+                  _MiniChip(icon: Icons.local_fire_department_outlined,
+                    label: '$calories', color: _C.tertiary),
+                ]);
+                final chipsWidth = _MiniChip.width(context, durationStr) + 8 +
+                    _MiniChip.width(context, '$calories');
+                final longestWord = title.split(' ').map((w) =>
+                    _MiniChip.textWidth(context, w, _titleStyle))
+                    .fold<double>(0, (a, b) => a > b ? a : b);
+                final under = longestWord + 8 + chipsWidth > box.maxWidth;
+                final text = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(title, style: _titleStyle),
                   const SizedBox(height: 4),
                   Text(date, style: TextStyle(
                     color: _C.muted.withValues(alpha: 0.6), fontSize: 12)),
-                ])),
-              // Stats chips
-              Row(children: [
-                _MiniChip(icon: Icons.timer_outlined, label: durationStr, color: _C.primary),
-                const SizedBox(width: 8),
-                _MiniChip(icon: Icons.local_fire_department_outlined,
-                  label: '$calories', color: _C.tertiary),
-              ]),
+                  if (under) ...[
+                    const SizedBox(height: 6),
+                    chips,
+                  ],
+                ]);
+                if (under) return text;
+                return Row(children: [
+                  Expanded(child: text),
+                  const SizedBox(width: 8),
+                  chips,
+                ]);
+              })),
               const SizedBox(width: 8),
               Icon(_expanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
                 color: _C.outline, size: 20),
@@ -186,15 +244,26 @@ class _SessionLogs extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final logsAsync = ref.watch(_sessionLogsProvider(sessionId));
+    // J8 · a failed read of the sets says so with a Try again. It was a dead
+    // "Failed to load sets", and the failure stayed cached in the provider, so
+    // collapsing and re-opening the session showed it again: the sets of that
+    // session could not be seen until the app restarted.
+    Widget failed() => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: SectionLoadFailure(
+        what: "this session's sets",
+        error: logsAsync.error,
+        busy: logsAsync.isLoading,
+        onRetry: () => ref.invalidate(_sessionLogsProvider(sessionId)),
+        accent: _C.primary,
+        textColor: _C.onSurface,
+        mutedColor: _C.muted));
     return logsAsync.when(
-      loading: () => const Padding(
+      loading: () => logsAsync.hasError ? failed() : const Padding(
         padding: EdgeInsets.symmetric(vertical: 16),
         child: Center(child: SizedBox(width: 20, height: 20,
           child: CircularProgressIndicator(color: _C.brand, strokeWidth: 2)))),
-      error: (_, __) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: Text('Failed to load sets',
-          style: TextStyle(color: _C.muted.withValues(alpha: 0.5), fontSize: 12))),
+      error: (_, __) => failed(),
       data: (logs) {
         if (logs.isEmpty) {
           return Padding(
@@ -316,13 +385,34 @@ class _MiniChip extends StatelessWidget {
   final Color color;
   const _MiniChip({required this.icon, required this.label, required this.color});
 
+  static const _style = TextStyle(fontSize: 11, fontWeight: FontWeight.w600);
+
+  /// This chip's width at the screen's text size.
+  static double width(BuildContext context, String label) =>
+      13 + 3 + textWidth(context, label, _style);
+
+  /// One line of [text] at the screen's text size.
+  static double textWidth(BuildContext context, String text, TextStyle style) {
+    final p = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1)
+      ..layout();
+    final w = p.width;
+    p.dispose();
+    return w;
+  }
+
   @override
   Widget build(BuildContext context) {
     return Row(mainAxisSize: MainAxisSize.min, children: [
       Icon(icon, color: color, size: 13),
       const SizedBox(width: 3),
-      Text(label, style: TextStyle(color: color, fontSize: 11,
-        fontWeight: FontWeight.w600)),
+      // M17 · UX-20: wraps inside the chip (unbounded, it overflowed at 3x).
+      Flexible(
+        child: Text(label, style: TextStyle(color: color, fontSize: 11,
+          fontWeight: FontWeight.w600))),
     ]);
   }
 }
@@ -357,3 +447,6 @@ class _EmptyState extends StatelessWidget {
       ]));
   }
 }
+
+const _titleStyle = TextStyle(color: _C.onSurface, fontSize: 15,
+  fontWeight: FontWeight.w700);

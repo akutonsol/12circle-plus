@@ -1,6 +1,8 @@
+import '../../../core/utils/finite_number.dart';
 import 'dart:async' show StreamSubscription, unawaited;
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show Uint8List, kIsWeb;
+import 'package:flutter/foundation.dart' show Uint8List, kIsWeb, listEquals;
+import 'package:flutter/rendering.dart' show OverflowBoxFit;
 import 'package:flutter/services.dart' show PlatformException;
 import 'dart:math' as math;
 import 'package:image_picker/image_picker.dart';
@@ -9,8 +11,16 @@ import '../../../features/coach/data/score_service.dart';
 import '../../../features/scoring/data/score_engine.dart';
 import '../../../shared/widgets/app_scaffold.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/identity/landed_writes.dart';
+import '../../../core/data/storage_object_missing.dart';
+import '../../../core/utils/decimal_input.dart';
+import '../../../core/utils/photo_file_type.dart';
+import '../../../core/utils/storage_path_segment.dart' show signedUrlReSignAfter;
+import '../../../core/time/local_day.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../data/baseline_photo_replace.dart';
+import '../../../core/widgets/line_width.dart';
+import '../../../core/widgets/spread_wrap.dart';
 
 class _C {
   static const surface             = Color(0xFF131314);
@@ -31,14 +41,26 @@ class _C {
 }
 
 class ProgressScreen extends StatefulWidget {
-  const ProgressScreen({super.key});
+  const ProgressScreen({super.key, this.initialTab = 0});
+
+  /// M17 · CN-5 · the tab to open on: 0 Weight, 1 Measurements, 2 Photos.
+  /// "Measurements" (check-in hub) and "Add a progress photo" (daily
+  /// check-in) both landed on Weight.
+  final int initialTab;
+
+  /// `/progress?tab=measurements|photos`; anything else is Weight, as before.
+  static int tabFor(String? name) => switch (name) {
+        'measurements' => 1,
+        'photos' => 2,
+        _ => 0,
+      };
 
   @override
   State<ProgressScreen> createState() => _ProgressScreenState();
 }
 
 class _ProgressScreenState extends State<ProgressScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final TabController _tabCtrl;
 
   // ── Loaded data ──
@@ -47,6 +69,10 @@ class _ProgressScreenState extends State<ProgressScreen>
   Map<String, dynamic>? _latestMeasurements;
   List<Map<String, dynamic>> _measurementHistory = [];
   List<Map<String, dynamic>> _photoLogs = [];
+
+  /// M17 · CN-6 · read on its own (`_readPhotoStreak`): it was counted over
+  /// the 10 rows the gallery reads.
+  int _photoStreak = 0;
   Map<String, String> _galleryUrls = {};
   String? _frontUrl, _sideUrl, _backUrl;
   bool _loading = true;
@@ -80,21 +106,43 @@ class _ProgressScreenState extends State<ProgressScreen>
 
   StreamSubscription<AuthState>? _authSub;
 
+  /// M27 · D-02: a weigh-in, a measurement or a photo saved from another copy
+  /// of this screen (one that may be gone: closed, or an account switch
+  /// A -> B -> A), or from its sheet, reads this member's progress again
+  /// when it lands.
+  late final StreamSubscription<void> _landed;
+
   static String? get _signedIn =>
       Supabase.instance.client.auth.currentUser?.id;
 
   @override
   void initState() {
     super.initState();
-    _tabCtrl = TabController(length: 3, vsync: this);
+    _tabCtrl = TabController(
+        length: 3, vsync: this, initialIndex: widget.initialTab.clamp(0, 2));
     _tabCtrl.addListener(() => setState(() {}));
+    WidgetsBinding.instance.addObserver(this);
     _loadData();
+    _landed = onLanded(LandedData.progress, () {
+      if (mounted) _loadData();
+    }, self: this);
     // Heard in a hidden tab too, where nothing is rebuilt. A token refresh is
     // the same member and changes nothing.
     _authSub = Supabase.instance.client.auth.onAuthStateChange.listen(
         (_) => _followAccount(),
         onError: (Object e, StackTrace st) =>
             reportError('ProgressScreen.onAuthStateChange', e, st));
+  }
+
+  /// A link to another tab while Progress is open keeps this screen (the
+  /// router keys it by path, not by `?tab=`): follow the tab it now names. A
+  /// rebuild naming the same tab leaves the member's own choice alone.
+  @override
+  void didUpdateWidget(covariant ProgressScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialTab != oldWidget.initialTab) {
+      _tabCtrl.animateTo(widget.initialTab.clamp(0, 2));
+    }
   }
 
   /// Another member signed in, or this one out: nothing of theirs stays, and
@@ -114,8 +162,10 @@ class _ProgressScreenState extends State<ProgressScreen>
       _latestMeasurements = null;
       _measurementHistory = [];
       _photoLogs = [];
+      _photoStreak = 0;
       _galleryUrls = {};
       _frontUrl = _sideUrl = _backUrl = null;
+      _photosSignedAt = null;
       _unopened = {};
       _missing = {};
       _photoError = null;
@@ -127,24 +177,240 @@ class _ProgressScreenState extends State<ProgressScreen>
     if (_owner != null) _loadData();
   }
 
-  /// Opens one photo, or says why not: null and no failure is a photo that is
-  /// not there (storage answers a missing object `404`/`not_found`).
-  Future<(String?, Object?)> _openPhoto(String path) async {
+  /// M25 · PS-I4-14: when the photos on screen were signed. Their URLs live
+  /// 3600 s and were held for the screen's life, so after an hour in the
+  /// background every photo not in the image cache failed to load ("Couldn't
+  /// open"). Back in the foreground from [_resignAfter] on (or with the clock
+  /// set back before it), the photos — only they — are signed again, as the
+  /// chat does (M23 · D-09, `ChatScreen._resignAfter`).
+  DateTime? _photosSignedAt;
+  // M26 · W4 (REVIEW_W3 F6): the one shared age, not a copy of it.
+  static const _resignAfter = signedUrlReSignAfter;
+  bool _resigning = false;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _resignPhotosIfOld();
+  }
+
+  Future<void> _resignPhotosIfOld() async {
+    final uid = _owner;
+    final signedAt = _photosSignedAt;
+    if (!mounted || uid == null || signedAt == null || _resigning) return;
+    if (_signedIn != uid) return; // [_followAccount] has it
+    final age = localNow().difference(signedAt);
+    if (!age.isNegative && age < _resignAfter) return;
+    // A load that starts meanwhile supersedes this; so does a member change.
+    final seq = _loadSeq;
+    bool stale() => seq != _loadSeq || _signedIn != uid;
+    // REVIEW_W2 F2: so does one already in flight that answers first. Its
+    // photo list replaced the one signed here, which is then not shown.
+    final logs = _photoLogs;
+    // REVIEW_W2b R1: that load may have signed BEFORE the background (its
+    // answer delivered at the resume), so once this is released its age is
+    // checked again: signed again if old too, else nothing more (no loop).
+    var again = false;
+    _resigning = true;
     try {
-      return (
-        await Supabase.instance.client.storage
-            .from('progress-photos')
-            .createSignedUrl(path, 3600),
-        null,
-      );
-    } catch (e, st) {
-      if (e is StorageException &&
-          (e.statusCode == '404' || e.error == 'not_found')) {
-        return (null, null);
+      final photos = await _signPhotos(uid, logs, stale);
+      if (photos == null || !mounted || stale()) return;
+      if (!identical(logs, _photoLogs)) {
+        again = true;
+        return;
       }
-      reportError('ProgressScreen.openPhoto', e, st);
-      return (null, e);
+      // M25 · FIX4 · M25-DI-02 (W45b B1's rule): a re-sign that failed is
+      // recorded (above) and does not replace what is shown with "Couldn't
+      // load some of your photos", nor make the failed attempt the signing
+      // time. A first load that fails still says so ([_load]).
+      // M25 · FIX4b · F3 (lead ruling on REVIEW_FIX4 F3: per row): the
+      // answer is taken photo by photo ([_keepFailed]). A photo that signed
+      // shows its fresh URL; a failed one keeps what is shown for it; the
+      // signing time moves only when every photo signed. The coach page
+      // differs (cplus-run/mission25/impl/FIX4b/notes.md, lead note 1;
+      // M25 · TIDY3, REVIEW_FIX4b R-2).
+      setState(() => _showPhotos(
+          photos.error == null ? photos : _keepFailed(photos, signedAt)));
+    } finally {
+      _resigning = false;
+      if (again) _resignPhotosIfOld();
     }
+  }
+
+  void _showPhotos(_SignedPhotos p) {
+    _unopened = p.unopened;
+    _missing = p.missing;
+    _photoError = p.error;
+    _galleryUrls = p.gallery;
+    _frontUrl = p.front;
+    _sideUrl = p.side;
+    _backUrl = p.back;
+    _photosSignedAt = p.signedAt;
+  }
+
+  /// M25 · FIX4b · F3: a re-sign [p] with failures, photo by photo (a
+  /// baseline side, a gallery photo). One that signed shows its fresh URL,
+  /// one that is gone shows that (as a load would); one whose signing failed
+  /// (`p.unopened`: on its own, or because its request failed) keeps what
+  /// is shown for it now. The signing time stays [shownSignedAt], so the
+  /// next return tries again. When every photo failed, nothing changes.
+  _SignedPhotos _keepFailed(_SignedPhotos p, DateTime shownSignedAt) {
+    final failed = p.unopened;
+    String? side(String name, String? fresh, String? shown) =>
+        failed.contains(name) ? shown : fresh;
+    final unopened = {
+      for (final k in failed)
+        if (_unopened.contains(k)) k
+    };
+    return (
+      front: side('front', p.front, _frontUrl),
+      side: side('side', p.side, _sideUrl),
+      back: side('back', p.back, _backUrl),
+      gallery: {
+        ...p.gallery,
+        for (final k in failed)
+          if (_galleryUrls[k] case final url?) k: url,
+      },
+      unopened: unopened,
+      missing: {
+        ...p.missing,
+        for (final k in failed)
+          if (_missing.contains(k)) k
+      },
+      error: unopened.isEmpty ? null : _photoError ?? p.error,
+      signedAt: shownSignedAt,
+    );
+  }
+
+  /// The photos' URLs, signed for [uid]: the three baselines and the gallery
+  /// photos of [photoLogs]. Not there = no photo (a baseline) or gone (a
+  /// logged gallery photo, recorded); any other failure is recorded and kept
+  /// in `unopened`. Null once [stale].
+  Future<_SignedPhotos?> _signPhotos(String uid,
+      List<Map<String, dynamic>> photoLogs, bool Function() stale) async {
+    final signedAt = localNow();
+    // Signed URLs for onboarding photos (1 hr expiry). Not there = no photo
+    // yet; any other failure is recorded and said.
+    // Probe EVERY extension the onboarding upload may have written (iOS=heic,
+    // web=png/webp), not just one — otherwise a non-jpg photo never shows.
+    String? frontUrl, sideUrl, backUrl;
+    final unopened = <String>{};
+    Object? photoError;
+    const exts = ['jpg', 'jpeg', 'png', 'heic', 'webp'];
+    // M23 · E-19: every candidate in ONE request (it was up to 15 sequential
+    // sign requests on every load), as the coach's page asks (R3-19). Each
+    // path is answered on its own: storage-api's "does not exist" answer is
+    // no photo there; any other answer for a path is a failure, as before.
+    // The request itself failing is a failure for every side.
+    // M24 · M23-NF-12: that answer is matched exactly, by the one shared
+    // definition ([isMissingSignedUrl]), not by the substring
+    // "does not exist" (any message with those words passed for "missing").
+    final answers = <String, (String?, Object?)>{};
+    Object? requestFailure;
+    try {
+      final results = await Supabase.instance.client.storage
+          .from('progress-photos')
+          .createSignedUrlsResult([
+        for (final side in const ['front', 'side', 'back'])
+          for (final ext in exts) '$uid/$side.$ext',
+      ], 3600);
+      for (final r in results) {
+        if (r is SignedUrlSuccess) {
+          answers[r.path] = (r.signedUrl, null);
+        } else if (r is SignedUrlFailure && !isMissingSignedUrl(r)) {
+          answers[r.path] = (null, StorageException(r.error));
+        }
+      }
+    } catch (e, st) {
+      reportError('ProgressScreen.openPhoto', e, st);
+      requestFailure = e;
+    }
+    if (!mounted || stale()) return null;
+    var perPathReported = false;
+    for (final entry in [
+      ('front', (String u) => frontUrl = u),
+      ('side',  (String u) => sideUrl  = u),
+      ('back',  (String u) => backUrl  = u),
+    ]) {
+      Object? failure = requestFailure;
+      for (final ext in exts) {
+        final (url, error) = answers['$uid/${entry.$1}.$ext'] ?? (null, null);
+        failure ??= error;
+        if (url == null) continue;
+        entry.$2(url);
+        failure = null;
+        break; // found this side — stop trying extensions
+      }
+      if (failure != null) {
+        if (requestFailure == null && !perPathReported) {
+          perPathReported = true;
+          reportError('ProgressScreen.openPhoto', failure);
+        }
+        unopened.add(entry.$1);
+        photoError ??= failure;
+      }
+    }
+
+    // M25 · PS-I4-20 (b): the gallery photos in ONE request too (it was one
+    // sign request per photo, one after another, on every load), each path
+    // answered on its own by the rules above: signed; "does not exist" = the
+    // file is gone; anything else = could not be opened. The request itself
+    // failing is a failure for every gallery photo, recorded once.
+    final galleryUrls = <String, String>{};
+    final missing = <String>{};
+    final galleryPaths = <String>{};
+    for (final log in photoLogs) {
+      final path = log['storage_path'] as String?;
+      if (path != null && path.isNotEmpty && path.contains('gallery_')) {
+        galleryPaths.add(path);
+      }
+    }
+    final galleryAnswers = <String, (String?, Object?)>{};
+    Object? galleryFailure;
+    if (galleryPaths.isNotEmpty) {
+      try {
+        final results = await Supabase.instance.client.storage
+            .from('progress-photos')
+            .createSignedUrlsResult(galleryPaths.toList(), 3600);
+        for (final r in results) {
+          if (r is SignedUrlSuccess) {
+            galleryAnswers[r.path] = (r.signedUrl, null);
+          } else if (r is SignedUrlFailure && !isMissingSignedUrl(r)) {
+            final e = StorageException(r.error);
+            reportError('ProgressScreen.openPhoto', e);
+            galleryAnswers[r.path] = (null, e);
+          }
+        }
+      } catch (e, st) {
+        reportError('ProgressScreen.openPhoto', e, st);
+        galleryFailure = e;
+      }
+      if (!mounted || stale()) return null;
+    }
+    for (final path in galleryPaths) {
+      final (url, error) = galleryFailure != null
+          ? (null, galleryFailure)
+          : galleryAnswers[path] ?? (null, null);
+      if (url != null) galleryUrls[path] = url;
+      if (error != null) unopened.add(path);
+      if (url == null && error == null) {
+        // Not "no photo yet": its log says it was stored. Not a failure to
+        // try again either: the file is gone.
+        missing.add(path);
+        reportError('ProgressScreen.openPhoto',
+            StateError('a logged photo is not in storage'));
+      }
+      photoError ??= error;
+    }
+    return (
+      front: frontUrl,
+      side: sideUrl,
+      back: backUrl,
+      gallery: galleryUrls,
+      unopened: unopened,
+      missing: missing,
+      error: photoError,
+      signedAt: signedAt,
+    );
   }
 
   /// [afterPhotoOf]: a reload after that member's photo was stored. If it
@@ -191,10 +457,21 @@ class _ProgressScreenState extends State<ProgressScreen>
           .order('logged_at', ascending: false)
           .limit(24);
       if (!mounted || stale()) return;
-      final measurementHistory =
-          List<Map<String, dynamic>>.from(measurementRows as List).reversed.toList();
-      final measurements =
-          measurementHistory.isNotEmpty ? measurementHistory.last : null;
+      // M25 · NUM-05: each `*_cm` value read once, here, as a finite number
+      // or none (numeric(5,1) can hold NaN/±Infinity, sent as strings: the
+      // `as num` reads below threw building the tab and the sheet's prefill).
+      // A value that is not one is no value — each reader's missing path —
+      // and is recorded once per load with its row.
+      final measurementHistory = [
+        for (final r in List<Map<String, dynamic>>.from(measurementRows as List)
+            .reversed)
+          _finiteMeasurementsOf(r),
+      ];
+      // M18 · NP-9: each measurement's latest KNOWN value. The newest row
+      // alone blanked any measurement left out of the last log ("Hips -- cm",
+      // its insight gone, the next sheet's field empty) although an older row
+      // has it. The newest row's own fields (`logged_at`, …) stay its.
+      final measurements = latestKnownMeasurements(measurementHistory);
 
       final photoLogs = await Supabase.instance.client
           .from('progress_photo_logs')
@@ -203,72 +480,34 @@ class _ProgressScreenState extends State<ProgressScreen>
           .order('logged_at', ascending: false)
           .limit(10);
       if (!mounted || stale()) return;
+      final photoStreak = await _readPhotoStreak(uid);
+      if (!mounted || stale()) return;
 
-      // Signed URLs for onboarding photos (1 hr expiry). Not there = no photo
-      // yet; any other failure is recorded and said.
-      // Probe EVERY extension the onboarding upload may have written (iOS=heic,
-      // web=png/webp), not just one — otherwise a non-jpg photo never shows.
-      String? frontUrl, sideUrl, backUrl;
-      final unopened = <String>{};
-      Object? photoError;
-      const exts = ['jpg', 'jpeg', 'png', 'heic', 'webp'];
-      for (final entry in [
-        ('front', (String u) => frontUrl = u),
-        ('side',  (String u) => sideUrl  = u),
-        ('back',  (String u) => backUrl  = u),
-      ]) {
-        Object? failure;
-        for (final ext in exts) {
-          final (url, error) = await _openPhoto('$uid/${entry.$1}.$ext');
-          if (!mounted || stale()) return;
-          failure ??= error;
-          if (url == null) continue;
-          entry.$2(url);
-          failure = null;
-          break; // found this side — stop trying extensions
-        }
-        if (failure != null) {
-          unopened.add(entry.$1);
-          photoError ??= failure;
-        }
-      }
-
-      // Generate signed URLs for each gallery photo upload
-      final galleryUrls = <String, String>{};
-      final missing = <String>{};
-      for (final log in (photoLogs as List)) {
-        final path = log['storage_path'] as String?;
-        if (path != null && path.isNotEmpty && path.contains('gallery_')) {
-          final (url, error) = await _openPhoto(path);
-          if (!mounted || stale()) return;
-          if (url != null) galleryUrls[path] = url;
-          if (error != null) unopened.add(path);
-          if (url == null && error == null) {
-            // Not "no photo yet": its log says it was stored. Not a failure to
-            // try again either: the file is gone.
-            missing.add(path);
-            reportError('ProgressScreen.openPhoto',
-                StateError('a logged photo is not in storage'));
-          }
-          photoError ??= error;
-        }
-      }
+      final photos = await _signPhotos(
+          uid, List<Map<String, dynamic>>.from(photoLogs as List), stale);
+      if (photos == null || !mounted || stale()) return;
 
       {
         setState(() {
-          _unopened = unopened;
-          _missing = missing;
-          _photoError = photoError;
+          _showPhotos(photos);
           _loadedOnce = true;
           _profile = profile;
-          _weightLogs = List<Map<String, dynamic>>.from(logs);
+          // M24 · M23-NF-04: `weight_kg` is numeric(5,2) and can hold NaN,
+          // sent as the string "NaN"; every reader below cast it `as num` and
+          // the Weight tab threw. A weigh-in whose weight is not a finite
+          // number is left out, as WEEKLY AVG already left out one without a
+          // number (M15), and is reported; the rest carry the number read.
+          _weightLogs = [
+            for (final l in List<Map<String, dynamic>>.from(logs))
+              if (finiteNumberOrNull(
+                      l['weight_kg'], 'weight_logs.weight_kg ${l['id']}')
+                  case final kg?)
+                {...l, 'weight_kg': kg},
+          ];
           _latestMeasurements = measurements;
           _measurementHistory = List<Map<String, dynamic>>.from(measurementHistory);
           _photoLogs = List<Map<String, dynamic>>.from(photoLogs);
-          _galleryUrls = galleryUrls;
-          _frontUrl = frontUrl;
-          _sideUrl  = sideUrl;
-          _backUrl  = backUrl;
+          _photoStreak = photoStreak;
           _loading  = false;
         });
       }
@@ -286,6 +525,50 @@ class _ProgressScreenState extends State<ProgressScreen>
         return;
       }
       setState(() { _loading = false; _loadFailed = true; });
+    }
+  }
+
+  /// M17 · CN-6 · the photo streak was counted over the gallery's 10 newest
+  /// rows: a member who logs the three angles a day could not pass 4 days.
+  /// The days are read here, newest first, a page at a time, until the run of
+  /// days has ended inside what was read. A failed read fails the load, as
+  /// the other reads do (never a 0 standing in for "unknown").
+  Future<int> _readPhotoStreak(String uid) async {
+    const page = 200;
+    final rows = <Map<String, dynamic>>[];
+    List<Object?>? previous;
+    for (var from = 0;; from += page) {
+      final got = List<Map<String, dynamic>>.from(await Supabase.instance.client
+          .from('progress_photo_logs')
+          // Only `logged_at`: the table has no `created_at` (migrations 000,
+          // 003), and asking for one failed the whole load (review of CN-6).
+          .select('logged_at')
+          .eq('user_id', uid)
+          // `id` breaks ties, so a page boundary between rows of the same
+          // instant neither skips nor repeats one; rows with no time last.
+          .order('logged_at', ascending: false, nullsFirst: false)
+          .order('id')
+          .range(from, from + page - 1) as List);
+      // M24 · REVIEW_W W-R3: a server that answers a later offset with the
+      // page before it is read again and again, without end (readAllRows's
+      // guard, by the selected column: `id` is not read, see above). Two
+      // full pages of the same times would need 400 photos at one instant.
+      if (got.length == page) {
+        final times = [for (final r in got) r['logged_at']];
+        if (previous != null && listEquals(times, previous)) {
+          throw StateError('paged read did not advance: the page at offset '
+              '$from repeats the one before it');
+        }
+        previous = times;
+      }
+      rows.addAll(got);
+      final streak = photoStreakDays(rows);
+      if (got.length < page || streak == 0) return streak;
+      // The run is over once a day older than its first day has been read.
+      final now = DateTime.now();
+      final first = DateTime(now.year, now.month, now.day - (streak - 1));
+      final oldest = _photoDay(got.last);
+      if (oldest != null && oldest.isBefore(first)) return streak;
     }
   }
 
@@ -326,15 +609,23 @@ class _ProgressScreenState extends State<ProgressScreen>
     if (_weightLogs.isNotEmpty) {
       return ((_weightLogs.first['weight_kg']) as num).toDouble();
     }
-    return ((_profile?['weight_kg'] ?? 0) as num).toDouble();
+    // M23 · M22-N1: the profile's numeric columns can hold NaN/±Infinity (sent
+    // as strings); `as num` threw while drawing. Read as missing, i.e. 0, as a
+    // null always was.
+    return finiteNumberOrNull(_profile?['weight_kg'], 'user_profiles.weight_kg') ??
+        0;
   }
 
   double get _goalWeightKg =>
-      ((_profile?['weight_goal_kg'] ?? 0) as num).toDouble();
+      finiteNumberOrNull(
+          _profile?['weight_goal_kg'], 'user_profiles.weight_goal_kg') ??
+      0;
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _authSub?.cancel();
+    _landed.cancel();
     _tabCtrl.dispose();
     super.dispose();
   }
@@ -425,15 +716,34 @@ class _ProgressScreenState extends State<ProgressScreen>
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: _C.outlineVar.withValues(alpha: 0.3)),
                   ),
-                  child: Row(
-                    children: ['Weight', 'Measurements', 'Photos'].asMap().entries.map((e) {
-                      final active = _tabCtrl.index == e.key;
-                      return Expanded(
+                  // UX-14: three equal tabs while every label fits its third
+                  // (normal text, as before); otherwise each tab is as wide
+                  // as its label and the bar scrolls sideways, so a label is
+                  // never cut, broken mid-word or shrunk. Each tab is a
+                  // button, selected when shown, at least 44 dp tall.
+                  child: LayoutBuilder(builder: (boxCtx, box) {
+                    const labels = ['Weight', 'Measurements', 'Photos'];
+                    TextStyle style(bool active) => TextStyle(
+                      color: active ? _C.onPrimary : _C.outline,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.5,
+                    );
+                    final even = labels.every((l) =>
+                        lineWidth(boxCtx, l, style(true)) + 16 <=
+                            box.maxWidth / 3);
+                    Widget tab(int i) {
+                      final active = _tabCtrl.index == i;
+                      return MergeSemantics(child: Semantics(
+                        button: true,
+                        selected: active,
                         child: GestureDetector(
-                          onTap: () => _tabCtrl.animateTo(e.key),
+                          onTap: () => _tabCtrl.animateTo(i),
                           child: AnimatedContainer(
                             duration: const Duration(milliseconds: 250),
-                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            constraints: const BoxConstraints(minHeight: 44),
+                            padding: EdgeInsets.symmetric(
+                                vertical: 8, horizontal: even ? 0 : 16),
                             decoration: BoxDecoration(
                               color: active ? _C.primaryContainer : Colors.transparent,
                               borderRadius: BorderRadius.circular(10),
@@ -442,18 +752,24 @@ class _ProgressScreenState extends State<ProgressScreen>
                               ] : null,
                             ),
                             alignment: Alignment.center,
-                            child: Text(e.value,
-                              style: TextStyle(
-                                color: active ? _C.onPrimary : _C.outline,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.5,
-                              )),
+                            child: Text(labels[i], style: style(active)),
                           ),
                         ),
-                      );
-                    }).toList(),
-                  ),
+                      ));
+                    }
+                    if (even) {
+                      return Row(children: [
+                        for (var i = 0; i < labels.length; i++)
+                          Expanded(child: tab(i)),
+                      ]);
+                    }
+                    return SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(children: [
+                        for (var i = 0; i < labels.length; i++) tab(i),
+                      ]),
+                    );
+                  }),
                 ),
                 const SizedBox(height: 8),
 
@@ -475,6 +791,7 @@ class _ProgressScreenState extends State<ProgressScreen>
                         // Filled from the photo logs newest first, so the
                         // latest is the first of them, not the last.
                         latestGalleryUrl: _latestGalleryUrl,
+                        latestGalleryLog: _latestGalleryLog,
                         frontUnopened: _unopened.contains('front'),
                         latestUnopened: _latestUnopened,
                         latestMissing: _missing.contains(_latestGalleryPath),
@@ -485,6 +802,7 @@ class _ProgressScreenState extends State<ProgressScreen>
                         sideUrl: _sideUrl,
                         backUrl: _backUrl,
                         photoLogs: _photoLogs,
+                        photoStreak: _photoStreak,
                         galleryUrls: _galleryUrls,
                         unopened: _unopened,
                         missing: _missing,
@@ -517,6 +835,16 @@ class _ProgressScreenState extends State<ProgressScreen>
   /// the newest could not be opened, was shown as today's.
   String? get _latestGalleryUrl => _galleryUrls[_latestGalleryPath];
 
+  /// M19 · NP-10: the newest gallery photo's row: its own date is the one
+  /// under it in Visual Comparison.
+  Map<String, dynamic>? get _latestGalleryLog {
+    for (final log in _photoLogs) {
+      final path = log['storage_path'] as String?;
+      if (path != null && path.contains('gallery_')) return log;
+    }
+    return null;
+  }
+
   bool get _latestUnopened {
     final path = _latestGalleryPath;
     return path == null
@@ -531,6 +859,7 @@ class _ProgressScreenState extends State<ProgressScreen>
       owner: _owner,
       initialKg: _currentWeightKg,
       onSaved: _loadData,
+      page: this,
     );
     showModalBottomSheet(
       context: context,
@@ -546,6 +875,7 @@ class _ProgressScreenState extends State<ProgressScreen>
       owner: _owner,
       initial: _latestMeasurements,
       onSaved: _loadData,
+      page: this,
     );
     showModalBottomSheet(
       context: context,
@@ -659,13 +989,18 @@ class _ProgressScreenState extends State<ProgressScreen>
     final uid = photo.uid;
     var step = 'upload';
     try {
-      final ext = photo.file.path.split('.').last.toLowerCase();
+      // M17 · CN-7 · was `file.path.split('.').last` and `image/$ext`: a path
+      // with no extension (on web, a `blob:` URL) became the "extension", its
+      // type did not parse and the photo was not stored; a .jpg went up as
+      // `image/jpg`. As the baseline upload below: the file's name, then its
+      // type, else jpg.
+      final ext = pickedPhotoExt(photo.file);
       final ts = DateTime.now().millisecondsSinceEpoch;
       final storagePath = '$uid/gallery_${ts}.$ext';
       await Supabase.instance.client.storage
           .from('progress-photos')
           .uploadBinary(storagePath, photo.bytes,
-            fileOptions: FileOptions(contentType: 'image/$ext', upsert: false));
+            fileOptions: FileOptions(contentType: photoMimeOf(ext), upsert: false));
       step = 'save';
       if (!_isSignedIn(uid)) {
         reportError('progress.photo.identity',
@@ -697,6 +1032,9 @@ class _ProgressScreenState extends State<ProgressScreen>
     }
     unawaited(_awardCheckinPoints(uid));
     unawaited(ScoreEngine(forUid: uid).progressPhotos());
+    // M27 · D-02: the other copies read again; this one does here (if it is
+    // still open).
+    sayLanded(LandedData.progress, uid, from: this);
     _loadData(afterPhotoOf: uid);
   }
 
@@ -709,10 +1047,8 @@ class _ProgressScreenState extends State<ProgressScreen>
     final uid = photo.uid;
     Object? cleanupError;
     try {
-      final ext = _baselineExt(photo.file);
-      final mime = ext == 'png' ? 'image/png'
-          : ext == 'webp' ? 'image/webp'
-          : ext == 'heic' ? 'image/heic' : 'image/jpeg';
+      final ext = pickedPhotoExt(photo.file);
+      final mime = photoMimeOf(ext);
       final storage = Supabase.instance.client.storage.from('progress-photos');
       // Upload first, then clear other-extension copies (QAX-COR-07): the
       // bucket grants the owner UPDATE (migration 029), so upsert replaces in
@@ -766,22 +1102,15 @@ class _ProgressScreenState extends State<ProgressScreen>
         ? '$name photo updated'
         : '$name photo saved. '
             '${couldntMessage('remove the earlier one, so it may still show', stale)}');
+    // M27 · D-02: as after a gallery photo (above).
+    sayLanded(LandedData.progress, uid, from: this);
     _loadData(afterPhotoOf: uid);
   }
 
-  String _baselineExt(XFile f) {
-    const known = ['jpg', 'jpeg', 'png', 'heic', 'webp'];
-    final name = f.name.toLowerCase();
-    if (name.contains('.')) {
-      final e = name.split('.').last;
-      if (known.contains(e)) return e;
-    }
-    final m = (f.mimeType ?? '').toLowerCase();
-    if (m.contains('png')) return 'png';
-    if (m.contains('webp')) return 'webp';
-    if (m.contains('heic')) return 'heic';
-    return 'jpg';
-  }
+  // The picked photo's extension and MIME type (`pickedPhotoExt`,
+  // `photoMimeOf`) were `_photoExt` / `_photoMime` here (M17 · CN-7). They are
+  // shared from core/utils/photo_file_type.dart, unchanged, so the chat photo
+  // send uses the same rule (M24 · PS-I4-02).
 
   Future<ImageSource?> _showPhotoSourceSheet() {
     return showModalBottomSheet<ImageSource>(
@@ -843,9 +1172,7 @@ class _WeightTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final remaining = (currentKg - goalKg).abs();
-    final weeklyAvg = logs.length >= 7
-        ? logs.take(7).map((l) => (l['weight_kg'] as num).toDouble()).reduce((a,b)=>a+b) / 7
-        : currentKg;
+    final weeklyAvg = weeklyAverageKg(logs, DateTime.now());
     final delta = _delta;
 
     return Stack(
@@ -871,19 +1198,12 @@ class _WeightTab extends StatelessWidget {
                       style: TextStyle(color: _C.primary, fontSize: 10,
                         fontWeight: FontWeight.w700, letterSpacing: 2)),
                     const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.baseline,
-                      textBaseline: TextBaseline.alphabetic,
-                      children: [
-                        Text(currentKg > 0 ? currentKg.toStringAsFixed(1) : '--',
-                          style: const TextStyle(color: _C.onSurface, fontSize: 56,
-                            fontWeight: FontWeight.w800, letterSpacing: -2)),
-                        const SizedBox(width: 6),
-                        const Text('kg', style: TextStyle(color: _C.outline, fontSize: 20,
-                          fontWeight: FontWeight.w600)),
-                      ],
-                    ),
+                    // UX-14: on one baseline when it fits, else stacked.
+                    _FigureWithUnit(
+                      figure: currentKg > 0 ? currentKg.toStringAsFixed(1) : '--',
+                      unit: 'kg',
+                      figureStyle: const TextStyle(color: _C.onSurface, fontSize: 56,
+                        fontWeight: FontWeight.w800, letterSpacing: -2)),
                     const SizedBox(height: 12),
                     if (logs.length >= 2)
                     Container(
@@ -898,8 +1218,10 @@ class _WeightTab extends StatelessWidget {
                           Icon(delta <= 0 ? Icons.trending_down : Icons.trending_up,
                             color: delta <= 0 ? _C.tertiary : _C.error, size: 16),
                           const SizedBox(width: 6),
-                          RichText(
-                            text: TextSpan(children: [
+                          // UX-14: Text.rich, not RichText: RichText ignores
+                          // the member's text size. It wraps when it must.
+                          Flexible(child: Text.rich(
+                            TextSpan(children: [
                               TextSpan(
                                 text: '${delta > 0 ? '+' : ''}${delta.toStringAsFixed(1)} kg',
                                 style: TextStyle(
@@ -909,7 +1231,7 @@ class _WeightTab extends StatelessWidget {
                                 style: TextStyle(color: _C.outline.withValues(alpha: 0.8),
                                   fontSize: 13)),
                             ]),
-                          ),
+                          )),
                         ],
                       ),
                     ),
@@ -918,9 +1240,11 @@ class _WeightTab extends StatelessWidget {
               ),
               const SizedBox(height: 24),
 
-              // Weight history chart
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              // Weight history chart. UX-14: a Wrap, so the two stay on one
+              // row where they fit and stack where they do not.
+              SpreadWrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12, runSpacing: 4,
                 children: [
                   const Text('Weight History',
                     style: TextStyle(color: _C.onSurface, fontSize: 20,
@@ -956,14 +1280,11 @@ class _WeightTab extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(height: 8),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: _chartLabels(logs.reversed.toList())
-                              .map((l) => Text(l,
-                            style: TextStyle(color: _C.outline.withValues(alpha: 0.5),
-                              fontSize: 9, fontWeight: FontWeight.w600)))
-                              .toList(),
-                        ),
+                        _ChartDateLabels(
+                          labels: _chartLabels(logs.reversed.toList()),
+                          style: TextStyle(
+                            color: _C.outline.withValues(alpha: 0.5),
+                            fontSize: 9, fontWeight: FontWeight.w600)),
                         const SizedBox(height: 8),
                       ],
                     ),
@@ -984,14 +1305,15 @@ class _WeightTab extends StatelessWidget {
                 const SizedBox(width: 12),
                 Expanded(child: _StatCard(
                   label: 'WEEKLY AVG',
-                  value: logs.isNotEmpty ? weeklyAvg.toStringAsFixed(1) : '--',
+                  value: weeklyAvg != null ? weeklyAvg.toStringAsFixed(1) : '--',
                   unit: 'kg', color: _C.secondary)),
               ]),
               const SizedBox(height: 24),
 
-              // Recent history
-              const Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              // Recent history (UX-14: a Wrap, as Weight History)
+              const SpreadWrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12, runSpacing: 4,
                 children: [
                   Text('Recent History',
                     style: TextStyle(color: _C.onSurface, fontSize: 20,
@@ -1026,6 +1348,25 @@ class _WeightTab extends StatelessWidget {
   }
 }
 
+/// "WEEKLY AVG": the mean of the weigh-ins logged in the seven days up to
+/// [now], or null (drawn "--") when there are none.
+///
+/// M15: it was the mean of the last seven ENTRIES whatever their dates, or the
+/// current weight when there were fewer than seven: three weigh-ins this week
+/// showed only the latest, and seven spread over two months were "weekly".
+@visibleForTesting
+double? weeklyAverageKg(List<Map<String, dynamic>> logs, DateTime now) {
+  final from = now.subtract(const Duration(days: 7));
+  final week = <double>[
+    for (final l in logs)
+      if (DateTime.tryParse('${l['logged_at']}') case final at?
+          when at.isAfter(from) && l['weight_kg'] is num)
+        (l['weight_kg'] as num).toDouble(),
+  ];
+  if (week.isEmpty) return null;
+  return week.reduce((a, b) => a + b) / week.length;
+}
+
 List<String> _chartLabels(List<Map<String, dynamic>> logs) {
   if (logs.isEmpty) return [];
   final indices = [logs.length - 1, (logs.length * 2 ~/ 3), (logs.length ~/ 3), 0]
@@ -1045,6 +1386,7 @@ class _MeasurementsTab extends StatelessWidget {
   final List<Map<String, dynamic>> history;
   final String? frontPhotoUrl;
   final String? latestGalleryUrl;
+  final Map<String, dynamic>? latestGalleryLog;
   final bool frontUnopened, latestUnopened, latestMissing;
   final VoidCallback onLog;
   const _MeasurementsTab({
@@ -1052,11 +1394,29 @@ class _MeasurementsTab extends StatelessWidget {
     required this.history,
     this.frontPhotoUrl,
     this.latestGalleryUrl,
+    this.latestGalleryLog,
     this.frontUnopened = false,
     this.latestUnopened = false,
     this.latestMissing = false,
     required this.onLog,
   });
+
+  /// M19 · NP-10: the words under the latest photo. It always said "Today":
+  /// for an older gallery photo, and for the Start photo standing in when
+  /// there is no gallery photo. "Today" is now a photo logged today; an older
+  /// one shows its own date, as its gallery card does; the Start photo says
+  /// "Start". With no photo at all, as before.
+  String _latestLabel() {
+    final log = latestGalleryLog;
+    if (log == null) {
+      return frontPhotoUrl != null || frontUnopened ? 'Start' : 'Today';
+    }
+    final day = _photoDay(log);
+    if (day == null) return '—';
+    final now = DateTime.now();
+    if (day == DateTime(now.year, now.month, now.day)) return 'Today';
+    return '${_monthShort(day.month)} ${day.day}, ${day.year}';
+  }
 
   List<Widget> _buildHealthInsights() {
     final waist = (measurements?['waist_cm'] as num?)?.toDouble();
@@ -1080,7 +1440,9 @@ class _MeasurementsTab extends StatelessWidget {
     if (history.length >= 2) {
       final firstWaist = (history.first['waist_cm'] as num?)?.toDouble();
       final lastWaist  = (history.last['waist_cm']  as num?)?.toDouble();
-      if (firstWaist != null && lastWaist != null) {
+      // M25 · NUM-05: a first waist not above 0 (a legacy 0) is no starting
+      // point, as when it is missing (the sheet stores only above 0 cm).
+      if (firstWaist != null && lastWaist != null && firstWaist > 0) {
         final change = lastWaist - firstWaist;
         final improving = change < 0;
         insights.add(_InsightRow(
@@ -1148,7 +1510,11 @@ class _MeasurementsTab extends StatelessWidget {
         .toList();
     final waistPeak   = waistValues.isNotEmpty ? waistValues.reduce(math.max) : 0.0;
     final waistLowest = waistValues.isNotEmpty ? waistValues.reduce(math.min) : 0.0;
-    final waistTrend  = (waistValues.length >= 2)
+    // M25 · NUM-05: a percentage of the first waist only when it is above 0
+    // (PEAK and LOWEST's own rule): 0 first gave "+Infinity%" / "NaN%", a
+    // negative one a meaningless figure. Otherwise "--", as with one value.
+    final hasWaistTrend = waistValues.length >= 2 && waistValues.first > 0;
+    final waistTrend  = hasWaistTrend
         ? ((waistValues.last - waistValues.first) / waistValues.first * 100)
         : 0.0;
 
@@ -1169,8 +1535,10 @@ class _MeasurementsTab extends StatelessWidget {
               children: [
                 Padding(
                   padding: const EdgeInsets.all(16),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  // UX-14: a Wrap, as the Weight tab's headers.
+                  child: SpreadWrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 12, runSpacing: 4,
                     children: [
                       const Text('Body Progress',
                         style: TextStyle(color: _C.onSurface, fontSize: 16,
@@ -1198,26 +1566,35 @@ class _MeasurementsTab extends StatelessWidget {
                     Icon(Icons.straighten_outlined,
                       color: m.$4 ? _C.primary : _C.onSurfaceVar, size: 18),
                     const SizedBox(width: 12),
+                    // UX-14: the name and its value share a Wrap, so a large
+                    // value goes under the name instead of off the card.
                     Expanded(
-                      child: Text(m.$1,
-                        style: TextStyle(
-                          color: m.$4 ? _C.primary : _C.onSurface,
-                          fontSize: 15,
-                          fontWeight: m.$4 ? FontWeight.w700 : FontWeight.w400,
-                        )),
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        spacing: 12,
+                        children: [
+                          Text(m.$1,
+                            style: TextStyle(
+                              color: m.$4 ? _C.primary : _C.onSurface,
+                              fontSize: 15,
+                              fontWeight: m.$4 ? FontWeight.w700 : FontWeight.w400,
+                            )),
+                          Text(m.$2,
+                            style: TextStyle(
+                              color: m.$4 ? _C.primary : _C.onSurface,
+                              fontSize: 15, fontWeight: FontWeight.w700)),
+                        ]),
                     ),
-                    Text(m.$2,
-                      style: TextStyle(
-                        color: m.$4 ? _C.primary : _C.onSurface,
-                        fontSize: 15, fontWeight: FontWeight.w700)),
                   ]),
                 )),
                 Padding(
                   padding: const EdgeInsets.all(16),
                   child: GestureDetector(
                     onTap: onLog,
+                    // UX-14: at least 48 dp, growing when its label wraps.
                     child: Container(
-                      height: 48,
+                      constraints: const BoxConstraints(minHeight: 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(12),
                         gradient: const LinearGradient(
@@ -1232,9 +1609,10 @@ class _MeasurementsTab extends StatelessWidget {
                         children: [
                           Icon(Icons.add, color: Colors.white, size: 18),
                           SizedBox(width: 8),
-                          Text('Log Measurement',
+                          Flexible(child: Text('Log Measurement',
+                            textAlign: TextAlign.center,
                             style: TextStyle(color: Colors.white, fontSize: 14,
-                              fontWeight: FontWeight.w700)),
+                              fontWeight: FontWeight.w700))),
                         ],
                       ),
                     ),
@@ -1266,9 +1644,10 @@ class _MeasurementsTab extends StatelessWidget {
           ),
           const SizedBox(height: 24),
 
-          // Waist progress chart
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          // Waist progress chart (UX-14: a Wrap, as the other headers)
+          SpreadWrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12, runSpacing: 4,
             children: [
               const Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1313,10 +1692,10 @@ class _MeasurementsTab extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: _waistChartLabels(history),
-                    ),
+                    _ChartDateLabels(
+                      labels: _waistChartLabels(history),
+                      style: const TextStyle(color: _C.outline, fontSize: 9,
+                        fontWeight: FontWeight.w600, letterSpacing: 0.5)),
                     const SizedBox(height: 4),
                   ],
                 ),
@@ -1337,7 +1716,7 @@ class _MeasurementsTab extends StatelessWidget {
             const SizedBox(width: 12),
             Expanded(child: _StatCard(
               label: 'TREND',
-              value: waistValues.length >= 2
+              value: hasWaistTrend
                 ? '${waistTrend >= 0 ? '+' : ''}${waistTrend.toStringAsFixed(1)}%'
                 : '--',
               unit: '', color: waistTrend <= 0 ? _C.tertiary : _C.error)),
@@ -1357,13 +1736,13 @@ class _MeasurementsTab extends StatelessWidget {
             latestUrl: latestUnopened || latestMissing
                 ? null
                 : latestGalleryUrl ?? frontPhotoUrl,
-            firstNote: frontUnopened ? _couldntOpen : null,
+            firstNote: frontUnopened ? progressPhotoCouldntOpenMessage : null,
             latestNote: latestUnopened
-                ? _couldntOpen
+                ? progressPhotoCouldntOpenMessage
                 : latestMissing
                     ? progressPhotoMissingMessage
                     : null,
-            history: history,
+            latestLabel: _latestLabel(),
           ),
           const SizedBox(height: 16),
 
@@ -1380,32 +1759,41 @@ class _MeasurementsTab extends StatelessWidget {
 }
 
 // ── Photos Tab ────────────────────────────────────────────────────────────────
-int _calcPhotoStreak(List<Map<String, dynamic>> logs) {
-  final days = <String>{};
-  for (final log in logs) {
-    final raw = (log['logged_at'] ?? log['created_at']) as String?;
-    if (raw == null) continue;
-    final d = DateTime.tryParse(raw)?.toLocal();
-    if (d == null) continue;
-    days.add('${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}');
-  }
+/// The local calendar day a photo was logged on (`logged_at`, else
+/// `created_at`); null when neither reads.
+DateTime? _photoDay(Map<String, dynamic> log) {
+  final raw = (log['logged_at'] ?? log['created_at']) as String?;
+  final d = raw == null ? null : DateTime.tryParse(raw)?.toLocal();
+  return d == null ? null : DateTime(d.year, d.month, d.day);
+}
+
+/// The days in a row, ending today, with a photo logged. Visible for testing.
+///
+/// M17 · CN-6 · a day back was `subtract(Duration(days: 1))`: 24 hours, and
+/// around a clock change a local day is 23 or 25, so a day was skipped (the
+/// streak broke) or counted twice. The step is now a calendar day. As before,
+/// today must have a photo for the streak to be more than 0.
+int photoStreakDays(Iterable<Map<String, dynamic>> logs, {DateTime? now}) {
+  final days = logs.map(_photoDay).whereType<DateTime>().toSet();
   if (days.isEmpty) return 0;
-  int streak = 0;
-  var day = DateTime.now().toLocal();
-  while (true) {
-    final key = '${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
-    if (!days.contains(key)) break;
+  final today = (now ?? DateTime.now()).toLocal();
+  var streak = 0;
+  while (days.contains(
+      DateTime(today.year, today.month, today.day - streak))) {
     streak++;
-    day = day.subtract(const Duration(days: 1));
   }
   return streak;
 }
 
-/// A photo that was logged and whose file is no longer stored.
+/// A photo that was logged and whose file is no longer stored; and (M22 ·
+/// E-01) a logged row that is not one of this app's gallery uploads, whose
+/// own photo the app does not open. The wording for that second case is an
+/// owner item (FIX_REVIEW_E01 P2-1).
 const progressPhotoMissingMessage = 'This photo is no longer available.';
 
-/// There is a photo; it could not be opened.
-const _couldntOpen = "Couldn't open";
+/// There is a photo; it could not be opened. Shared with the coach's client
+/// page (M24 · M23-NU-FU-1: it was a copy there), so the two say the same.
+const progressPhotoCouldntOpenMessage = "Couldn't open";
 
 class _PhotosTab extends StatelessWidget {
   final String? frontUrl, sideUrl, backUrl;
@@ -1418,9 +1806,10 @@ class _PhotosTab extends StatelessWidget {
   final VoidCallback onRefresh;
   final VoidCallback onAddPhoto;
   final void Function(String side) onSetBaseline;
+  final int photoStreak;
   const _PhotosTab({
     this.frontUrl, this.sideUrl, this.backUrl,
-    required this.photoLogs, required this.galleryUrls,
+    required this.photoLogs, required this.photoStreak, required this.galleryUrls,
     required this.unopened, required this.missing, required this.photoError,
     required this.reopening, required this.onReopen,
     required this.onRefresh, required this.onAddPhoto,
@@ -1440,7 +1829,7 @@ class _PhotosTab extends StatelessWidget {
     );
     return url == null && unopened.contains(side)
         ? _unopenedSemantics(side, label, slot)
-        : slot;
+        : _slotButton(slot);
   }
 
   /// Large text: photo on the left, its words beside it, where they can wrap
@@ -1459,7 +1848,7 @@ class _PhotosTab extends StatelessWidget {
           children: [
             _baselineLabel(label, url),
             if (isUnopened)
-              const Text(_couldntOpen,
+              const Text(progressPhotoCouldntOpenMessage,
                   style: TextStyle(color: _C.onSurfaceVar, fontSize: 11))
             else if (url == null)
               const Text('Add',
@@ -1467,8 +1856,13 @@ class _PhotosTab extends StatelessWidget {
           ])),
       ]),
     );
-    return isUnopened ? _unopenedSemantics(side, label, slot) : slot;
+    return isUnopened ? _unopenedSemantics(side, label, slot) : _slotButton(slot);
   }
+
+  /// M19 · NP-11: an empty or set slot is a button too (it read as its words
+  /// only); the "couldn't open" one already was ([_unopenedSemantics]).
+  Widget _slotButton(Widget slot) =>
+      MergeSemantics(child: Semantics(button: true, child: slot));
 
   Widget _unopenedSemantics(String side, String label, Widget slot) => Semantics(
     container: true,
@@ -1526,7 +1920,7 @@ class _PhotosTab extends StatelessWidget {
       const Icon(Icons.broken_image_outlined, color: _C.outline, size: 24),
       if (words) ...const [
         SizedBox(height: 4),
-        Text(_couldntOpen, textAlign: TextAlign.center,
+        Text(progressPhotoCouldntOpenMessage, textAlign: TextAlign.center,
             style: TextStyle(color: _C.onSurfaceVar, fontSize: 11)),
       ],
     ],
@@ -1614,7 +2008,7 @@ class _PhotosTab extends StatelessWidget {
                       const Text('STREAK',
                         style: TextStyle(color: _C.outline, fontSize: 10,
                           fontWeight: FontWeight.w600, letterSpacing: 2)),
-                      Text(_calcPhotoStreak(photoLogs).toString(),
+                      Text(photoStreak.toString(),
                         style: const TextStyle(color: _C.tertiary, fontSize: 40,
                           fontWeight: FontWeight.w800, height: 1)),
                       const Text('Days Consistent',
@@ -1625,9 +2019,10 @@ class _PhotosTab extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 12),
-              // Add photo card
+              // Add photo card (M19 · NP-11: a button)
               Expanded(
-                child: GestureDetector(
+                child: MergeSemantics(child: Semantics(button: true,
+                  child: GestureDetector(
                   onTap: onAddPhoto,
                   child: Container(
                     padding: const EdgeInsets.all(20),
@@ -1651,7 +2046,7 @@ class _PhotosTab extends StatelessWidget {
                       ],
                     ),
                   ),
-                ),
+                ))),
               ),
             ],
           ),
@@ -1663,9 +2058,6 @@ class _PhotosTab extends StatelessWidget {
             galleryUrls: galleryUrls,
             unopened: unopened,
             missing: missing,
-            frontUrl: frontUrl,
-            sideUrl: sideUrl,
-            backUrl: backUrl,
           ),
         ],
       ),
@@ -1720,16 +2112,53 @@ mixin _OwnedSheet<T extends StatefulWidget> on State<T> {
   }
 }
 
+/// M25 · NUM-05: [row] with each measurement a finite number (double) or
+/// null; one that is not is recorded as `body_measurements.<column> <id>`.
+Map<String, dynamic> _finiteMeasurementsOf(Map<String, dynamic> row) => {
+      ...row,
+      for (final key in _measurementColumns)
+        if (row[key] != null)
+          key: finiteNumberOrNull(row[key], 'body_measurements.$key ${row['id']}'),
+    };
+
+const _measurementColumns = [
+  'chest_cm', 'waist_cm', 'hips_cm', 'arms_cm', 'thighs_cm'
+];
+
+/// M18 · NP-9 · the newest of [history] (oldest first), with each
+/// measurement it leaves out taken from the newest row that has it. Null
+/// when nothing is logged.
+@visibleForTesting
+Map<String, dynamic>? latestKnownMeasurements(
+    List<Map<String, dynamic>> history) {
+  if (history.isEmpty) return null;
+  final latest = Map<String, dynamic>.of(history.last);
+  for (final key in const [
+    'chest_cm', 'waist_cm', 'hips_cm', 'arms_cm', 'thighs_cm'
+  ]) {
+    if (latest[key] != null) continue;
+    for (final row in history.reversed) {
+      if (row[key] != null) {
+        latest[key] = row[key];
+        break;
+      }
+    }
+  }
+  return latest;
+}
+
 // ── Log Measurement Bottom Sheet ─────────────────────────────────────────────
 class LogMeasurementSheet extends StatefulWidget {
   final Map<String, dynamic>? initial;
   final VoidCallback? onSaved;
   /// The member whose sheet this is.
   final String? owner;
+  /// M27 · D-02: the screen that opened it, which [onSaved] reads again.
+  final Object? page;
   @visibleForTesting
   final ProgressRowWriter? writeRow;
   const LogMeasurementSheet({super.key, this.initial, this.onSaved, this.owner,
-    this.writeRow});
+    this.page, this.writeRow});
 
   @override
   State<LogMeasurementSheet> createState() => LogMeasurementSheetState();
@@ -1779,17 +2208,58 @@ class LogMeasurementSheetState extends State<LogMeasurementSheet>
     super.dispose();
   }
 
+  /// The values typed, by column, or why one of them cannot be saved.
+  ///
+  /// M15: each field was read with `double.tryParse` and an unreadable one
+  /// ("85,5" from a comma-decimal keyboard, "abc") silently dropped, while the
+  /// row was still inserted — with only `logged_at` when nothing was readable,
+  /// and that empty row became the "latest" and blanked Body Progress. 0 and
+  /// negatives were stored as lengths. A field typed in is now read
+  /// ([parseDecimalInput]) and must be more than 0, or nothing is saved and
+  /// the field is named. Nothing typed is rewritten.
+  ({Map<String, double> values, String? problem}) _read() {
+    final values = <String, double>{};
+    for (final f in _fields) {
+      final text = _ctrls[f.$2]!.text.trim();
+      if (text.isEmpty) continue;
+      final what = f.$1.toLowerCase();
+      // M18 · CL-5: one decimal, as the column (numeric(5,1)) keeps: "82.25"
+      // was stored as 82.3, and "9999.95" overflowed as a "connection" error.
+      final problem = numberInputProblem(text, what: what, maxDecimals: 1);
+      if (problem != null) return (values: values, problem: problem);
+      final v = parseDecimalInput(text, maxDecimals: 1)!;
+      if (v <= 0) {
+        return (
+          values: values,
+          problem: 'Check the $what: "$text" is not a measurement. '
+              'Enter a length above 0 cm, or leave it empty.',
+        );
+      }
+      values[f.$2] = v;
+    }
+    return (values: values, problem: null);
+  }
+
   Future<void> _save() async {
     if (_saving || !stillOwner('measurement')) return;
+    final read = _read();
+    if (read.problem != null) {
+      setState(() => _error = read.problem);
+      return;
+    }
+    // Independent review (mission 15): with every field blank the row held
+    // only logged_at; it became the "latest" measurement, blanked Body
+    // Progress, and awarded check-in points.
+    if (read.values.isEmpty) {
+      setState(() => _error = 'Enter at least one measurement.');
+      return;
+    }
     setState(() { _saving = true; _error = null; });
     try {
       final data = <String, dynamic>{
         'logged_at': DateTime.now().toUtc().toIso8601String(),
+        ...read.values,
       };
-      for (final f in _fields) {
-        final v = double.tryParse(_ctrls[f.$2]!.text.trim());
-        if (v != null) data[f.$2] = v;
-      }
       await (widget.writeRow ?? _insertFor(owner))('body_measurements', data);
     } catch (e, s) {
       reportError('LogMeasurementSheet._save', e, s);
@@ -1804,6 +2274,11 @@ class LogMeasurementSheetState extends State<LogMeasurementSheet>
     } catch (e, s) {
       reportError('LogMeasurementSheet._save.points', e, s);
     }
+    // M27 · D-02: the other copies of the screen read again. The screen
+    // that opened this sheet reads by itself only through [onSaved], below,
+    // while the sheet is open; once it is gone, that screen hears this too.
+    sayLanded(LandedData.progress, owner,
+        from: mounted && isOwner ? widget.page : null);
     if (mounted && stillOwner('measurement refresh')) {
       Navigator.pop(context);
       widget.onSaved?.call();
@@ -1813,7 +2288,10 @@ class LogMeasurementSheetState extends State<LogMeasurementSheet>
   @override
   Widget build(BuildContext context) {
     if (!isOwner) return const SizedBox.shrink();
-    final bottom = MediaQuery.of(context).padding.bottom;
+    // CN-1: above the keyboard, as every other sheet with a text field: the
+    // sheet ignored it, and the keyboard covered the lower fields and Save.
+    final bottom = MediaQuery.of(context).padding.bottom +
+        MediaQuery.viewInsetsOf(context).bottom;
     return Container(
       padding: EdgeInsets.fromLTRB(20, 0, 20, bottom + 20),
       decoration: const BoxDecoration(
@@ -1832,9 +2310,10 @@ class LogMeasurementSheetState extends State<LogMeasurementSheet>
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Log Measurements',
+                // UX-14: the title wraps beside Close.
+                const Expanded(child: Text('Log Measurements',
                   style: TextStyle(color: _C.onSurface, fontSize: 22,
-                    fontWeight: FontWeight.w700)),
+                    fontWeight: FontWeight.w700))),
                 // F-22: "Close" is the design package's own word (declared on
                 // its sheet frames), so naming this invents nothing. It was an
                 // icon-only control reporting no name at all.
@@ -1865,10 +2344,12 @@ class LogMeasurementSheetState extends State<LogMeasurementSheet>
                 const SizedBox(width: 12),
                 SizedBox(width: 80, child: Text(f.$1,
                   style: const TextStyle(color: _C.onSurface, fontSize: 15))),
+                // M17 · UX-55: named by the word beside it — by its unit
+                // alone, a typed figure was announced as "82, cm".
                 Expanded(
-                  child: TextField(
+                  child: MergeSemantics(child: Semantics(label: f.$1, child: TextField(
                     controller: _ctrls[f.$2],
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    keyboardType: decimalKeyboard,
                     style: const TextStyle(color: _C.onSurface, fontSize: 15),
                     decoration: InputDecoration(
                       suffixText: 'cm',
@@ -1880,7 +2361,7 @@ class LogMeasurementSheetState extends State<LogMeasurementSheet>
                         borderRadius: BorderRadius.circular(10),
                         borderSide: BorderSide.none),
                     ),
-                  ),
+                  ))),
                 ),
               ]),
             )),
@@ -1889,7 +2370,10 @@ class LogMeasurementSheetState extends State<LogMeasurementSheet>
             GestureDetector(
               onTap: _saving ? null : _save,
               child: Container(
-                height: 56,
+                // M17 · UX-51: at least 56 high, and taller when the label
+                // wraps at large text (a fixed 56 cut it off from 2x).
+                constraints: const BoxConstraints(minHeight: 56),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(999),
                   gradient: const LinearGradient(
@@ -1904,6 +2388,7 @@ class LogMeasurementSheetState extends State<LogMeasurementSheet>
                   ? const SizedBox(width: 20, height: 20,
                       child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                   : const Text('Save Measurements',
+                      textAlign: TextAlign.center,
                       style: TextStyle(color: Colors.white, fontSize: 15,
                         fontWeight: FontWeight.w700, letterSpacing: 1)),
               ),
@@ -1954,10 +2439,12 @@ class LogWeightSheet extends StatefulWidget {
   final VoidCallback? onSaved;
   /// The member whose sheet this is.
   final String? owner;
+  /// M27 · D-02: the screen that opened it, which [onSaved] reads again.
+  final Object? page;
   @visibleForTesting
   final ProgressRowWriter? writeRow;
   const LogWeightSheet({super.key, this.initialKg = 80.0, this.onSaved,
-    this.owner, this.writeRow});
+    this.owner, this.page, this.writeRow});
 
   @override
   State<LogWeightSheet> createState() => LogWeightSheetState();
@@ -1994,14 +2481,51 @@ class LogWeightSheetState extends State<LogWeightSheet> with _OwnedSheet {
     super.dispose();
   }
 
+  /// The ruler's own ends: it is always kg, and only these can be chosen on it.
+  static const _rulerMinKg = 30.0;
+  static const _rulerMaxKg = 250.0;
+
   Future<void> _save() async {
     if (_saving || !stillOwner('weight')) return;
+    // M15: the sheet opens at the member's current weight, which is 0 for a
+    // member with none yet, below the ruler's minimum; Save stored 0.0 kg as a
+    // weigh-in. Only a weight the ruler can show is saved.
+    // M19 · RS-N4: the figure drawn (and stored, NP-7) is what is checked:
+    // 250.04 drawn "250.0" was refused "between 30 and 250 kg".
+    final drawnKg = double.parse(_weight.toStringAsFixed(1));
+    if (drawnKg < _rulerMinKg || drawnKg > _rulerMaxKg) {
+      setState(() => _error = 'Move the ruler to your weight, between '
+          '${_rulerMinKg.toStringAsFixed(0)} and ${_rulerMaxKg.toStringAsFixed(0)} kg, '
+          'then save.');
+      return;
+    }
     setState(() { _saving = true; _error = null; });
     try {
-      final kg = _isLbs ? _weight / 2.20462 : _weight;
+      // The ruler holds kilograms; LBS only changes the number drawn
+      // (`_weight * 2.20462`). Dividing again here stored 80 kg shown as
+      // 176.4 lbs as 36.3 kg (mission 15, lead review; present at cb3b883).
+      //
+      // M18 · NP-7: what is stored is the figure shown (one decimal, in the
+      // unit shown). The ruler rests between ticks (a drag, or a stored 80.09
+      // it opened on) and "80.1" was stored as 80.09; in LBS the lbs figure
+      // shown is stored: the one-decimal kg when it shows as the same lbs
+      // figure (80 kg stays 80), else that lbs figure converted back at the
+      // column's two decimals (numeric(5,2)).
+      // Review F2: "shown" is the figure as drawn (`toStringAsFixed(1)`),
+      // which rounds some halves down (80.05 draws "80.0"); `round()` did not.
+      double drawn(double v) => double.parse(v.toStringAsFixed(1));
+      final shownKg = drawn(_weight);
+      final shownLbs = drawn(_weight * 2.20462);
+      final kg = !_isLbs || drawn(shownKg * 2.20462) == shownLbs
+          ? shownKg
+          : (shownLbs / 2.20462 * 100).round() / 100;
       await (widget.writeRow ?? _insertFor(owner))('weight_logs', {
         'weight_kg': kg,
-        'note': _noteCtrl.text.trim().isEmpty ? null : _noteCtrl.text.trim(),
+        // M21 · E-03: a note the member removed ("Remove Note") is not
+        // saved; the field only hid it, and the coach reads weigh-in notes.
+        'note': !_showNote || _noteCtrl.text.trim().isEmpty
+            ? null
+            : _noteCtrl.text.trim(),
         'logged_at': DateTime.now().toUtc().toIso8601String(),
       });
     } catch (e, s) {
@@ -2009,6 +2533,9 @@ class LogWeightSheetState extends State<LogWeightSheet> with _OwnedSheet {
       if (mounted && stillOwner('weight')) setState(() { _saving = false; _error = progressSaveFailedMessage; });
       return;
     }
+    // M27 · D-02: as after a measurement (LogMeasurementSheetState._save).
+    sayLanded(LandedData.progress, owner,
+        from: mounted && isOwner ? widget.page : null);
     if (mounted && stillOwner('weight refresh')) {
       Navigator.pop(context);
       widget.onSaved?.call();
@@ -2018,14 +2545,18 @@ class LogWeightSheetState extends State<LogWeightSheet> with _OwnedSheet {
   @override
   Widget build(BuildContext context) {
     if (!isOwner) return const SizedBox.shrink();
-    final bottom = MediaQuery.of(context).padding.bottom;
+    // CN-1: above the keyboard, as every other sheet with a text field: the
+    // sheet ignored it, and the keyboard covered the lower fields and Save.
+    final bottom = MediaQuery.of(context).padding.bottom +
+        MediaQuery.viewInsetsOf(context).bottom;
     return Container(
       padding: EdgeInsets.fromLTRB(20, 0, 20, bottom + 20),
       decoration: const BoxDecoration(
         color: Color(0xFF1C1B1C),
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      child: Column(
+      // CN-1: scrolls when the keyboard (the note) leaves too little room.
+      child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
 
@@ -2043,9 +2574,12 @@ class LogWeightSheetState extends State<LogWeightSheet> with _OwnedSheet {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('Log Weight',
-                style: TextStyle(color: _C.onSurface, fontSize: 22,
-                  fontWeight: FontWeight.w700)),
+              // QAX-UI (Mission 17): the title takes what the close button
+              // leaves, and wraps there at large text.
+              const Expanded(
+                child: Text('Log Weight',
+                  style: TextStyle(color: _C.onSurface, fontSize: 22,
+                    fontWeight: FontWeight.w700))),
               Semantics(
                 button: true,
                 label: 'Close',
@@ -2070,9 +2604,14 @@ class LogWeightSheetState extends State<LogWeightSheet> with _OwnedSheet {
           ),
           const SizedBox(height: 20),
 
-          // Date + unit toggle
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          // Date + unit toggle. QAX-UI-01 (Mission 17): a spaceBetween Row of
+          // two pills overflowed every phone up to 414 dp, and a release build
+          // clipped the toggle. The two share a row, apart, when they fit;
+          // otherwise the toggle goes under the date, and the date wraps.
+          SpreadWrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 12,
             children: [
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -2080,13 +2619,14 @@ class LogWeightSheetState extends State<LogWeightSheet> with _OwnedSheet {
                   color: _C.surfaceContainerHigh,
                   borderRadius: BorderRadius.circular(999),
                 ),
-                child: Row(children: [
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
                   const Icon(Icons.calendar_today_outlined,
                     color: _C.onSurfaceVar, size: 16),
                   const SizedBox(width: 8),
-                  Text('Today, ${_monthShort(DateTime.now().month)} ${DateTime.now().day}',
-                    style: const TextStyle(color: _C.onSurface, fontSize: 14,
-                      fontWeight: FontWeight.w500)),
+                  Flexible(
+                    child: Text('Today, ${_monthShort(DateTime.now().month)} ${DateTime.now().day}',
+                      style: const TextStyle(color: _C.onSurface, fontSize: 14,
+                        fontWeight: FontWeight.w500))),
                 ]),
               ),
               Container(
@@ -2095,9 +2635,12 @@ class LogWeightSheetState extends State<LogWeightSheet> with _OwnedSheet {
                   color: _C.surfaceContainerHigh,
                   borderRadius: BorderRadius.circular(999),
                 ),
-                child: Row(children: ['LBS', 'KG'].map((u) {
+                child: Row(mainAxisSize: MainAxisSize.min,
+                    children: ['LBS', 'KG'].map((u) {
                   final active = (_isLbs && u == 'LBS') || (!_isLbs && u == 'KG');
-                  return GestureDetector(
+                  // M18 · NP-11: a button that says which unit is in use.
+                  return MergeSemantics(child: Semantics(button: true,
+                    selected: active, child: GestureDetector(
                     onTap: () => setState(() => _isLbs = u == 'LBS'),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 200),
@@ -2114,54 +2657,54 @@ class LogWeightSheetState extends State<LogWeightSheet> with _OwnedSheet {
                           fontWeight: FontWeight.w700,
                         )),
                     ),
-                  );
+                  )));
                 }).toList()),
               ),
             ],
           ),
           const SizedBox(height: 32),
 
-          // Weight display
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              Text((_isLbs ? _weight * 2.20462 : _weight).toStringAsFixed(1),
-                style: const TextStyle(color: _C.onSurface, fontSize: 52,
-                  fontWeight: FontWeight.w800, letterSpacing: -2)),
-              const SizedBox(width: 6),
-              Text(_isLbs ? 'lbs' : 'kg',
-                style: const TextStyle(color: _C.outline, fontSize: 20,
-                  fontWeight: FontWeight.w600)),
-            ],
-          ),
+          // Weight display. QAX-UI (Mission 17): on one baseline, as before,
+          // when the figure and its unit measure as fitting; otherwise the
+          // unit goes under the figure and the figure may wrap. Never shrunk
+          // (its size at large text is OD-M17-12).
+          _FigureWithUnit(
+            figure: (_isLbs ? _weight * 2.20462 : _weight).toStringAsFixed(1),
+            unit: _isLbs ? 'lbs' : 'kg',
+            figureStyle: _weightFigureStyle),
           const SizedBox(height: 16),
 
-          // Ruler slider (always kg internally, 30–250 kg)
+          // Ruler slider (always kg internally, 30–250 kg). As tall as its
+          // ticks and their labels at this text size (QAX-UI-02).
           SizedBox(
-            height: 64,
+            height: _RulerSlider.heightFor(context),
             child: _RulerSlider(
               value: _weight,
-              min: 30,
-              max: 250,
+              min: _rulerMinKg,
+              max: _rulerMaxKg,
               onChanged: (v) => setState(() => _weight = v),
+              // M26 · W4 · M26-TRI-03: what a screen reader says for a
+              // weight: the figure and unit drawn above, as drawn.
+              say: (kg) =>
+                  '${(_isLbs ? kg * 2.20462 : kg).toStringAsFixed(1)} '
+                  '${_isLbs ? 'lbs' : 'kg'}',
             ),
           ),
           const SizedBox(height: 8),
 
-          // Add note
-          GestureDetector(
+          // Add note (M19 · NP-11: a button)
+          MergeSemantics(child: Semantics(button: true, child: GestureDetector(
             onTap: () => setState(() => _showNote = !_showNote),
             child: Row(children: [
               Icon(_showNote ? Icons.remove_circle_outline : Icons.add_circle_outline,
                 color: _C.onSurfaceVar, size: 20),
               const SizedBox(width: 8),
-              Text(_showNote ? 'Remove Note' : 'Add Note',
-                style: const TextStyle(color: _C.onSurfaceVar, fontSize: 14,
-                  fontWeight: FontWeight.w500)),
+              Flexible(
+                child: Text(_showNote ? 'Remove Note' : 'Add Note',
+                  style: const TextStyle(color: _C.onSurfaceVar, fontSize: 14,
+                    fontWeight: FontWeight.w500))),
             ]),
-          ),
+          ))),
           if (_showNote) ...[
             const SizedBox(height: 12),
             TextField(
@@ -2187,7 +2730,9 @@ class LogWeightSheetState extends State<LogWeightSheet> with _OwnedSheet {
           GestureDetector(
             onTap: _saving ? null : _save,
             child: Container(
-              height: 56,
+              // At least 56, and taller when its words wrap (QAX-UI).
+              constraints: const BoxConstraints(minHeight: 56),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(999),
                 gradient: const LinearGradient(
@@ -2208,15 +2753,17 @@ class LogWeightSheetState extends State<LogWeightSheet> with _OwnedSheet {
                     children: [
                       Icon(Icons.check_circle_outline, color: Colors.white, size: 20),
                       SizedBox(width: 8),
-                      Text('Save Entry',
-                        style: TextStyle(color: Colors.white, fontSize: 15,
-                          fontWeight: FontWeight.w700, letterSpacing: 1)),
+                      Flexible(
+                        child: Text('Save Entry',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.white, fontSize: 15,
+                            fontWeight: FontWeight.w700, letterSpacing: 1))),
                     ],
                   ),
             ),
           ),
         ],
-      ),
+      )),
     );
   }
 }
@@ -2329,11 +2876,9 @@ class _ProgressGallery extends StatefulWidget {
   final List<Map<String, dynamic>> photoLogs;
   final Map<String, String> galleryUrls;
   final Set<String> unopened, missing;
-  final String? frontUrl, sideUrl, backUrl;
   const _ProgressGallery({
     required this.photoLogs, required this.galleryUrls,
     required this.unopened, required this.missing,
-    this.frontUrl, this.sideUrl, this.backUrl,
   });
   @override
   State<_ProgressGallery> createState() => _ProgressGalleryState();
@@ -2347,25 +2892,26 @@ class _ProgressGalleryState extends State<_ProgressGallery> {
       ? widget.photoLogs
       : widget.photoLogs.where((l) => (l['side'] as String? ?? '') == _side).toList();
 
-  String? _urlFor(Map<String, dynamic> log) {
-    final side = log['side'] as String? ?? '';
-    final path = log['storage_path'] as String?;
-    if (path == null) {
-      return side == 'front' ? widget.frontUrl : side == 'side' ? widget.sideUrl : widget.backUrl;
-    }
-    // A gallery photo is itself or nothing: the back baseline in its place is
-    // another photo under this one's date.
-    if (path.contains('gallery_')) return widget.galleryUrls[path];
-    return widget.galleryUrls[path] ??
-        (side == 'front' ? widget.frontUrl : side == 'side' ? widget.sideUrl : widget.backUrl);
-  }
+  /// M22 · E-01: every row is its own photo or nothing. A row that is not
+  /// one of this app's gallery uploads (no `gallery_` in its path, or no path:
+  /// the QA seed, older app versions) was drawn with the member's CURRENT
+  /// baseline for its side — another day's photo, or one replaced since,
+  /// under this row's date. Only gallery uploads are opened (`_loadData`), so
+  /// such a row has no photo of its own to show, and says so.
+  String? _urlFor(Map<String, dynamic> log) =>
+      widget.galleryUrls[log['storage_path']];
 
   bool _unopened(Map<String, dynamic> log) =>
-      widget.unopened.contains(log['storage_path'] ?? log['side']) ||
-      (_urlFor(log) == null && widget.unopened.contains(log['side']));
+      widget.unopened.contains(log['storage_path']);
 
-  bool _missing(Map<String, dynamic> log) =>
-      widget.missing.contains(log['storage_path']);
+  /// Logged, and its photo cannot be shown: its file is gone, or it is not a
+  /// gallery upload (E-01). Nothing is deleted.
+  bool _missing(Map<String, dynamic> log) {
+    final path = log['storage_path'] as String?;
+    return path == null ||
+        !path.contains('gallery_') ||
+        widget.missing.contains(path);
+  }
 
   String _dateOf(Map<String, dynamic> log) {
     final raw = (log['logged_at'] ?? log['created_at']) as String?;
@@ -2391,8 +2937,9 @@ class _ProgressGalleryState extends State<_ProgressGallery> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('Progress Gallery',
-                style: TextStyle(color: _C.onSurface, fontSize: 20, fontWeight: FontWeight.w700)),
+            // UX-14: the title wraps beside its two controls.
+            const Expanded(child: Text('Progress Gallery',
+                style: TextStyle(color: _C.onSurface, fontSize: 20, fontWeight: FontWeight.w700))),
             Row(children: [
               PopupMenuButton<String>(
                 color: _C.surfaceContainer,
@@ -2402,13 +2949,15 @@ class _ProgressGalleryState extends State<_ProgressGallery> {
                   for (final s in const ['all', 'front', 'side', 'back'])
                     PopupMenuItem(
                       value: s,
-                      child: Row(children: [
+                      // M25 · EA-I4-08: the side in force was drawn (a check)
+                      // and not announced; flags only, the name is the text.
+                      child: Semantics(selected: _side == s, child: Row(children: [
                         Icon(_side == s ? Icons.check : Icons.circle_outlined,
                             size: 16, color: _side == s ? _C.primary : _C.outline),
                         const SizedBox(width: 8),
                         Text(s == 'all' ? 'All photos' : '${s[0].toUpperCase()}${s.substring(1)}',
                             style: const TextStyle(color: _C.onSurface)),
-                      ]),
+                      ])),
                     ),
                 ],
                 child: Icon(Icons.filter_list,
@@ -2469,16 +3018,24 @@ class _ProgressGalleryState extends State<_ProgressGallery> {
                 child: Row(children: [
                   SizedBox(
                     width: 84, height: 84,
+                    // M25 · FIX4 · M25-A11Y-08: a photo that could not be
+                    // opened (its image failed, or it could not be signed) is
+                    // said, in the existing words, not only drawn as an icon.
+                    // A photo that is gone says so in its visible line below.
                     child: url != null
                         ? Image.network(url, fit: BoxFit.cover,
                             errorBuilder: (_, __, ___) => Container(color: _C.surfaceContainer,
-                                child: const Icon(Icons.image_outlined, color: _C.outline)))
+                                child: const Icon(Icons.image_outlined, color: _C.outline,
+                                    semanticLabel: progressPhotoCouldntOpenMessage)))
                         : Container(color: _C.surfaceContainer,
                             child: Icon(
                                 _unopened(rows[i]) || _missing(rows[i])
                                     ? Icons.broken_image_outlined
                                     : Icons.image_outlined,
-                                color: _C.outline)),
+                                color: _C.outline,
+                                semanticLabel: _unopened(rows[i])
+                                    ? progressPhotoCouldntOpenMessage
+                                    : null)),
                   ),
                   const SizedBox(width: 14),
                   Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -2523,14 +3080,17 @@ class _GalleryCard extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
+          // M25 · FIX4 · M25-A11Y-08: "couldn't open" is said, not only drawn.
           url != null
             ? Image.network(url!, fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => Container(color: _C.surfaceContainer,
-                  child: const Icon(Icons.broken_image_outlined, color: _C.outline, size: 32)))
+                  child: const Icon(Icons.broken_image_outlined, color: _C.outline, size: 32,
+                      semanticLabel: progressPhotoCouldntOpenMessage)))
             : Container(color: _C.surfaceContainer,
                 child: Icon(
                     unopened ? Icons.broken_image_outlined : Icons.photo_outlined,
-                    color: _C.outline, size: 32)),
+                    color: _C.outline, size: 32,
+                    semanticLabel: unopened ? progressPhotoCouldntOpenMessage : null)),
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
@@ -2566,26 +3126,18 @@ class _VisualComparison extends StatelessWidget {
   final String? latestUrl;
   /// Why a photo that exists is not shown; null when there is none.
   final String? firstNote, latestNote;
-  final List<Map<String, dynamic>> history;
+  /// Under the latest photo ([_MeasurementsTab._latestLabel]).
+  final String latestLabel;
   const _VisualComparison({this.firstUrl, this.latestUrl,
     this.firstNote, this.latestNote,
-    required this.history});
-
-  String _firstDate() {
-    if (history.isEmpty) return 'Start';
-    final raw = history.first['logged_at'] as String?;
-    if (raw == null) return 'Start';
-    final d = DateTime.tryParse(raw)?.toLocal();
-    if (d == null) return 'Start';
-    return '${_monthShort(d.month)} ${d.year}';
-  }
+    required this.latestLabel});
 
   Widget _photoCard(String? url, String label, bool isLatest, String? note) {
     final borderColor = isLatest ? _C.primary : Colors.white.withValues(alpha: 0.1);
     Widget image;
     if (url != null) {
       image = Image.network(url, fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _placeholder(_couldntOpen));
+        errorBuilder: (_, __, ___) => _placeholder(progressPhotoCouldntOpenMessage));
     } else {
       image = _placeholder(note);
     }
@@ -2617,7 +3169,7 @@ class _VisualComparison extends StatelessWidget {
                 borderRadius: BorderRadius.circular(6),
                 border: Border.all(color: _C.primary.withValues(alpha: 0.4)),
               ),
-              child: const Text('Today', style: TextStyle(color: _C.primary, fontSize: 11, fontWeight: FontWeight.w700)))
+              child: Text(label, style: const TextStyle(color: _C.primary, fontSize: 11, fontWeight: FontWeight.w700)))
           : Text(label, style: TextStyle(color: _C.outline.withValues(alpha: 0.8), fontSize: 10, fontWeight: FontWeight.w600)),
       ],
     ));
@@ -2654,9 +3206,12 @@ class _VisualComparison extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.all(16),
           child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            Expanded(child: _photoCard(firstUrl, _firstDate(), false, firstNote)),
+            // M19 · NP-10: the Start photo has no logged date (only gallery
+            // photos are logged); it was captioned with the first BODY
+            // MEASUREMENT's month.
+            Expanded(child: _photoCard(firstUrl, 'Start', false, firstNote)),
             const SizedBox(width: 12),
-            Expanded(child: _photoCard(latestUrl, 'Today', true, latestNote)),
+            Expanded(child: _photoCard(latestUrl, latestLabel, true, latestNote)),
           ]),
         ),
       ]),
@@ -2665,33 +3220,35 @@ class _VisualComparison extends StatelessWidget {
 }
 
 // ── Chart painters ────────────────────────────────────────────────────────────
+/// Where each of [weights] (oldest first) is drawn in a chart of [size]: one
+/// point per weigh-in, oldest at the left edge, latest at the right.
+///
+/// M15: with exactly one weigh-in the chart drew six made-up points rising to
+/// the top right, a trend the member never logged. One weigh-in is one point,
+/// in the middle; none is no point.
+@visibleForTesting
+List<Offset> weightChartPoints(List<double> weights, Size size) {
+  if (weights.isEmpty) return const [];
+  if (weights.length == 1) return [Offset(size.width / 2, size.height / 2)];
+  final minW = weights.reduce((a, b) => a < b ? a : b);
+  final maxW = weights.reduce((a, b) => a > b ? a : b);
+  final range = (maxW - minW).clamp(1.0, double.infinity);
+  return List.generate(weights.length, (i) {
+    final x = size.width * i / (weights.length - 1);
+    final y = size.height * (1 - (weights[i] - minW) / range) * 0.8 + size.height * 0.1;
+    return Offset(x, y);
+  });
+}
+
 class _WeightChartPainter extends CustomPainter {
   final List<Map<String, dynamic>> logs;
   const _WeightChartPainter({this.logs = const []});
 
   @override
   void paint(Canvas canvas, Size size) {
-    List<Offset> points;
-    if (logs.length >= 2) {
-      final weights = logs.map((l) => (l['weight_kg'] as num).toDouble()).toList();
-      final minW = weights.reduce((a, b) => a < b ? a : b);
-      final maxW = weights.reduce((a, b) => a > b ? a : b);
-      final range = (maxW - minW).clamp(1.0, double.infinity);
-      points = List.generate(weights.length, (i) {
-        final x = size.width * i / (weights.length - 1);
-        final y = size.height * (1 - (weights[i] - minW) / range) * 0.8 + size.height * 0.1;
-        return Offset(x, y);
-      });
-    } else {
-      points = [
-        Offset(0, size.height * 0.8),
-        Offset(size.width * 0.15, size.height * 0.6),
-        Offset(size.width * 0.3, size.height * 0.7),
-        Offset(size.width * 0.5, size.height * 0.4),
-        Offset(size.width * 0.7, size.height * 0.5),
-        Offset(size.width, size.height * 0.2),
-      ];
-    }
+    final points = weightChartPoints(
+        [for (final l in logs) (l['weight_kg'] as num).toDouble()], size);
+    if (points.isEmpty) return;
 
     final linePaint = Paint()
       ..color = const Color(0xFFDDB7FF)
@@ -2742,22 +3299,21 @@ class _WeightChartPainter extends CustomPainter {
   bool shouldRepaint(covariant _WeightChartPainter old) => old.logs != logs;
 }
 
-List<Widget> _waistChartLabels(List<Map<String, dynamic>> history) {
+List<String> _waistChartLabels(List<Map<String, dynamic>> history) {
   final withWaist = history.where((r) => r['waist_cm'] != null).toList();
   if (withWaist.isEmpty) return [];
   final count = withWaist.length;
   final indices = count <= 6
       ? List.generate(count, (i) => i)
       : [0, count ~/ 4, count ~/ 2, count * 3 ~/ 4, count - 1];
-  return indices.map((i) {
-    final raw = withWaist[i]['logged_at'] as String?;
-    if (raw == null) return const SizedBox.shrink();
-    final d = DateTime.tryParse(raw)?.toLocal();
-    if (d == null) return const SizedBox.shrink();
-    return Text('${_monthShort(d.month)} ${d.day}',
-      style: const TextStyle(color: _C.outline, fontSize: 9,
-        fontWeight: FontWeight.w600, letterSpacing: 0.5));
-  }).toList();
+  // (UX-14: the dates; [_ChartDateLabels] draws them. A row without a date
+  // gave an empty slot before; it gives no label now.)
+  return [
+    for (final i in indices)
+      if (DateTime.tryParse('${withWaist[i]['logged_at']}')?.toLocal()
+          case final d?)
+        '${_monthShort(d.month)} ${d.day}',
+  ];
 }
 
 class _WaistChartPainter extends CustomPainter {
@@ -2822,29 +3378,113 @@ class _RulerSlider extends StatefulWidget {
   final double min;
   final double max;
   final ValueChanged<double> onChanged;
+  /// The text drawn for a weight in kg (the figure and its unit), said as
+  /// the ruler's value. M26 · W4 · M26-TRI-03.
+  final String Function(double kg) say;
   const _RulerSlider({required this.value, required this.min,
-    required this.max, required this.onChanged});
+    required this.max, required this.onChanged, required this.say});
 
   @override
   State<_RulerSlider> createState() => _RulerSliderState();
+
+  /// The tallest tick (36) and the gap under it (4), a label at this text
+  /// size, and room around them; never less than the 64 it always had.
+  static double heightFor(BuildContext context) {
+    final label = TextPainter(
+      text: const TextSpan(text: '250', style: _rulerLabelStyle),
+      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    final height = 36 + 4 + label.height + 12;
+    label.dispose();
+    return math.max(64.0, height);
+  }
 }
+
+const _rulerLabelStyle =
+    TextStyle(color: _C.outline, fontSize: 9, fontWeight: FontWeight.w600);
+const _weightFigureStyle = TextStyle(color: _C.onSurface, fontSize: 52,
+    fontWeight: FontWeight.w800, letterSpacing: -2);
+const _weightUnitStyle =
+    TextStyle(color: _C.outline, fontSize: 20, fontWeight: FontWeight.w600);
+
+/// A chart's date labels, spread under it: all of them when they fit the
+/// width at this text size, otherwise the first and the last (the chart's
+/// ends). Never cut, never shrunk (UX-14).
+class _ChartDateLabels extends StatelessWidget {
+  final List<String> labels;
+  final TextStyle style;
+  const _ChartDateLabels({required this.labels, required this.style});
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (boxCtx, box) {
+        var shown = labels;
+        final needed = labels.fold<double>(
+            0, (sum, l) => sum + lineWidth(boxCtx, l, style) + 8);
+        if (needed > box.maxWidth && labels.length > 2) {
+          shown = [labels.first, labels.last];
+        }
+        return SpreadWrap(
+          spacing: 8,
+          children: [for (final l in shown) Text(l, style: style)],
+        );
+      });
+}
+
+/// A figure and its unit: on one baseline when both measure as fitting the
+/// width, otherwise the unit under the figure (which may then wrap). Never
+/// shrunk. QAX-UI (the Log Weight sheet) and UX-14 (the Weight tab).
+class _FigureWithUnit extends StatelessWidget {
+  final String figure;
+  final String unit;
+  final TextStyle figureStyle;
+  const _FigureWithUnit(
+      {required this.figure, required this.unit, required this.figureStyle});
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (boxCtx, box) {
+        final f = Text(figure, textAlign: TextAlign.center, style: figureStyle);
+        final u = Text(unit, style: _weightUnitStyle);
+        final fits = lineWidth(boxCtx, figure, figureStyle) +
+                6 + lineWidth(boxCtx, unit, _weightUnitStyle) <=
+            box.maxWidth;
+        if (!fits) return Column(children: [f, u]);
+        return Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [f, const SizedBox(width: 6), u],
+        );
+      });
+}
+
+// M18 · R2-F5: the sheet measures with the core lineWidth, which merges the
+// inherited DefaultTextStyle as the Text it measures does (its private copy
+// measured the bare style).
 
 class _RulerSliderState extends State<_RulerSlider> {
   late ScrollController _scrollCtrl;
   static const double _tickSpacing = 8.0;
+
+  /// What one tick is worth. UX-12 (Mission 17): the ticks were drawn half a
+  /// kilogram apart but read and set at a kilogram each, so the line stood
+  /// over another weight than the figure (80 kg over "55").
+  static const double _kgPerTick = 0.5;
   bool _isScrolling = false;
 
   @override
   void initState() {
     super.initState();
-    final initialOffset = (widget.value - widget.min) * _tickSpacing;
+    final initialOffset =
+        (widget.value - widget.min) / _kgPerTick * _tickSpacing;
     _scrollCtrl = ScrollController(initialScrollOffset: initialOffset);
     _scrollCtrl.addListener(_onScroll);
   }
 
   void _onScroll() {
     if (!_isScrolling) return;
-    final v = (_scrollCtrl.offset / _tickSpacing) + widget.min;
+    final v = _scrollCtrl.offset / _tickSpacing * _kgPerTick + widget.min;
     widget.onChanged(v.clamp(widget.min, widget.max));
   }
 
@@ -2855,16 +3495,55 @@ class _RulerSliderState extends State<_RulerSlider> {
     super.dispose();
   }
 
+  /// A screen reader's step: the weight, and the ruler under the line with
+  /// it. Not the member's drag, so [_onScroll] leaves the weight alone.
+  void _stepTo(double kg) {
+    widget.onChanged(kg);
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.jumpTo((kg - widget.min) / _kgPerTick * _tickSpacing);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final totalTicks = ((widget.max - widget.min) * 2).toInt();
-    return Stack(
+    // Both ends drawn: the last tick is [max] itself (UX-12).
+    final totalTicks = ((widget.max - widget.min) / _kgPerTick).round() + 1;
+    // M26 · W4 · M26-TRI-03: the weight was set only by a drag (a screen
+    // reader's scroll is no drag, so `_onScroll` ignored it), and nothing
+    // said it could be adjusted. The ruler is now a slider to a screen
+    // reader: its value is the weight drawn above it ([say]), and increase /
+    // decrease move it one tick ([_kgPerTick]) within [min]..[max], the
+    // ruler with it. A weight off the ruler (none yet: 0) steps onto it.
+    final v = widget.value;
+    final up = v < widget.max
+        ? (v + _kgPerTick).clamp(widget.min, widget.max).toDouble()
+        : null;
+    final down = v > widget.min
+        ? (v - _kgPerTick).clamp(widget.min, widget.max).toDouble()
+        : null;
+    return Semantics(
+      container: true,
+      slider: true,
+      value: widget.say(v),
+      increasedValue: up == null ? null : widget.say(up),
+      decreasedValue: down == null ? null : widget.say(down),
+      onIncrease: up == null ? null : () => _stepTo(up),
+      onDecrease: down == null ? null : () => _stepTo(down),
+      child: LayoutBuilder(builder: (context, box) => Stack(
       alignment: Alignment.center,
       children: [
         // Scrollable ruler
         NotificationListener<ScrollNotification>(
+          // Only a scroll the member starts (a drag, and the fling after
+          // it) moves the weight. The ruler settling itself — a weight past
+          // its end, opened — is not the member choosing 250 (UX-12: at its
+          // own scale, 300 kg opens past the end).
           onNotification: (n) {
-            _isScrolling = n is ScrollUpdateNotification;
+            if (n is ScrollStartNotification) {
+              _isScrolling = n.dragDetails != null;
+            } else if (n is ScrollEndNotification) {
+              _isScrolling = false;
+            }
             return false;
           },
           child: ListView.builder(
@@ -2872,10 +3551,13 @@ class _RulerSliderState extends State<_RulerSlider> {
             scrollDirection: Axis.horizontal,
             itemCount: totalTicks,
             itemExtent: _tickSpacing,
+            // Tick i is centred under the line at offset i × spacing: half
+            // the RULER's width (not the screen's — the sheet is narrower)
+            // less half a tick, on each side (UX-12).
             padding: EdgeInsets.symmetric(
-              horizontal: MediaQuery.of(context).size.width / 2),
+              horizontal: math.max(0.0, box.maxWidth / 2 - _tickSpacing / 2)),
             itemBuilder: (_, i) {
-              final val = widget.min + i * 0.5;
+              final val = widget.min + i * _kgPerTick;
               final isMajor = val % 5 == 0 && val == val.roundToDouble();
               final isMid   = val == val.roundToDouble();
               return Center(
@@ -2893,10 +3575,17 @@ class _RulerSliderState extends State<_RulerSlider> {
                     ),
                     if (isMajor) ...[
                       const SizedBox(height: 4),
-                      Text('${val.toInt()}',
-                        style: const TextStyle(
-                          color: _C.outline, fontSize: 9,
-                          fontWeight: FontWeight.w600)),
+                      // QAX-UI-02 (Mission 17): the label is wider than its
+                      // 8 dp tick. It wrapped a character a line and
+                      // overflowed the column; it is now one line, centred
+                      // over the tick and drawn past its sides.
+                      OverflowBox(
+                        fit: OverflowBoxFit.deferToChild,
+                        maxWidth: double.infinity,
+                        child: Text('${val.toInt()}',
+                          maxLines: 1,
+                          softWrap: false,
+                          style: _rulerLabelStyle)),
                     ],
                   ],
                 ),
@@ -2917,7 +3606,7 @@ class _RulerSliderState extends State<_RulerSlider> {
           ),
         ),
       ],
-    );
+    )));
   }
 }
 
@@ -2949,9 +3638,15 @@ class _ProgressFabState extends State<_ProgressFab>
   @override
   void dispose() { _ctrl.dispose(); super.dispose(); }
 
+  // M18 · 5.2: an icon-only "+" with no name, and no node of its own (its
+  // tap went to the whole tab panel). It is named with the title of the
+  // sheet it opens.
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    return MergeSemantics(child: Semantics(
+      button: true,
+      label: 'Log Weight',
+      child: GestureDetector(
       onTap: widget.onTap,
       child: AnimatedBuilder(
         animation: _ctrl,
@@ -2977,6 +3672,19 @@ class _ProgressFabState extends State<_ProgressFab>
           ),
         ),
       ),
-    );
+    )));
   }
 }
+
+/// M25 · PS-I4-14 / PS-I4-20: what one signing of Body Progress's photos
+/// found, and when it was asked.
+typedef _SignedPhotos = ({
+  String? front,
+  String? side,
+  String? back,
+  Map<String, String> gallery,
+  Set<String> unopened,
+  Set<String> missing,
+  Object? error,
+  DateTime signedAt,
+});

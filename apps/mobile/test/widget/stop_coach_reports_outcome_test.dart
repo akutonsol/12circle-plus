@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:circle_fitness/features/coach/domain/coach_provider.dart';
@@ -90,6 +91,8 @@ class _Server extends http.BaseClient {
   bool notificationFails = false;
   bool paid = false;
   bool cancelFails = false;
+  /// When set, the relationship update waits for it (an end in flight).
+  Completer<void>? holdPatch;
   final writes = <String>[];
 
   @override
@@ -108,6 +111,7 @@ class _Server extends http.BaseClient {
           : _json({'ok': true, 'endsAt': '2026-12-01T00:00:00Z'}, 200, request);
     }
     if (request.method == 'PATCH' && path.endsWith('/coach_client_relationships')) {
+      await holdPatch?.future;
       // cancelCoach checks the update matched a row (P0-FL-1).
       return relationshipFails
           // As PostgREST fails (P0-FL-60a r4): PGRST000, no database
@@ -189,6 +193,7 @@ void main() {
       ..notificationFails = false
       ..paid = false
       ..cancelFails = false
+      ..holdPatch = null
       ..writes.clear();
     payments = _Payments();
   });
@@ -276,6 +281,53 @@ void main() {
     testWidgets('an update that worked says so', (tester) async {
       await stop(tester, paid: false);
       expect(find.text(_ended), findsOneWidget);
+    });
+
+    testWidgets('J12: while the end is on its way, Stop is not live and a '
+        'second end is never sent', (tester) async {
+      final hold = server.holdPatch = Completer<void>();
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          paymentServiceProvider.overrideWithValue(payments),
+          clientPlanProvider.overrideWith((ref) async => ClientPlan.free),
+          mySubscriptionsProvider.overrideWith((ref) async => const []),
+          myCoachesProvider.overrideWith((ref) async => const [_coach]),
+        ],
+        child: const MaterialApp(home: ManageSubscriptionScreen()),
+      ));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Stop'), 200,
+          scrollable: find.byType(Scrollable).first);
+      await tester.tap(find.text('Stop'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Yes, stop'));
+      await pumpUntil(tester,
+          () => server.writes.contains('PATCH /rest/v1/coach_client_relationships'),
+          what: 'the end, sent');
+      await tester.pump();
+      final stopButton = tester.widget<TextButton>(
+          find.ancestor(of: find.text('Stop'), matching: find.byType(TextButton)));
+      expect(stopButton.onPressed, isNull,
+          reason: 'THE defect: Stop was live while the end was on its way');
+      await tester.tap(find.text('Stop'), warnIfMissed: false);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Yes, stop'), findsNothing,
+          reason: 'no second confirmation while the first end is in flight');
+      hold.complete();
+      await pumpUntil(tester, () => find.byType(SnackBar).evaluate().isNotEmpty,
+          what: 'the Stop outcome (a SnackBar)');
+      await tester.pumpAndSettle();
+      expect(find.text(_ended), findsOneWidget);
+      expect(
+          server.writes.where((w) => w == 'PATCH /rest/v1/coach_client_relationships'),
+          hasLength(1));
+      expect(
+          tester
+              .widget<TextButton>(find.ancestor(
+                  of: find.text('Stop'), matching: find.byType(TextButton)))
+              .onPressed,
+          isNotNull,
+          reason: 'live again once the end has answered');
     });
   });
 }

@@ -21,6 +21,8 @@
 /// `mood` has no counterpart in the 001 family and stays as it is.
 library;
 
+import '../../../core/utils/finite_number.dart';
+
 /// Canonical column names — the ones the writer sends.
 const kEnergyColumn = 'energy_level';
 const kSleepColumn = 'sleep_hours';
@@ -32,16 +34,31 @@ const kLegacySleepColumn = 'sleep_hours_avg';
 /// Energy for a `weekly_checkins` row, canonical first. `null` means the row
 /// carries neither — unknown, not zero.
 num? checkinEnergy(Map<String, dynamic> row) =>
-    _asNum(row[kEnergyColumn] ?? row[kLegacyEnergyColumn]);
+    _asNum(row, kEnergyColumn, kLegacyEnergyColumn);
 
 /// Average sleep hours for a row, canonical first. `null` means unknown.
 num? checkinSleepHours(Map<String, dynamic> row) =>
-    _asNum(row[kSleepColumn] ?? row[kLegacySleepColumn]);
+    _asNum(row, kSleepColumn, kLegacySleepColumn);
 
 /// A number, a numeric string, or `null`. A cast (`as num?`) would throw on a
 /// string, and `coach_review_queue` — the reader this helper replaces — already
 /// accepted both, so a tighter helper would have been a regression.
-num? _asNum(Object? v) => v is num ? v : num.tryParse('${v ?? ''}');
+///
+/// M24 · NUM-02: a value that is not finite is `null` (unknown), recorded.
+/// `num.tryParse` reads "NaN" and "Infinity" — PostgREST's spelling of a stored
+/// NaN / ±Infinity — and a 1e400 is decoded as Infinity; every reader then did
+/// arithmetic on it (`.round()` threw, "NaN hrs" was printed). A finite value
+/// is returned as before, an int as an int.
+///
+/// [column] first, [legacy] when it is null (`row[column] ?? row[legacy]`).
+/// X3b · F4: the record names the table, the column read and the row.
+num? _asNum(Map<String, dynamic> row, String column, String legacy) {
+  final col = row[column] != null ? column : legacy;
+  final v = row[col];
+  final n = v is num ? v : num.tryParse('${v ?? ''}');
+  if (n == null || n.isFinite) return n;
+  return finiteNumberOrNull(v, 'weekly_checkins.$col ${row['id']}');
+}
 
 /// Energy and stress are asked on a 1–5 scale: the form's `NumberPicker` has
 /// five tiles, the hub prints "of 5", and the form itself raises the coach

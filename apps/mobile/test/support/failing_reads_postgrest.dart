@@ -17,7 +17,9 @@ enum ReadFailure {
 /// [RowCheckingPostgrest] plus per-table READ failures and DELETE handling
 /// (P0-FL-50a).
 ///
-/// * [failReads]: a GET on `/rest/v1/<table>` fails as configured.
+/// * [failReads]: a GET on `/rest/v1/<table>` fails as configured. So does a
+///   count of it (a HEAD, `.count()`; M23 R2): it is a read of that table too,
+///   and like every HEAD answer its refusal has no body.
 /// * DELETE is a write like PATCH: recorded in [writes]; answered per
 ///   [deleteMode] — `200 []`/`200 [row]` when `select=` asks for rows back,
 ///   `204` (no body) otherwise, which is also what a 0-row delete looks like.
@@ -44,14 +46,18 @@ class FailingReadsPostgrest extends RowCheckingPostgrest {
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final path = request.url.path;
     final table = path.split('/').last;
-    if (request.method == 'GET' && path.contains('/rest/v1/')) {
+    final isRead = request.method == 'GET' || request.method == 'HEAD';
+    if (isRead && path.contains('/rest/v1/')) {
       readCounts[table] = (readCounts[table] ?? 0) + 1;
       if (readGate != null) await readGate!.future;
       switch (failReads[table]) {
         case ReadFailure.network:
           throw http.ClientException('Connection refused', request.url);
         case ReadFailure.server:
-          return _json({'message': 'refused', 'code': 'XX000'}, 500, request);
+          return request.method == 'HEAD'
+              ? http.StreamedResponse(const Stream.empty(), 500,
+                  request: request)
+              : _json({'message': 'refused', 'code': 'XX000'}, 500, request);
         case null:
           break;
       }

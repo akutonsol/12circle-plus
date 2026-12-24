@@ -113,6 +113,9 @@ class AuthField extends StatefulWidget {
   final TextInputType keyboardType;
   final TextInputAction? textInputAction;
   final void Function(String)? onSubmitted;
+  /// M23 · G-10: what a password manager may fill here. TextField's own
+  /// default (none) unless a screen says otherwise.
+  final Iterable<String> autofillHints;
   const AuthField({
     super.key,
     required this.controller,
@@ -122,6 +125,7 @@ class AuthField extends StatefulWidget {
     this.keyboardType = TextInputType.text,
     this.textInputAction,
     this.onSubmitted,
+    this.autofillHints = const <String>[],
   });
   @override
   State<AuthField> createState() => _AuthFieldState();
@@ -151,7 +155,9 @@ class _AuthFieldState extends State<AuthField> {
       onTap: () => _focus.requestFocus(),
       child: AnimatedContainer(
       duration: const Duration(milliseconds: 160),
-      height: 52, // design `fld` min-height
+      // M17 · UX-52: the design's min-height as a minimum: fixed, it cut a
+      // hint or typed text off at 3x.
+      constraints: const BoxConstraints(minHeight: 52), // design `fld` min-height
       decoration: BoxDecoration(
         color: AuthColors.field,
         borderRadius: BorderRadius.circular(12), // design `fld` radius
@@ -165,6 +171,7 @@ class _AuthFieldState extends State<AuthField> {
           keyboardType: widget.keyboardType,
           textInputAction: widget.textInputAction,
           onSubmitted: widget.onSubmitted,
+          autofillHints: widget.autofillHints,
           obscureText: widget.isPassword && _obscure,
           style: const TextStyle(color: AuthColors.text, fontSize: 15),
           cursorColor: AuthColors.purpleLight,
@@ -254,7 +261,10 @@ class AuthButton extends StatelessWidget {
       child: GestureDetector(
         onTap: enabled ? onTap : null,
         child: Container(
-          height: 52, width: double.infinity,
+          // M17 · UX-33: at least 52 dp, taller when the label wraps — at
+          // large text "Send Reset Link" ran off a fixed 52 dp button.
+          constraints: const BoxConstraints(minHeight: 52), width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
             color: AuthColors.purple,
@@ -265,7 +275,10 @@ class AuthButton extends StatelessWidget {
               : Row(mainAxisSize: MainAxisSize.min, children: [
                   // w500 — "nothing above 500", and hierarchy comes from size
                   // and space rather than weight.
-                  Text(label, style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w500)),
+                  Flexible(
+                    child: Text(label, textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w500)),
+                  ),
                   if (showArrow) ...[const SizedBox(width: 9),
                     const Icon(Icons.arrow_forward_rounded, color: Colors.white, size: 18)],
                 ]),
@@ -291,21 +304,29 @@ class AuthDivider extends StatelessWidget {
 class AuthSocialButton extends StatelessWidget {
   final String label;
   final Widget icon;
-  final VoidCallback onTap;
+  /// `null` while a sign-in or sign-up is running (M18 · OA-5): announced as
+  /// disabled, as AuthButton is (P0-FL-48). It was an empty closure, read as
+  /// an active button that did nothing.
+  final VoidCallback? onTap;
   const AuthSocialButton({super.key, required this.label, required this.icon, required this.onTap});
   @override
   Widget build(BuildContext context) => Semantics(
     button: true,
+    enabled: onTap != null,
     // Name comes from the Text child; a `label:` here doubled it.
     child: GestureDetector(
       onTap: onTap,
+      // M17 · UX-52: at least 52 high, and taller when the label wraps at
+      // large text (fixed, it cut the label off at 3x and the G from 2x).
       child: Container(
-        height: 52,
+        constraints: const BoxConstraints(minHeight: 52),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(color: AuthColors.field, borderRadius: BorderRadius.circular(12),
           border: Border.all(color: AuthColors.fieldBorder, width: 1)),
         child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           icon, const SizedBox(width: 10),
           Flexible(child: Text(label, overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
             style: const TextStyle(color: AuthColors.text, fontSize: 15, fontWeight: FontWeight.w500))),
         ]),
       ),

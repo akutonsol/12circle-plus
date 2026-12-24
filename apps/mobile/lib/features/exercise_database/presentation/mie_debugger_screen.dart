@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/custom_exercise_service.dart';
 import '../../../core/widgets/role_gate.dart';
+import '../../../core/utils/finite_number.dart';
 
 const _bg     = Color(0xFF0A0A0B);
 const _panel  = Color(0xFF14101E);
@@ -156,7 +157,11 @@ class _State extends ConsumerState<MieDebuggerScreen> {
     );
   }
 
-  Widget _chip(String label, bool sel, VoidCallback onTap) => GestureDetector(
+  // M26 · W1 · EA-I4-08: the choice is said, not only drawn (flags only; the
+  // name stays the drawn text), as M18 · NP-11 does.
+  Widget _chip(String label, bool sel, VoidCallback onTap) => MergeSemantics(
+    child: Semantics(button: true, selected: sel, inMutuallyExclusiveGroup: true,
+    child: GestureDetector(
     onTap: onTap,
     child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
@@ -166,13 +171,18 @@ class _State extends ConsumerState<MieDebuggerScreen> {
       child: Text(label.replaceAll('_', ' '),
           style: TextStyle(color: sel ? Colors.white : _text, fontSize: 12, fontWeight: FontWeight.w700)),
     ),
-  );
+  )));
 
   List<Widget> _traceView(Map<String, dynamic> r) {
     final trace = (r['trace'] as List?)?.cast<Map<String, dynamic>>() ?? [];
     final rules = (r['rules_triggered'] as List?)?.map((e) => e.toString()).toList() ?? [];
     final warmup = (r['warmup'] as List?)?.cast<Map<String, dynamic>>() ?? [];
-    final vol = (r['volume_factor'] as num?)?.toDouble() ?? 1.0;
+    // M26 · W1 · TIDY2-N1: read as every RPC number is (NUM-08), not `as
+    // num?`: "1.1" is 1.1; "NaN", a word or a bool is the existing 1.0,
+    // recorded. It threw a TypeError in build and the trace was lost.
+    final vol = finiteNumberOrNull(
+            r['volume_factor'], 'generate_workout.volume_factor (debugger)') ??
+        1.0;
     final tid = r['trace_id']?.toString();
     return [
       const SizedBox(height: 14),
@@ -241,8 +251,11 @@ class _State extends ConsumerState<MieDebuggerScreen> {
               style: TextStyle(color: _brand, fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1)),
           const Spacer(),
           // Audience toggle.
+          // M26 · W1 · EA-I4-08: the audience chosen is said (flags only).
           for (final a in ['client', 'coach'])
-            GestureDetector(
+            MergeSemantics(child: Semantics(button: true, selected: _audience == a,
+                inMutuallyExclusiveGroup: true,
+                child: GestureDetector(
               onTap: () => setState(() { _audience = a; _explanation = null; }),
               child: Container(
                 margin: const EdgeInsets.only(left: 6),
@@ -252,7 +265,7 @@ class _State extends ConsumerState<MieDebuggerScreen> {
                 child: Text(a, style: TextStyle(
                     color: _audience == a ? Colors.white : _muted, fontSize: 11, fontWeight: FontWeight.w700)),
               ),
-            ),
+            ))),
         ]),
         const SizedBox(height: 10),
         if (_explanation != null)

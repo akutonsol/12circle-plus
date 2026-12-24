@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/notifications/notification_watcher.dart' show refreshForNotification;
 import '../../auth/domain/auth_provider.dart';
@@ -84,6 +85,7 @@ class CoachingModeNotifier extends StateNotifier<AsyncValue<CoachingMode>> {
       reportError('CoachingModeNotifier.setMode.identity', error);
       throw error; // nothing was sent
     }
+    final container = _ref.container; // M26 · W2 · SEC-04 R3: see the end
     final prev = state;
     state = AsyncValue.data(mode); // optimistic update
     try {
@@ -118,15 +120,19 @@ class CoachingModeNotifier extends StateNotifier<AsyncValue<CoachingMode>> {
       // Plan sync is best-effort: recorded, and the saved mode stands.
       reportError('CoachingModeNotifier.setMode.planSync', e, st);
     }
-    // Replaced meanwhile: its successor reads its own member's everything.
-    if (!mounted) return;
-    // …or about to be: re-read now, they would be read before the change of
-    // account has reached them.
-    if (!_isOwnerSignedIn) {
+    // About to be replaced: re-read now, they would be read before the change
+    // of account has reached them.
+    if (mounted && !_isOwnerSignedIn) {
       reportError('CoachingModeNotifier.setMode.identity',
           StateError('re-reads: the signed-in account changed'));
       return;
     }
+    // M26 · W2 · M25-SEC-04 (R3): replaced meanwhile. Another member signed
+    // in: refreshForAccount does nothing (their generation reads its own).
+    // The same member back (A -> B -> A): `if (!mounted) return` skipped
+    // every re-read below, and A's new generation, which read them — and the
+    // mode itself — before this write landed, kept them until a restart.
+    final replaced = !mounted;
 
     // ── Single point of propagation ──────────────────────────────────────────
     // Every mode-derived view must reconverge to DB truth, not just Home (which
@@ -139,17 +145,24 @@ class CoachingModeNotifier extends StateNotifier<AsyncValue<CoachingMode>> {
     // reads coaching_mode/membership_tier from it for display (the plan labels
     // come from clientPlanProvider), and yanking that heavy provider flickers
     // PaywallGate (which reads it for `isCoach`) and stalls active checkout.
-    _ref.invalidate(clientPlanProvider);          // server-resolved effective plan
-    _ref.invalidate(assignedWorkoutsProvider);    // plan just regenerated/deactivated
-    // `generate_client_plan` / `deactivate_self_generated_plan` also replace the
-    // member's habits, nutrition targets and program assignment, and send no
-    // notification — so the re-reads a coach's assignment triggers never ran.
-    // Habits kept listing deactivated habits (and logging against them), and
-    // Nutrition, Meals and the program kept the old plan. Same re-reads as the
-    // notifications, from the one list that defines them.
-    for (final type in const ['program_assigned', 'nutrition_assigned', 'habits_assigned']) {
-      refreshForNotification(type, _ref.invalidate);
-    }
+    // M26 · W2: in [_userId]'s generation NOW (this notifier's while it is
+    // mounted).
+    refreshForAccount(container, _userId, (live) {
+      live.invalidate(clientPlanProvider);          // server-resolved effective plan
+      live.invalidate(assignedWorkoutsProvider);    // plan just regenerated/deactivated
+      // `generate_client_plan` / `deactivate_self_generated_plan` also replace the
+      // member's habits, nutrition targets and program assignment, and send no
+      // notification — so the re-reads a coach's assignment triggers never ran.
+      // Habits kept listing deactivated habits (and logging against them), and
+      // Nutrition, Meals and the program kept the old plan. Same re-reads as the
+      // notifications, from the one list that defines them.
+      for (final type in const ['program_assigned', 'nutrition_assigned', 'habits_assigned']) {
+        refreshForNotification(type, live.invalidate);
+      }
+      // M26 · W2: a replaced notifier's successor read the mode before this
+      // write landed. This one holds the mode it set, and is not re-read.
+      if (replaced) live.invalidate(coachingModeNotifierProvider);
+    });
   }
 }
 
@@ -159,6 +172,25 @@ final coachingModeNotifierProvider = StateNotifierProvider<
   final uid = ref.watch(currentUserProvider.select((u) => u?.id));
   return CoachingModeNotifier(ref, uid ?? '');
 });
+
+/// The member's coaching mode as READ: null while it is being read, and after
+/// a failed read.
+///
+/// M18 AW-5: [coachingModeProvider] falls back to Self Guided, which is right
+/// for deciding what to offer but wrong for NAMING the mode: a Coach-Guided
+/// member whose read failed (it is never retried by itself) was told "Self
+/// Guided" on Profile and Settings, and Home drew the self-guided card (D4: a
+/// read not answered is not an answer). The screens that name the mode, or
+/// pick a card by it, read this.
+final knownCoachingModeProvider = Provider<CoachingMode?>((ref) {
+  final s = ref.watch(coachingModeNotifierProvider);
+  return s.hasError ? null : s.valueOrNull;
+});
+
+/// The mode's name as drawn: '…' while unread, '—' when the read failed (as the
+/// plan chip beside it, P0-FL-17).
+String coachingModeLabel(AsyncValue<CoachingMode> s) =>
+    s.hasError ? '—' : s.valueOrNull?.displayName ?? '…';
 
 // Convenience read-only provider — defaults to selfGuided while loading
 final coachingModeProvider = Provider<CoachingMode>((ref) =>

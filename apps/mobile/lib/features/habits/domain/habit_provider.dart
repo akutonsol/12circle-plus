@@ -1,6 +1,11 @@
+import 'dart:async' show Completer, unawaited;
+import 'dart:math' as math;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show Supabase;
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/finite_number.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../data/habit_service.dart';
 import '../data/models/habit_model.dart';
@@ -18,11 +23,11 @@ final liveHabitsProvider = FutureProvider<List<Habit>>((ref) async {
   final results = await Future.wait([
     svc.getMyHabits(),
     svc.getTodayHabitLogs(),
-    svc.getHabitStreaks(),
+    svc.getHabitHistory(),
   ]);
   final raw     = results[0] as List<Map<String, dynamic>>;
   final logs    = results[1] as List<Map<String, dynamic>>;
-  final streaks = results[2] as Map<String, int>;
+  final history = results[2] as Map<String, ({Set<String> days, int streak})>;
   final logMap  = {for (final l in logs) l['habit_id'] as String: l};
 
   // No habits is no habits. This returned `getDefaultHabits()` — eight sample
@@ -35,9 +40,13 @@ final liveHabitsProvider = FutureProvider<List<Habit>>((ref) async {
   return raw.map((h) {
     final id = h['id'] as String;
     final log = logMap[id];
-    final target = (h['target_value'] as num?)?.toDouble() ?? 1;
-    final currentVal = (log?['value'] as num?)?.toDouble() ?? 0;
-    final streak = streaks[id] ?? 0;
+    // M22 · X-01: NaN/±Infinity (sent as strings) read as no value.
+    final target = finiteNumberOrNull(
+            h['target_value'], 'client_habits.target_value $id') ??
+        1;
+    final currentVal =
+        finiteNumberOrNull(log?['value'], 'habit_logs.value $id') ?? 0;
+    final streak = history[id]?.streak ?? 0;
     return Habit(
       id: id,
       name: h['name'] as String,
@@ -47,7 +56,7 @@ final liveHabitsProvider = FutureProvider<List<Habit>>((ref) async {
       unit: h['unit'] as String? ?? 'times',
       currentStreak: streak,
       longestStreak: streak,
-      completedDates: [],
+      completedDates: _days(history[id]?.days),
       isCompletedToday: log?['completed'] == true,
       currentValue: currentVal.toInt(),
       reminderTime: h['reminder_time'] as String?,
@@ -64,6 +73,24 @@ HabitCategory _parseCategory(String? s) => switch (s) {
   _ => HabitCategory.health,
 };
 
+/// M19 · WN-1: the completed days (`yyyy-mm-dd`) as local dates, for the
+/// row's "N of 7 this week". It was always empty: every row said 0 of 7.
+List<DateTime> _days(Set<String>? days) => [
+      for (final d in days ?? const <String>{})
+        if (DateTime.tryParse(d) case final t?) DateTime(t.year, t.month, t.day),
+    ];
+
+/// Today added to, or taken from, [dates] as "done today" now is [done].
+List<DateTime> _withToday(List<DateTime> dates, bool done) {
+  final n = DateTime.now();
+  final today = DateTime(n.year, n.month, n.day);
+  final others = [
+    for (final d in dates)
+      if (DateTime(d.year, d.month, d.day) != today) d,
+  ];
+  return done ? [...others, today] : others;
+}
+
 /// The habit to log is not in this member's list (deactivated meanwhile, say):
 /// trying again cannot help, looking at the list again can (P0-FL-59e).
 class HabitNotListed implements Exception {
@@ -72,13 +99,263 @@ class HabitNotListed implements Exception {
   String toString() => "habit log: not one of this member's habits";
 }
 
+/// A habit's value writes (M23 · D-13): [saved] is the habit as it last
+/// saved (as it was before the first, until one has); [next] is the newest
+/// value waiting to be sent, with the list it showed.
+class _ValueWrites {
+  _ValueWrites(this.saved, this.last);
+  Habit saved;
+
+  /// M27 · B7 · REVIEW_B4c F2: the habit as the member's queue of this list
+  /// last saved it (shared with the ticks of the same run), what a failed
+  /// newest value is put back to.
+  final _LastSaved last;
+  ({int value, List<Habit> shown, Completer<bool> said})? next;
+
+  /// M27 · B4b: false once a newer write of the habit is queued after this
+  /// series (a tick, or another list's value). A value set later is not added
+  /// here: it goes after that one, in a series of its own.
+  bool open = true;
+
+  /// M27 · B4b · REVIEW_B4 F1: another list of the member (`habits_assigned`,
+  /// or A -> B -> A) has a newer write of the habit. The value waiting here is
+  /// older, so it is not sent: replaced before it was sent (D-13).
+  void supersede() {
+    next?.said.complete(true);
+    next = null;
+    open = false;
+  }
+}
+
+/// M27 · B7 · REVIEW_B4c F2: a habit as one list's run of writes last saved
+/// it (as it was drawn before the run's first write, until one has saved).
+class _LastSaved {
+  _LastSaved(this.habit);
+  Habit habit;
+}
+
+/// M27 · B4b: one write of a habit (a value series, or a tick when [values] is
+/// null) and when it is over.
+class _HabitWrite {
+  _HabitWrite(this.by, this.values, this.done, this.saved);
+  final LiveHabitNotifier by;
+
+  /// M28 · B9-F1 (REVIEW_B9): the order writes were made in, which is the
+  /// order they are queued in (each is queued as soon as it is made): a
+  /// larger number is a newer write. Never reused.
+  final int serial = ++_made;
+  static int _made = 0;
+  final _ValueWrites? values;
+
+  /// M27 · B7 · REVIEW_B4c F2: what this list's run of writes of the habit
+  /// last saved, shared by each write of the run.
+  final _LastSaved saved;
+
+  /// M27 · B4c · REVIEW_B4b F6: given when the write is made, before it is
+  /// queued, so nothing can read it unset.
+  final Future<void> done;
+
+  /// M27 · B4c · REVIEW_B4b F1: the member's write of the habit queued just
+  /// before this one; null once this one is over.
+  _HabitWrite? prev;
+
+  /// M27 · B4c · REVIEW_B4b F1: another of the member's lists has queued a
+  /// newer write of the habit after this one (or after a later write of this
+  /// one's list). A tick still waiting is then not sent: replaced before it
+  /// was sent (M23 · D-13), as a waiting value is ([_ValueWrites.supersede]).
+  bool superseded = false;
+
+  /// M27 · B4c · REVIEW_B4b F2: a newer write of the habit is queued after
+  /// this one: if this one fails, what that one saves is what is said.
+  bool followed = false;
+
+  /// M27 · B9 · REVIEW_B7 F1: the day's habits_points were counted while
+  /// this write was out or waiting, from a list that may draw it as if it
+  /// had saved ([after]: that count; [saved]: the habit as the write
+  /// counted had saved it). If this write is the newest and fails, the day
+  /// is counted again from what last saved.
+  ///
+  /// M28 · B9-F1b: [by]: the [serial] of the write that saved [saved].
+  ({Future<void> after, Habit saved, int by})? recount;
+}
+
+/// M27 · B4b · REVIEW_B4 F1 (M26 D-05, D-06): each member's newest write of
+/// each habit, by (member, habit id), from whichever of their lists sent it,
+/// kept across a `habits_assigned` replacement AND across account generations
+/// (A -> B -> A). A newer write of the habit, from another list, means the
+/// value waiting on the older one is not sent (M23 · D-13: the newest last).
+/// In one generation the newer write also waits for the older one's. Across
+/// generations it does not: a request already out cannot be stopped
+/// (AccountScope), and FIXR4 pins the new list's write going out at once
+/// (m26_fixr4_habit_reread_in_place_test). By member: B's writes never touch
+/// A's. An entry goes when its write is over, unless a newer one has taken
+/// its place.
+final _memberHabitWrites = <(String?, String), _HabitWrite>{};
+
+/// M28 · B9-F1 (REVIEW_B9): one member's habit's recounts that wait for the
+/// count they follow ([LiveHabitNotifier._recount]). [counted]: the newest
+/// write ([_HabitWrite.serial]) that has counted the day since the first of
+/// them began to wait; a recount that is sent counts as its own write. A
+/// recount of an older write is then not sent: that count was taken from a
+/// list that holds what last saved after the failure, and is newer. Only a
+/// count does this: a newer write that fails, saves without a count, or is
+/// still out leaves the recount to be sent. Kept only while one waits.
+class _Recounts {
+  int waiting = 0;
+  int counted = 0;
+}
+
+/// M28 · B9-F1: [_Recounts] by (member, habit id), shared as
+/// [_memberHabitWrites] is (the newer write may be another list's).
+final _memberRecounts = <(String?, String), _Recounts>{};
+
+/// M28 · B9-F1b (REVIEW_B9_F1 R1): each member's habit as the newest write
+/// of it that saved left it ([by]: that write's [_HabitWrite.serial]), by
+/// (member, habit id), shared as [_memberHabitWrites] is. A recount puts this
+/// in place of [_HabitWrite.recount]'s habit when it is newer: a value that
+/// saved without a count (it did not cross the target as the list it was set
+/// on drew the habit) is what the row holds, not the older state the mark
+/// holds. Within one account generation it is kept only while the member
+/// has a write of the habit out or waiting, or a recount of it waiting. Across
+/// generations (A→B→A, OWNER-1) an older generation's write can still be out
+/// when the entry is forgotten (the check sees the newest write only), and
+/// its landing re-creates an entry that nothing removes; which order wins
+/// there is the OWNER-1 decision (REVIEW_B9_F1B R1, R2).
+final _memberSaved = <(String?, String), ({int by, Habit habit})>{};
+
 // ── Notifier that persists to Supabase ────────────────────────────────────────
 class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
   final CoachProgramService _svc;
   final ScoreService _score;
 
-  LiveHabitNotifier(this._svc, this._score) : super(const AsyncValue.loading()) {
+  LiveHabitNotifier(this._svc, this._score,
+      {void Function()? landedAfterReplaced,
+      List<Habit>? Function()? memberList,
+      Object? generation})
+      : _landedAfterReplaced = landedAfterReplaced ?? _noop,
+        _memberList = memberList ?? _none,
+        _generation = generation,
+        _habitWrites = generation == null ? {} : _memberHabitWrites,
+        _recounts = generation == null ? {} : _memberRecounts,
+        _saved = generation == null ? {} : _memberSaved,
+        super(const AsyncValue.loading()) {
     _load();
+  }
+
+  /// M27 · B4b: the account generation this list is in (its container), for
+  /// the app's lists; they share [_memberHabitWrites]. A notifier made on its
+  /// own has none and keeps its writes to itself.
+  final Object? _generation;
+
+  /// M27 · B4b: the member's writes of each habit, out or waiting.
+  final Map<(String?, String), _HabitWrite> _habitWrites;
+
+  /// M28 · B9-F1: the member's recounts of each habit that wait.
+  final Map<(String?, String), _Recounts> _recounts;
+
+  /// M28 · B9-F1b: the member's habits as their newest saved write left
+  /// them ([_memberSaved]).
+  final Map<(String?, String), ({int by, Habit habit})> _saved;
+
+  /// M28 · B9-F1b: the write numbered [serial] saved [habit]. A later step of
+  /// the same series (the same number) is newer.
+  void _savedBy(int serial, Habit habit) {
+    final key = (_owner, habit.id);
+    final last = _saved[key];
+    if (last == null || serial >= last.by) {
+      _saved[key] = (by: serial, habit: habit);
+    }
+  }
+
+  /// M28 · B9-F1b: [key] has no write out or waiting and no recount waiting:
+  /// what its writes saved is not needed any more.
+  void _forgetSaved((String?, String) key) {
+    if (!_habitWrites.containsKey(key) && !_recounts.containsKey(key)) {
+      _saved.remove(key);
+    }
+  }
+
+  /// M28 · B9-F1: the write numbered [serial] has counted [habitId]'s day: a
+  /// waiting recount of an older write is not sent after it.
+  void _countedBy(String habitId, int serial) {
+    final recounts = _recounts[(_owner, habitId)];
+    if (recounts != null && serial > recounts.counted) {
+      recounts.counted = serial;
+    }
+  }
+
+  /// Whether this list waits for [before], the member's write of the habit
+  /// queued before its own: only in the same account generation (see
+  /// [_memberHabitWrites]).
+  bool _waitsFor(_HabitWrite before) =>
+      identical(before.by._generation, _generation);
+
+  /// M27 · B4b · REVIEW_B4 F8: the member's habit list as their account
+  /// generation shows it now, once this one is replaced; null when there is
+  /// none.
+  final List<Habit>? Function() _memberList;
+
+  static List<Habit>? _none() => null;
+
+  /// Queues [write] as the member's newest write of [habitId]; the one it
+  /// goes after, if any. A value series it goes after takes no more values
+  /// (they would be sent before [write]). It leaves the queue when it is over.
+  _HabitWrite? _queue(String habitId, _HabitWrite write) {
+    final key = (_owner, habitId);
+    final before = _habitWrites[key];
+    before?.values?.open = false;
+    before?.followed = true;
+    write.recount = before?.recount; // B9 · REVIEW_B7 F1
+    write.prev = before;
+    _habitWrites[key] = write;
+    return before;
+  }
+
+  /// M27 · B4c · REVIEW_B4b F1: [before] is another list's write of the habit,
+  /// older than the one queued now; so is each write its list queued before
+  /// it (back to one of another list, or one that is over). None of them that
+  /// is still waiting is sent: not a value (its series takes no more), not a
+  /// tick (it looks after its wait).
+  static void _supersede(_HabitWrite before) {
+    for (_HabitWrite? w = before;
+        w != null && identical(w.by, before.by);
+        w = w.prev) {
+      w.superseded = true;
+      w.values?.supersede();
+    }
+  }
+
+  /// M27 · B7 · REVIEW_B4c F2: what this list's writes of [habitId] still out
+  /// or waiting last saved; with none, [drawn] (the habit as drawn now, which
+  /// is what last saved: a failure put it back). Asked before [_queue].
+  _LastSaved _lastSaved(String habitId, Habit drawn) {
+    final before = _habitWrites[(_owner, habitId)];
+    return before != null && identical(before.by, this)
+        ? before.saved
+        : _LastSaved(drawn);
+  }
+
+  void _dequeueWhenDone(String habitId, _HabitWrite write) {
+    unawaited(write.done.catchError((_) {}).whenComplete(() {
+      final key = (_owner, habitId);
+      if (identical(_habitWrites[key], write)) {
+        _habitWrites.remove(key);
+        _forgetSaved(key); // M28 · B9-F1b
+      }
+      write.prev = null; // B4c: what is over is not walked back to
+    }));
+  }
+
+  /// M26 · FOLLOW3 · REVIEW_FOLLOW1 F3: a write answered after this notifier
+  /// was replaced (A -> B -> A). The one that replaced it may have read before
+  /// the write landed. Also after a failure: the row may be stored all the
+  /// same, its answer lost.
+  final void Function() _landedAfterReplaced;
+
+  static void _noop() {}
+
+  void _rereadIfReplaced() {
+    if (!mounted) _landedAfterReplaced();
   }
 
   /// P0-FL-59e · whose habits these are: the member signed in when this was
@@ -100,20 +377,60 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
     return false;
   }
 
+  /// Reads started, and the newest one shown: an older answer never replaces
+  /// a newer one.
+  int _reads = 0;
+  int _shownRead = 0;
+
+  /// Writes begun; a read asked before the newest one may not hold it.
+  int _writesStarted = 0;
+  int _ticksOut = 0;
+  bool _readWaiting = false;
+
+  bool get _writing => _ticksOut > 0 || _valueWrites.isNotEmpty;
+
   Future<void> _load() async {
     state = const AsyncValue.loading();
+    await _read(inPlace: false);
+  }
+
+  /// M26 · FIXR4 · REVIEW_FOLLOW3 F1: a write this list did not send has been
+  /// answered (the replaced notifier's), or an add whose answer was lost. Read
+  /// again IN PLACE: replacing this notifier let a second one write the same
+  /// habit while this one's write was out (M23 · D-13). Waits for this one's
+  /// writes; a read that fails keeps the list drawn (F2).
+  Future<void> rereadInPlace() async {
+    if (!mounted) return;
+    if (_writing) {
+      _readWaiting = true;
+      return;
+    }
+    await _read(inPlace: true);
+  }
+
+  /// This notifier's last write has been answered: the read that waited.
+  void _writeAnswered() {
+    if (!_readWaiting || _writing || !mounted) return;
+    _readWaiting = false;
+    unawaited(_read(inPlace: true));
+  }
+
+  Future<void> _read({required bool inPlace}) async {
     // These reads ask as whoever is signed in. Not this list's member any
     // more, the answer is not for it (its replacement loads its own).
     if (_signedIn != _owner) return;
+    final read = ++_reads;
+    final writes = _writesStarted;
     try {
       final results = await Future.wait([
         _svc.getMyHabits(),
         _svc.getTodayHabitLogs(),
-        _svc.getHabitStreaks(),
+        _svc.getHabitHistory(),
       ]);
       final raw     = results[0] as List<Map<String, dynamic>>;
       final logs    = results[1] as List<Map<String, dynamic>>;
-      final streaks = results[2] as Map<String, int>;
+      final history =
+          results[2] as Map<String, ({Set<String> days, int streak})>;
       final logMap  = {for (final l in logs) l['habit_id'] as String: l};
 
       List<Habit> habits;
@@ -124,9 +441,13 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
         habits = raw.map((h) {
           final id = h['id'] as String;
           final log = logMap[id];
-          final target = (h['target_value'] as num?)?.toDouble() ?? 1;
-          final currentVal = (log?['value'] as num?)?.toDouble() ?? 0;
-          final streak = streaks[id] ?? 0;
+          // M22 · X-01: NaN/±Infinity (sent as strings) read as no value.
+          final target = finiteNumberOrNull(
+                  h['target_value'], 'client_habits.target_value $id') ??
+              1;
+          final currentVal =
+              finiteNumberOrNull(log?['value'], 'habit_logs.value $id') ?? 0;
+          final streak = history[id]?.streak ?? 0;
           return Habit(
             id: id,
             name: h['name'] as String,
@@ -136,7 +457,7 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
             unit: h['unit'] as String? ?? 'times',
             currentStreak: streak,
             longestStreak: streak,
-            completedDates: [],
+            completedDates: _days(history[id]?.days),
             isCompletedToday: log?['completed'] == true,
             currentValue: currentVal.toInt(),
             reminderTime: h['reminder_time'] as String?,
@@ -146,11 +467,23 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
       // Replaced mid-load (`habits_assigned`, or another account signing in):
       // the replaced one must not write its stale answer, or schedule reminders.
       if (!mounted || _signedIn != _owner) return;
+      if (read < _shownRead) return;
+      // A tick or value set since this was asked: not over it.
+      if (inPlace && writes != _writesStarted) {
+        await rereadInPlace();
+        return;
+      }
+      _shownRead = read;
       state = AsyncValue.data(habits);
       // Schedule device notifications for all habits that have a reminder time
       HabitReminderService().scheduleHabitReminders(habits);
     } catch (e, st) {
-      if (mounted) state = AsyncValue.error(e, st);
+      if (!mounted || read < _shownRead) return;
+      if (inPlace && state.hasValue) {
+        reportError('LiveHabitNotifier.reread', e, st);
+        return;
+      }
+      state = AsyncValue.error(e, st);
     }
   }
 
@@ -203,86 +536,355 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
       if (h.id != habitId) return h;
       return h.copyWith(
         isCompletedToday: newCompleted,
-        currentValue: newCompleted ? h.targetValue : 0);
+        currentValue: newCompleted ? h.targetValue : 0,
+        completedDates: _withToday(h.completedDates, newCompleted));
     }).toList();
     state = AsyncValue.data(ticked);
 
+    _writesStarted++;
+    _ticksOut++;
+    // M27 · B4b · REVIEW_B4 F8: one write of a habit at a time, the newest
+    // last (M23 · D-13), ticks too: after the member's values and ticks of
+    // this habit that are out or waiting, from any of their lists in this
+    // account generation; a value waiting on another of their lists is not
+    // sent (as for a value, below). A value set after this tick goes after it.
+    final sent = Completer<void>();
+    final write =
+        _HabitWrite(this, null, sent.future, _lastSaved(habitId, habit));
+    final before = _queue(habitId, write);
+    _dequeueWhenDone(habitId, write);
+    if (before != null && !identical(before.by, this)) {
+      _supersede(before);
+    }
     try {
+      if (before != null && _waitsFor(before)) {
+        try {
+          await before.done;
+        } catch (_) {}
+        // Sent only while it is still this member's.
+        if (!_isOwner('habit log')) return true; // nothing was sent, or is said
+        // M27 · B4c · REVIEW_B4b F1: another of the member's lists has a newer
+        // write of the habit (A -> B -> A, or `habits_assigned`): replaced
+        // before it was sent (D-13); nothing is sent, or said.
+        if (write.superseded) return true;
+      }
       await _svc.logHabit(habitId, completed: newCompleted, value: newCompleted ? habit.targetValue.toDouble() : 0);
+      write.saved.habit = ticked.firstWhere((h) => h.id == habitId);
+      _savedBy(write.serial, write.saved.habit); // M28 · B9-F1b
     } catch (e, st) {
       reportError('LiveHabitNotifier.toggleComplete', e, st);
       _failures[habitId] = e;
       // Not the signed-in member's tick: nothing to say to them about it.
       if (!_isOwner('habit log')) return true;
-      _restore(habit);
+      // M27 · B4c · REVIEW_B4b F2: a newer write of the habit follows (a
+      // double tap): what it saves is what is said (M23 · D-13), so this one
+      // does not put the habit back over it.
+      if (write.followed) return true;
+      // M27 · B7 · REVIEW_B4c F2: put back to what the queue last saved, not
+      // to the screen before this tap (it may show an older tap that failed).
+      _restore(write.saved.habit);
+      _recount(write, ticked, 'LiveHabitNotifier.toggleComplete');
       return false;
+    } finally {
+      _ticksOut--;
+      sent.complete();
+      _writeAnswered();
+      _rereadIfReplaced();
     }
+    await _scoreSaved(habit, newCompleted, ticked, 'LiveHabitNotifier.toggleComplete',
+        followed: write.followed, by: write.serial);
+    return true;
+  }
+
+  /// What a saved change of "done today" earns, for the tick and for a
+  /// counted value alike (M18 · CH-1: `updateValue` wrote the same
+  /// `completed: true` and awarded nothing).
+  ///
+  /// [shown] is the list as the change left it on screen.
+  ///
+  /// M27 · B7 · REVIEW_B4c F1: [followed]: a newer write of the habit is queued
+  /// after the one that landed; what it saves decides (M23 · D-13).
+  ///
+  /// M28 · B9-F1: [by]: the [_HabitWrite.serial] of the write that saved.
+  Future<void> _scoreSaved(
+      Habit habit, bool nowDone, List<Habit> shown, String origin,
+      {bool followed = false, required int by}) async {
     // Saved. Scoring is best-effort and never undoes a saved tick.
     // P0-FL-59e · counted from THIS member's habits, so for this member only:
     // `addHabitPoints` SETS the day's habits_points, and after a switch it set
     // the next member's from these counts.
-    if (!_isOwner('habit points')) return true;
+    if (!_isOwner('habit points')) return;
     try {
-      // Replaced meanwhile (`habits_assigned`): the list that was ticked.
-      final updated = mounted ? state.valueOrNull ?? [] : ticked;
+      // Replaced meanwhile (`habits_assigned`, or A -> B -> A): M27 · B4b ·
+      // REVIEW_B4 F8: the member's list as it is now, with this change (it
+      // has landed), so a count the list now drawn has set is not lowered
+      // from the replaced one's older list. With no such list: the list that
+      // was changed.
+      final List<Habit> updated;
+      // The day's count (`addHabitPoints` SETS it).
+      List<Habit> counted;
+      final now = mounted ? null : _memberList();
+      if (mounted) {
+        updated = counted = state.valueOrNull ?? [];
+      } else if (now == null) {
+        updated = counted = shown;
+      } else {
+        updated = [
+          for (final h in now)
+            h.id == habit.id ? h.copyWith(isCompletedToday: nowDone) : h,
+        ];
+        // M27 · B7 · REVIEW_B4c F1: a newer write of the habit follows (a
+        // tick or value the replaced list had waiting was superseded by the
+        // member's list now drawn, or is still to come): the list as drawn,
+        // which shows the newer one, is counted, as a list still drawn counts
+        // itself (above). Forced to this write's "done", the count stayed
+        // "done" while the newer write stored "not done".
+        counted = followed ? now : updated;
+      }
+      final count = _score.addHabitPoints(
+          counted.where((h) => h.isCompletedToday).length, counted.length);
+      _countedBy(habit.id, by); // M28 · B9-F1
+      // M27 · B9 · REVIEW_B7 F1: the list counted may draw a newer write of
+      // the habit that is out or waiting; if that one fails, it counts again.
+      _habitWrites[(_owner, habit.id)]?.recount = (
+        after: count,
+        saved: shown.firstWhere((h) => h.id == habit.id),
+        by: by, // M28 · B9-F1b
+      );
+      await count;
       final completed = updated.where((h) => h.isCompletedToday).length;
-      await _score.addHabitPoints(completed, updated.length);
       // 12 Circle Score (each once-per-day via server dedup).
-      if (newCompleted) {
+      if (nowDone) {
         final engine = ScoreEngine(forUid: _owner);
-        await engine.habitCompleted(habitId);
+        await engine.habitCompleted(habit.id);
         if (habit.name.toLowerCase().contains('water')) await engine.waterGoalHit();
         if (updated.isNotEmpty && completed >= updated.length) await engine.allHabitsToday();
       }
     } catch (e, st) {
-      reportError('LiveHabitNotifier.toggleComplete.points', e, st);
+      reportError('$origin.points', e, st);
     }
-    return true;
+  }
+
+  /// M27 · B9 · REVIEW_B7 F1: [write], the newest write of a habit, failed.
+  /// If the day was counted while it was out or waiting ([_HabitWrite.recount])
+  /// that count may have drawn it as saved (a double tap's second tick, or a
+  /// newer list's value), and nothing counts again until the next write
+  /// crosses. So, after that count, the day is counted again, by the
+  /// existing rule: the list now drawn ([shown] with none), with the habit as
+  /// it last saved. `addHabitPoints` SETS the count. With no count taken
+  /// meanwhile, nothing (a lone failure is not scored).
+  ///
+  /// M28 · B9-F1 (REVIEW_B9): not sent once a newer write of the habit (or
+  /// the recount of one) has counted the day while this one waited: sent
+  /// after that count, the habit as it saved before this failure would
+  /// overwrite what saved since ([_Recounts]).
+  ///
+  /// M28 · B9-F1b (REVIEW_B9_F1 R1): the habit is put in as the newest write
+  /// of it that saved left it ([_memberSaved]), when that write is newer than
+  /// the one the mark holds: a value that saved without a count since.
+  void _recount(_HabitWrite write, List<Habit> shown, String origin) {
+    final mark = write.recount;
+    if (mark == null) return;
+    final key = (_owner, mark.saved.id);
+    final recounts = _recounts[key] ??= _Recounts();
+    recounts.waiting++;
+    unawaited(() async {
+      try {
+        try {
+          await mark.after;
+        } catch (_) {} // its own failure was recorded where it was counted
+        if (!_isOwner('habit points')) return;
+        if (recounts.counted > write.serial) return; // M28 · B9-F1
+        recounts.counted = write.serial;
+        try {
+          final list = (mounted ? state.valueOrNull : _memberList()) ?? shown;
+          final last = _saved[key]; // M28 · B9-F1b
+          final saved =
+              last != null && last.by >= mark.by ? last.habit : mark.saved;
+          final counted = [
+            for (final h in list) h.id == mark.saved.id ? saved : h,
+          ];
+          await _score.addHabitPoints(
+              counted.where((h) => h.isCompletedToday).length, counted.length);
+        } catch (e, st) {
+          reportError('$origin.points', e, st);
+        }
+      } finally {
+        if (--recounts.waiting == 0 && identical(_recounts[key], recounts)) {
+          _recounts.remove(key);
+          _forgetSaved(key); // M28 · B9-F1b
+        }
+      }
+    }());
   }
 
   /// Sets a counted habit's value and says whether it was saved; a failed
   /// write puts the habit back (EC-12).
+  ///
+  /// M23 · D-13: one write at a time per habit, the newest value last. The
+  /// slider calls this on every step of a drag, and each step sent its own
+  /// upsert of the same row at once: whichever answered last was stored (a
+  /// drag to 3 could leave 1), and a step that failed put back the value from
+  /// before it over a newer one that saved. Now, while one is in flight, the
+  /// newest value waits behind it (replacing any older one not yet sent).
+  /// Only the newest value's failure puts the habit back — to what last saved
+  /// — and answers false; a value replaced by a newer one answers true (the
+  /// newer one's answer is what is said).
   Future<bool> updateValue(String habitId, int value) async {
     if (!_isOwner('habit log')) return true; // nothing was sent, or is said
     final habit = _mine(habitId);
     if (habit == null) return false; // nothing was sent
     final habits = state.valueOrNull ?? [];
     final isCompleted = value >= habit.targetValue;
-    state = AsyncValue.data(habits.map((h) {
+    final shown = habits.map((h) {
       if (h.id != habitId) return h;
-      return h.copyWith(currentValue: value, isCompletedToday: isCompleted);
-    }).toList());
+      return h.copyWith(
+          currentValue: value,
+          isCompletedToday: isCompleted,
+          completedDates: _withToday(h.completedDates, isCompleted));
+    }).toList();
+    state = AsyncValue.data(shown);
+    _writesStarted++;
+    final step = (value: value, shown: shown, said: Completer<bool>());
+    final writing = _valueWrites[habitId];
+    if (writing != null && writing.open) {
+      writing.next?.said.complete(true); // replaced before it was sent
+      writing.next = step;
+    } else {
+      final series = _valueWrites[habitId] =
+          _ValueWrites(habit, _lastSaved(habitId, habit))..next = step;
+      // M27 · B4b · REVIEW_B4 F1 (D-05, D-06): a value waiting on another of
+      // the member's lists, in this account generation or an earlier one, is
+      // older than this one: it is not sent. In this generation, this one is
+      // sent after the member's write of the habit that is out or waiting.
+      final ran = Completer<void>();
+      final write = _HabitWrite(this, series, ran.future, series.last);
+      final before = _queue(habitId, write);
+      if (before != null && !identical(before.by, this)) {
+        _supersede(before);
+      }
+      ran.complete(_writeValues(habitId, series, write,
+          after: before != null && _waitsFor(before) ? before.done : null));
+      _dequeueWhenDone(habitId, write);
+    }
+    return step.said.future;
+  }
+
+  /// One habit's value writes, in turn, until none is waiting (D-13).
+  final _valueWrites = <String, _ValueWrites>{};
+
+  Future<void> _writeValues(
+      String habitId, _ValueWrites series, _HabitWrite write,
+      {Future<void>? after}) async {
     try {
-      await _svc.logHabit(habitId, value: value.toDouble(), completed: isCompleted);
-      return true;
-    } catch (e, st) {
-      reportError('LiveHabitNotifier.updateValue', e, st);
-      _failures[habitId] = e;
-      if (!_isOwner('habit log')) return true;
-      _restore(habit);
-      return false;
+      // M27 · B4 · D-06, B4b: after the member's earlier writes of this habit
+      // (their outcome is theirs to say).
+      if (after != null) {
+        try {
+          await after;
+        } catch (_) {}
+      }
+      for (var step = series.next; step != null; step = series.next) {
+        series.next = null;
+        // One that waited is sent only while it is still this member's.
+        if (!_isOwner('habit log')) {
+          step.said.complete(true); // nothing was sent, or is said
+          continue;
+        }
+        final before = series.saved;
+        final isCompleted = step.value >= before.targetValue;
+        try {
+          await _svc.logHabit(habitId,
+              value: step.value.toDouble(), completed: isCompleted);
+        } catch (e, st) {
+          reportError('LiveHabitNotifier.updateValue', e, st);
+          _failures[habitId] = e;
+          // A newer value follows: what it saves is what is said. M27 · B4c ·
+          // REVIEW_B4b F2: so does a newer write of the habit queued after
+          // this series (a tick, or another list's value): it is closed.
+          if (series.next != null || !series.open || !_isOwner('habit log')) {
+            step.said.complete(true);
+            continue;
+          }
+          // M27 · B7 · REVIEW_B4c F2: what the queue last saved (for a lone
+          // series, [before]: the same habit).
+          _restore(series.last.habit);
+          _recount(write, step.shown, 'LiveHabitNotifier.updateValue');
+          step.said.complete(false);
+          continue;
+        }
+        series.saved = series.last.habit =
+            step.shown.firstWhere((h) => h.id == habitId);
+        _savedBy(write.serial, series.saved); // M28 · B9-F1b
+        // Only a value that moved the habit across its target changes what
+        // the day has earned: each step of a slider drag past it does not.
+        if (isCompleted != before.isCompletedToday) {
+          await _scoreSaved(
+              before, isCompleted, step.shown, 'LiveHabitNotifier.updateValue',
+              followed: !series.open, // B7 · REVIEW_B4c F1
+              by: write.serial);
+        }
+        step.said.complete(true);
+      }
+    } finally {
+      // A newer series of this habit may have taken its place (B4b).
+      if (identical(_valueWrites[habitId], series)) _valueWrites.remove(habitId);
+      _writeAnswered();
+      _rereadIfReplaced(); // once, after the last value sent
     }
   }
 
   void incrementValue(String habitId) {
     final habit = _mine(habitId);
     if (habit == null) return;
-    updateValue(habitId, (habit.currentValue + 1).clamp(0, habit.targetValue * 3));
+    // M25 · W6 · NUM-04: the bound floored at 0 (M23-NF-07): a negative target
+    // put it below the lower one, and `clamp` threw.
+    updateValue(habitId, (habit.currentValue + 1).clamp(0, math.max(0, habit.targetValue * 3)));
   }
 
   void decrementValue(String habitId) {
     final habit = _mine(habitId);
     if (habit == null) return;
-    updateValue(habitId, (habit.currentValue - 1).clamp(0, habit.targetValue * 3));
+    updateValue(habitId, (habit.currentValue - 1).clamp(0, math.max(0, habit.targetValue * 3)));
   }
 }
 
-final liveHabitNotifierProvider = StateNotifierProvider<LiveHabitNotifier, AsyncValue<List<Habit>>>((ref) {
+// Typed: it names itself (the re-read after it was replaced).
+final StateNotifierProvider<LiveHabitNotifier, AsyncValue<List<Habit>>>
+    liveHabitNotifierProvider =
+    StateNotifierProvider<LiveHabitNotifier, AsyncValue<List<Habit>>>((ref) {
   // The habits of whoever is signed in now, not of whoever opened Habits first.
   // By the id alone: a token refresh does not throw away what is on screen.
   final uid = ref.watch(currentUserProvider.select((u) => u?.id));
-  return LiveHabitNotifier(CoachProgramService(), ScoreService(forUid: uid));
+  final app = ref.container;
+  return LiveHabitNotifier(CoachProgramService(), ScoreService(forUid: uid),
+      landedAfterReplaced: () =>
+          refreshForAccount(app, uid, rereadLiveHabits),
+      memberList: () => _memberListNow(app, uid),
+      generation: app);
 });
+
+/// M27 · B4b · REVIEW_B4 F8: [owner]'s habit list as their account generation
+/// shows it now; null when it has none drawn, or [owner] is not signed in.
+/// ([refreshForAccount] runs its action at once, on [owner]'s current
+/// container only; here the action only reads.)
+List<Habit>? _memberListNow(ProviderContainer app, String? owner) {
+  List<Habit>? list;
+  refreshForAccount(app, owner, (live) {
+    if (live.exists(liveHabitNotifierProvider)) {
+      list = live.read(liveHabitNotifierProvider).valueOrNull;
+    }
+  });
+  return list;
+}
+
+/// M26 · FIXR4 · F1: [container]'s habit list reads again in place. One that
+/// was never read has nothing to replace: its first read comes later.
+void rereadLiveHabits(ProviderContainer container) {
+  if (!container.exists(liveHabitNotifierProvider)) return;
+  unawaited(
+      container.read(liveHabitNotifierProvider.notifier).rereadInPlace());
+}
 
 // Backwards-compat shim for screens that watch habitNotifierProvider
 final habitNotifierProvider = Provider<List<Habit>>((ref) {

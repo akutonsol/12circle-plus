@@ -278,6 +278,86 @@ void main() {
     });
   });
 
+  // Mission 15 (workout engine, round 2): "filed" was remembered by the VIEW,
+  // which is rebuilt whenever the Zone is left. A member who left after the
+  // log landed and the session did not, then came back and finished, filed the
+  // same workout's log a second time.
+  group('the log of a session is filed once, whichever view retries', () {
+    Future<GoRouter> openRouted(WidgetTester t, ProviderContainer c) async {
+      await t.binding.setSurfaceSize(const Size(700, 1400));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final router = GoRouter(
+        initialLocation: '/active-workout',
+        routes: [
+          ShellRoute(
+            builder: (_, __, child) => Scaffold(body: child),
+            routes: [
+              GoRoute(path: '/home', builder: (_, __) => const Text('home screen')),
+              GoRoute(
+                  path: '/active-workout',
+                  builder: (_, __) => const ActiveWorkoutScreen()),
+            ],
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await t.pumpWidget(UncontrolledProviderScope(
+          container: c, child: MaterialApp.router(routerConfig: router)));
+      await _settle(t);
+      await t.tap(find.textContaining('Warmed Up'));
+      await _settle(t);
+      return router;
+    }
+
+    testWidgets('left after the session failed, then finished: one log row',
+        (t) async {
+      _backend.sessionCompleteFails = true;
+      final router = await openRouted(t, _container());
+      await _tapFinish(t);
+      expect(find.text(workoutSaveRetryLabel), findsOneWidget,
+          reason: 'premise: the save failed');
+      expect(_backend.logInserts, 1, reason: 'premise: the log landed');
+
+      router.go('/home');
+      await _settle(t);
+      expect(find.byType(ActiveWorkoutScreen), findsNothing,
+          reason: 'premise: the view is gone');
+      _backend.sessionCompleteFails = false;
+      router.go('/active-workout');
+      await _settle(t);
+      if (find.textContaining('Warmed Up').evaluate().isNotEmpty) {
+        await t.tap(find.textContaining('Warmed Up'));
+        await _settle(t);
+      }
+      await _tapFinish(t);
+
+      expect(find.byType(WorkoutCompleteDialog), findsOneWidget,
+          reason: 'the retry files the session');
+      expect(_backend.logInserts, 1,
+          reason: 'THE defect: one workout, two log rows');
+    });
+
+    testWidgets('control: a log that failed is filed by the view that comes back',
+        (t) async {
+      _backend.logFails = true;
+      final router = await openRouted(t, _container());
+      await _tapFinish(t);
+      expect(_backend.logInserts, 0);
+      router.go('/home');
+      await _settle(t);
+      _backend.logFails = false;
+      router.go('/active-workout');
+      await _settle(t);
+      if (find.textContaining('Warmed Up').evaluate().isNotEmpty) {
+        await t.tap(find.textContaining('Warmed Up'));
+        await _settle(t);
+      }
+      await _tapFinish(t);
+      expect(_backend.logInserts, 1);
+      expect(find.byType(WorkoutCompleteDialog), findsOneWidget);
+    });
+  });
+
   group('points are for a workout that was filed', () {
     testWidgets('a failed log scores nothing, and the retry that files it does',
         (t) async {

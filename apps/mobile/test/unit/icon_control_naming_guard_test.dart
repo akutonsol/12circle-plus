@@ -35,6 +35,9 @@ import 'package:flutter_test/flutter_test.dart';
 ///   * `coach_checkin_review_screen.dart` — a cross that REMOVES a
 ///     recommendation. "Close" would be wrong, and the package declares only
 ///     "Remove <thing>", never a bare "Remove".
+///     (Named since, 2026-12-06 buildout: `Remove recommendation: <its text>`,
+///     with its "+" as "Add recommendation" — the app's own `Remove <thing>` /
+///     `Add <thing>`.)
 ///   * `exercise_database_screen.dart` — a cross that CLEARS a search field.
 ///     Same reason.
 ///   * `coach_notes_sheet.dart` — a cross wired to `onDelete`. The package
@@ -91,7 +94,14 @@ void main() {
   ///
   /// **This number OVERSTATES the defect, and by a known amount.** See the
   /// verified-false-positive test below.
-  const baseline = 46;
+  // 46 -> 40 (2026-12-06 buildout): the measured count. It was already 42 at
+  // cb3b883 (lowered earlier without the baseline following); the J10
+  // review-screen "+" and cross, named here, take it to 40.
+  // 40 -> 38 (Mission 17 · UX-40): AI Coach's and AI Nutrition's send buttons
+  // named "Send" (NamedIconButton). The workout-complete stars were named too,
+  // by a Semantics outside the tappable, so the scan still counts them (listed
+  // with the verified false positives below).
+  const baseline = 38;
 
   List<({String file, int count})> scan() {
     final files = <File>[
@@ -243,6 +253,19 @@ void main() {
         .readAsStringSync();
     expect(auth, contains("'Show password'"));
     expect(auth, contains("'Hide password'"));
+
+    // Mission 17 · UX-40: named with the app's own words for the same
+    // control — "Send" as the chat's (FIT-026), the stars as Home's rating
+    // dialog's (UX-6).
+    for (final path in const [
+      'lib/features/ai_coach/presentation/ai_coach_screen.dart',
+      'lib/features/ai_nutrition/presentation/ai_nutrition_screen.dart',
+    ]) {
+      expect(File(path).readAsStringSync(), contains("label: 'Send'"),
+          reason: '$path: the send button was named "Send" (UX-40)');
+    }
+    expect(screen, contains("'1 star'"),
+        reason: 'the workout-complete stars were named (UX-40)');
   });
 
   test('A-G8 the scan\'s verified false positives, quantified', () {
@@ -263,6 +286,9 @@ void main() {
           "label: 'Log a meal'",
       'lib/features/ai_nutrition/presentation/ai_nutrition_screen.dart':
           "label: 'Scan a meal'",
+      // Mission 17 · UX-40: _StarRow's stars.
+      'lib/features/workout/presentation/active_workout_screen.dart':
+          "label: '\$label: \${i == 0 ? '1 star'",
     };
 
     namedButCounted.forEach((path, needle) {

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:circle_fitness/core/data/storage_object_missing.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -40,6 +41,10 @@ class RowCheckingPostgrest extends http.BaseClient {
   /// Every non-GET request: `METHOD /path?query body`.
   final writes = <String>[];
 
+  /// M24 · M23-R2-ROWCHK · storage objects (`<path>` in its bucket) a batch
+  /// sign signs; any other path is answered as storage answers a missing one.
+  final signable = <String>{};
+
   /// When set, every write is recorded at once but not answered until this
   /// completes — a save "in flight".
   Completer<void>? gate;
@@ -56,6 +61,7 @@ class RowCheckingPostgrest extends http.BaseClient {
     mode = WriteMode.oneRow;
     reads.clear();
     writes.clear();
+    signable.clear();
   }
 
   @override
@@ -82,6 +88,8 @@ class RowCheckingPostgrest extends http.BaseClient {
               : http.StreamedResponse(const Stream.empty(), 204,
                   request: request);
         case WriteMode.oneRow:
+          final signed = _batchSign(path, body);
+          if (signed != null) return _json(signed, 200, request);
           return asksForRows
               ? _json([
                   {'id': 'row-1'}
@@ -94,9 +102,60 @@ class RowCheckingPostgrest extends http.BaseClient {
         request.headers['Accept']?.contains('vnd.pgrst.object') ?? false;
     final table = path.split('/').last;
     final answer = reads[table];
+    // M23 R2 · a count (`Prefer: count=…`; `.count()` sends it as a HEAD) is
+    // answered as PostgREST answers it: how many rows the read matches, in
+    // Content-Range — `0-(n-1)/n`, or `*/0` when none — and a HEAD has no
+    // body. The rows counted are the ones a read of [table] is answered with.
+    if (request.headers['Prefer']?.contains('count=') ?? false) {
+      final n = answer is Map ? 1 : (answer is List ? answer.length : 0);
+      final headers = {
+        'content-type': 'application/json',
+        'content-range': n == 0 ? '*/0' : '0-${n - 1}/$n',
+      };
+      if (request.method == 'HEAD') {
+        return http.StreamedResponse(const Stream.empty(), 200,
+            request: request, headers: headers);
+      }
+      final body = answer is Map
+          ? (single ? answer : [answer])
+          : (answer is List ? answer : (single ? null : []));
+      return http.StreamedResponse(
+          Stream.value(utf8.encode(jsonEncode(body))), 200,
+          request: request, headers: headers);
+    }
     if (answer is Map) return _json(single ? answer : [answer], 200, request);
     if (answer is List) return _json(answer, 200, request);
     return _json(single ? null : [], 200, request);
+  }
+
+  /// M24 · M23-R2-ROWCHK · storage's batch sign (`createSignedUrlsResult`:
+  /// one POST to `/storage/v1/object/sign/<bucket>` with `{paths}`), answered
+  /// as storage answers it: `200`, one entry per path, signed if it is in
+  /// [signable], else storage-api's missing answer. It was the generic empty
+  /// `204`, which storage never sends, so the request failed. Null for any
+  /// other write, which is answered exactly as before.
+  List<Map<String, Object?>>? _batchSign(String path, String body) {
+    const prefix = '/storage/v1/object/sign/';
+    if (!path.startsWith(prefix)) return null;
+    final bucket = path.substring(prefix.length);
+    if (bucket.isEmpty || bucket.contains('/')) return null;
+    final json = body.isEmpty ? null : jsonDecode(body);
+    final paths = json is Map ? json['paths'] : null;
+    if (paths is! List) return null;
+    return [
+      for (final p in paths.cast<String>())
+        signable.contains(p)
+            ? {
+                'path': p,
+                'signedURL': '/object/sign/$bucket/$p?token=t',
+                'error': null
+              }
+            : {
+                'path': p,
+                'signedURL': null,
+                'error': storageObjectMissingError
+              },
+    ];
   }
 
   http.StreamedResponse _json(Object? body, int status, http.BaseRequest r) =>
@@ -158,6 +217,15 @@ class _MemoryStore extends GotrueAsyncStorage {
       _m[key] = value;
   @override
   Future<void> removeItem({required String key}) async => _m.remove(key);
+}
+
+/// Signs [server]'s seeded member back in, from the same seeded session (no
+/// request is made: it has not expired). For a test that signs them out, so
+/// the cases after it in the file — or before it, in a random order — start
+/// signed in (M18 · review_post PT-6).
+Future<void> restoreSeededSession(RowCheckingPostgrest server) async {
+  final session = await _SeededSession(server.uid).accessToken();
+  await Supabase.instance.client.auth.recoverSession(session!);
 }
 
 /// Initialises the Supabase singleton against [server] with a seeded session.

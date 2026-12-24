@@ -957,6 +957,8 @@ void main() {
             expect(seen, isEmpty, reason: seen.join('\n\n'));
             for (final f in [bar, find.byType(CoachVoicePlayer)]) {
               expectTextNotShrunk(t, f, s);
+              // M17 · UX-51: and no text cut off by a fixed-size box.
+              expectNoTextClipped(t, f);
               final area = find.descendant(of: f, matching: find.byType(GestureDetector)).first;
               expect(t.getSize(area).height, greaterThanOrEqualTo(44));
             }

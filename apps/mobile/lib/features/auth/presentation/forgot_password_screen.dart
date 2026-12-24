@@ -1,19 +1,20 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/errors/auth_error_text.dart';
 import '../../../core/observability/app_failure.dart';
+import '../domain/auth_provider.dart' show authServiceProvider;
 import 'widgets/auth_design.dart';
 
-class ForgotPasswordScreen extends StatefulWidget {
+class ForgotPasswordScreen extends ConsumerStatefulWidget {
   const ForgotPasswordScreen({super.key});
   @override
-  State<ForgotPasswordScreen> createState() => _ForgotPasswordScreenState();
+  ConsumerState<ForgotPasswordScreen> createState() =>
+      _ForgotPasswordScreenState();
 }
 
-class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
+class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   final _emailController = TextEditingController();
   bool _loading = false;
   bool _sent = false;
@@ -32,12 +33,11 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     }
     setState(() => _loading = true);
     try {
-      await Supabase.instance.client.auth.resetPasswordForEmail(
-        email,
-        // On web, send the user back to the running app origin so supabase_flutter
-        // parses the recovery token and fires passwordRecovery (router → /reset-password).
-        redirectTo: kIsWeb ? Uri.base.origin : null,
-      );
+      // RM-2: through the one reset request the app has. This screen sent
+      // its own, back to the bare origin: without `?recovery=1` main.dart
+      // does not bind the recovery, so the link signed the member in without
+      // the set-a-new-password form.
+      await ref.read(authServiceProvider).resetPassword(email);
       if (mounted) setState(() { _loading = false; _sent = true; });
     } catch (e, st) {
       reportError('ForgotPasswordScreen._submit', e, st);
@@ -48,6 +48,13 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     }
   }
 
+  /// M18 · OA-3: back where the member came from. Settings opens this page
+  /// with `push` for a signed-in member ("Change password"); `go('/login')`
+  /// sent them through the auth-route redirect to their role's home (or to
+  /// "Couldn't load your account"). The codebase's back idiom: pop, or go to
+  /// /login when there is nothing to pop (reached by `go`, signed out).
+  void _back() => context.canPop() ? context.pop() : context.go('/login');
+
   @override
   Widget build(BuildContext context) {
     SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.light.copyWith(statusBarColor: Colors.transparent));
@@ -56,7 +63,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       return AuthScaffold(
         title: 'Check your email',
         subtitle: 'We sent a password reset link to your email address.',
-        onBack: () => context.go('/login'),
+        onBack: _back,
         children: [
           const SizedBox(height: 12),
           Center(child: Container(
@@ -65,7 +72,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
               border: Border.all(color: AuthColors.purpleLight.withValues(alpha: 0.4), width: 1.5)),
             child: const Icon(Icons.mark_email_read_outlined, color: AuthColors.purpleLight, size: 40))),
           const SizedBox(height: 32),
-          AuthButton(label: 'Back to Sign In', onTap: () => context.go('/login')),
+          AuthButton(label: 'Back to Sign In', onTap: _back),
         ],
       );
     }
@@ -73,8 +80,10 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     return AuthScaffold(
       title: 'Reset password',
       subtitle: 'Enter your email and we will send you a reset link.',
-      onBack: () => context.go('/login'),
-      footer: AuthFooterLink(prefix: 'Remembered it?', action: 'Sign In', onTap: () => context.go('/login')),
+      onBack: _back,
+      // M18 · review_post PL-3: the footer's Sign In is the same way back as
+      // Back (a signed-in member from Settings returns there).
+      footer: AuthFooterLink(prefix: 'Remembered it?', action: 'Sign In', onTap: _back),
       children: [
         AuthField(controller: _emailController, hint: 'Email address', keyboardType: TextInputType.emailAddress),
         const SizedBox(height: 24),

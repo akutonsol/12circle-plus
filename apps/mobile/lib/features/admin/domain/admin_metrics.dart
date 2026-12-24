@@ -21,6 +21,8 @@ library;
 
 import 'dart:convert';
 
+import '../../../core/utils/finite_number.dart';
+
 /// Why a figure has no value. The UI needs the distinction: one of these is an
 /// authorization outcome and the other is an absence of data.
 enum MetricAbsence {
@@ -221,7 +223,9 @@ class AdminUserOverview {
         coachesNoClientThisMonth: _int(r['coaches_no_client_this_month']),
         coachClientsServed: _int(r['coach_clients_served']),
         coachClientsPerActiveCoach:
-            (r['coach_clients_per_active_coach'] as num?)?.toDouble(),
+            // M26 · W1 · M26-TRI-01: a `numeric` ratio; "NaN" threw (X-01).
+            finiteNumberOrNull(r['coach_clients_per_active_coach'],
+                'admin_user_overview.coach_clients_per_active_coach'),
         age18to30: _int(r['age_18_30']),
         age30to45: _int(r['age_30_45']),
         age45to60: _int(r['age_45_60']),
@@ -443,7 +447,9 @@ class AdminRevenueOverview {
         payoutMissing: _int(r['payout_missing']),
         churnCancellationsMonth: _int(r['churn_cancellations_month']),
         churnActiveAtMonthStart: _int(r['churn_active_at_month_start']),
-        churnRatePct: (r['churn_rate_pct'] as num?)?.toDouble(),
+        // M26 · W1 · M26-TRI-01: a `numeric` ratio; "NaN" threw (X-01).
+        churnRatePct: finiteNumberOrNull(
+            r['churn_rate_pct'], 'admin_revenue_overview.churn_rate_pct'),
         churnFirstCancellationAt: _date(r['churn_first_cancellation_at']),
         churnDenominatorBasis: r['churn_denominator_basis'] as String?,
       );

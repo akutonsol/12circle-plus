@@ -44,8 +44,10 @@ class OnboardingScreen extends StatelessWidget {
               SizedBox(width: 34, height: 34,
                 child: Image.asset('assets/images/12circle-fab.png', fit: BoxFit.contain)),
               const SizedBox(width: 10),
-              const Text('12Circle Fitness', style: TextStyle(
-                color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: 0.3)),
+              const Flexible(
+                child: Text('12Circle Fitness', style: TextStyle(
+                  color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: 0.3)),
+              ),
             ]),
           ),
         ),
@@ -54,7 +56,9 @@ class OnboardingScreen extends StatelessWidget {
         SafeArea(
           child: Align(
             alignment: Alignment.bottomCenter,
-            child: Padding(
+            // M17 · UX-34: scrolls when taller than the screen (large text);
+            // at the bottom, as before, when it fits.
+            child: SingleChildScrollView(child: Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
               child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('WELCOME TO YOUR JOURNEY', style: TextStyle(
@@ -89,7 +93,7 @@ class OnboardingScreen extends StatelessWidget {
                   ),
                 )),
               ]),
-            ),
+            )),
           ),
         ),
       ]),

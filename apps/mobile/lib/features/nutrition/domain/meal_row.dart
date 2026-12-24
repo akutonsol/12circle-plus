@@ -128,7 +128,7 @@ class MacroFigure {
   /// The visible form is two fragments on either side of a number, which
   /// announces as a fragment. This is the sentence.
   String get spoken => target == null
-      ? '$name $value grams'
+      ? '$name $value ${value == 1 ? 'gram' : 'grams'}'
       : '$name $value of $target grams';
 }
 

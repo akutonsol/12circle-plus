@@ -75,7 +75,10 @@ class _Server extends http.BaseClient {
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final path = request.url.path;
     final select = request.url.queryParameters['select'] ?? '*';
-    final start = DateTime.now().subtract(const Duration(days: 6));
+    // review_post PT-7: this week's Monday, by calendar (it was "6 days ago",
+    // which put the one-week block's end in the past on most weekdays).
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month, now.day - (now.weekday - 1));
     Object? body = [];
     if (path.endsWith('/coach_client_relationships')) {
       body = [{'client_id': 'c1'}, {'client_id': 'c2'}];
@@ -138,7 +141,16 @@ void main() {
 
   test("a hand-built program's block end is known from its own length", () async {
     final s = await signals();
-    expect(s['c1']!.daysUntilBlockEnds, 1,
+    // M18 · CL-6: the block's last day is the Sunday of its last week (week 1
+    // being the Monday-to-Sunday week containing start_date, as the client's
+    // schedule counts). This expected 1, `start + 7 days`, which is that rule
+    // only when the start is a Monday and is a day late even then.
+    // review_post PT-7: the fixture starts this Monday and lasts one week, so
+    // the block ends this Sunday: 6 days away on a Monday, 0 on the Sunday
+    // (not the lib's formula restated; never in the past).
+    final expected = 7 - DateTime.now().weekday;
+    expect(s['c1']!.daysUntilBlockEnds, expected,
         reason: 'plan.duration_weeks only: a Program Builder program had no end');
+    expect(s['c1']!.blockEndsOn, 'Sunday');
   });
 }

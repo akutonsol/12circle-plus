@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/identity/landed_writes.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
@@ -112,6 +113,11 @@ class _CoachAvailabilityScreenState extends State<CoachAvailabilityScreen> {
   int _loadSeq = 0;
   StreamSubscription<AuthState>? _authSub;
 
+  /// M27 · D-02: a slot or session change made by another copy of this page
+  /// (or by a slot sheet no longer open) is read again when it lands (that
+  /// copy may be gone: closed, or an account switch A -> B -> A).
+  late final StreamSubscription<void> _landed;
+
   String? get _uid => _db.auth.currentUser?.id;
 
   @override
@@ -123,11 +129,15 @@ class _CoachAvailabilityScreenState extends State<CoachAvailabilityScreen> {
     _authSub = _db.auth.onAuthStateChange.listen((_) => _followAccount(),
         onError: (Object e, StackTrace s) =>
             reportError('CoachAvailabilityScreen.onAuthStateChange', e, s));
+    _landed = onLanded(LandedData.coachAvailability, () {
+      if (mounted) _load();
+    }, self: this);
   }
 
   @override
   void dispose() {
     _authSub?.cancel();
+    _landed.cancel();
     super.dispose();
   }
 
@@ -220,6 +230,8 @@ class _CoachAvailabilityScreenState extends State<CoachAvailabilityScreen> {
           .delete()
           .eq('id', id)
           .select('id');
+      // M27 · D-02: other copies read again; this one does below.
+      sayLanded(LandedData.coachAvailability, owner, from: this);
       if (!mounted || !mine()) return;
       setState(() {
         _deleting.remove(id);
@@ -288,6 +300,8 @@ class _CoachAvailabilityScreenState extends State<CoachAvailabilityScreen> {
       if ((rows as List).isEmpty) {
         reportError('CoachAvailabilityScreen._cancelSession',
             StateError('coaching_calls update matched no row'));
+        // M27 · D-02: other copies read again; this one does below.
+        sayLanded(LandedData.coachAvailability, owner, from: this);
         if (!mounted || !mine()) return;
         setState(() => _cancelling.remove(id));
         // P0-FL-46 review N2 · a failure notice is announced (live region).
@@ -315,6 +329,10 @@ class _CoachAvailabilityScreenState extends State<CoachAvailabilityScreen> {
     final slotId = call['availability_slot_id'] as String?;
     final slotError = slotId == null ? null : await _reopenSlot(slotId, owner);
     if (_accountChanged('_cancelSession', 'Session-cancelled notification', owner)) return;
+    // M27 · D-02: the session is cancelled and its slot reopen answered:
+    // other copies read again (REVIEW_B2 F9: without waiting for the
+    // notification below); this one does at the end.
+    sayLanded(LandedData.coachAvailability, owner, from: this);
     // Best-effort, and reported: the cancel above is saved, and a failed
     // notification thrown from here read as a failed cancel (N3).
     var notified = false;
@@ -340,8 +358,13 @@ class _CoachAvailabilityScreenState extends State<CoachAvailabilityScreen> {
     final done =
         notified ? 'Session cancelled — client notified.' : 'Session cancelled.';
     if (slotError == null) {
-      _endWithAccount(messenger, owner,
-          messenger.showSnackBar(SnackBar(content: Text(done))));
+      // REVIEW_B2 F5: after A -> B -> A [messenger] belongs to the generation
+      // that went: nothing is shown on it (showing it there throws). Whether
+      // the notice should be said in the new one is the owner's decision.
+      if (messenger.mounted) {
+        _endWithAccount(messenger, owner,
+            messenger.showSnackBar(SnackBar(content: Text(done))));
+      }
     } else {
       _sayReopenFailed(messenger, slotId!, slotError, owner,
           lead: '${done.substring(0, done.length - 1)}. ');
@@ -381,6 +404,8 @@ class _CoachAvailabilityScreenState extends State<CoachAvailabilityScreen> {
   /// watches the account itself, until it is closed.
   void _sayReopenFailed(ScaffoldMessengerState messenger, String slotId,
       Object e, String? owner, {String lead = ''}) {
+    // REVIEW_B2 F5: not on a messenger whose generation is gone.
+    if (!messenger.mounted) return;
     final next = isNetworkFailure(e)
         ? 'check your connection and tap Reopen slot.'
         : 'tap Reopen slot to try again. If it keeps happening, contact '
@@ -395,9 +420,14 @@ class _CoachAvailabilityScreenState extends State<CoachAvailabilityScreen> {
         onPressed: () async {
           final again = await _reopenSlot(slotId, owner);
           if (_uid != owner) return;
+          // M27 · D-02: other copies read again; this one does below.
+          sayLanded(LandedData.coachAvailability, owner, from: this);
           if (again == null) {
-            _endWithAccount(messenger, owner, messenger.showSnackBar(
-                const SnackBar(content: Text('Slot reopened.'))));
+            // REVIEW_B2 F5: not on a messenger whose generation is gone.
+            if (messenger.mounted) {
+              _endWithAccount(messenger, owner, messenger.showSnackBar(
+                  const SnackBar(content: Text('Slot reopened.'))));
+            }
           } else {
             _sayReopenFailed(messenger, slotId, again, owner);
           }
@@ -435,7 +465,7 @@ class _CoachAvailabilityScreenState extends State<CoachAvailabilityScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (_) => _OwnedRoute(owner: owner, child: _AddSlotSheet(
-          owner: owner, onSaved: () { if (mounted) _load(); })),
+          owner: owner, page: this, onSaved: () { if (mounted) _load(); })),
     );
   }
 
@@ -492,8 +522,12 @@ class _CoachAvailabilityScreenState extends State<CoachAvailabilityScreen> {
               // P0-FL-58 · room under the last card: the Add Slot button
               // floats over the list and covered its delete button. (96 at 1×;
               // it grows with that button.)
+              // M24 · REVIEW_I3_C3 C3-R4: by the factor the button's label
+              // gets, not `scale(40)` (40 as if it were a font: a non-linear
+              // scaler grows a 40 sp font far less than a 13–14 sp label).
+              // The same at 1× and under linear scaling.
               padding: EdgeInsets.fromLTRB(16, 16, 16,
-                  56 + MediaQuery.textScalerOf(context).scale(40)),
+                  56 + 40 * _labelFactor(context, theme)),
               children: [
                 if (_loadError != null) ...[
                   SectionLoadFailure(
@@ -780,7 +814,11 @@ class _AddSlotSheet extends StatefulWidget {
   /// published.
   final String owner;
   final VoidCallback onSaved;
-  const _AddSlotSheet({required this.owner, required this.onSaved});
+
+  /// M27 · D-02: the page that opened it, which [onSaved] reads again.
+  final Object page;
+  const _AddSlotSheet(
+      {required this.owner, required this.page, required this.onSaved});
   @override
   State<_AddSlotSheet> createState() => _AddSlotSheetState();
 }
@@ -821,6 +859,12 @@ class _AddSlotSheetState extends State<_AddSlotSheet> {
         'type': _type,
         'is_booked': false,
       });
+      // M27 · D-02: other copies of the page read again. The page that
+      // opened this sheet does through [onSaved] while the sheet is open;
+      // once the sheet is gone (closed, or an account switch A -> B -> A)
+      // nothing calls it, so that page hears this too.
+      sayLanded(LandedData.coachAvailability, widget.owner,
+          from: mounted && mine() ? widget.page : null);
       if (mounted && mine()) {
         _popRoute(context);
         widget.onSaved();
@@ -1056,4 +1100,13 @@ class _LoadFailed extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// M24 · C3-R4: the factor the text scaler gives the Add Slot label's font
+/// (an extended FAB's label: the FAB theme's style, else `labelLarge`).
+double _labelFactor(BuildContext context, ThemeData theme) {
+  final size = theme.floatingActionButtonTheme.extendedTextStyle?.fontSize ??
+      theme.textTheme.labelLarge?.fontSize ??
+      14;
+  return MediaQuery.textScalerOf(context).scale(size) / size;
 }

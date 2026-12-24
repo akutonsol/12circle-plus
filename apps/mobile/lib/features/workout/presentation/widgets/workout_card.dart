@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../data/models/workout_model.dart';
+import '../../../../core/utils/count_label.dart';
 
 class WorkoutCard extends StatelessWidget {
   final Workout workout;
@@ -62,7 +63,7 @@ class WorkoutCard extends StatelessWidget {
               children: [
                 _buildChip('${workout.estimatedDuration} min', Icons.timer_outlined),
                 const SizedBox(width: 8),
-                _buildChip('${workout.exercises.length} exercises', Icons.list_outlined),
+                _buildChip(countLabel(workout.exercises.length, 'exercise'), Icons.list_outlined),
                 const SizedBox(width: 8),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),

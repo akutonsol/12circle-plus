@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:circle_fitness/core/data/storage_object_missing.dart';
 import 'package:http/http.dart' as http;
 
 import 'two_member_postgrest.dart';
@@ -36,6 +37,15 @@ class TwoCoachPostgrest extends TwoMemberPostgrest {
   /// is the 400 the storage API answers for an object that is not there.
   final photos = <String>{};
 
+  /// M27 · B7 · M25-TIA-16(a) (M26 D-01): per request, not per key. The n-th
+  /// request of a key (counted from 1, as it arrives; [count] after it)
+  /// waits for `holdsAt[key][n]` instead of `holds[key]`, and fails (as
+  /// [fails] does) when `failsAt[key]` names n. So an earlier read of a key
+  /// can succeed while a later one fails, each released on its own. Empty by
+  /// default: every key answers as before.
+  final holdsAt = <String, Map<int, Completer<void>>>{};
+  final failsAt = <String, Set<int>>{};
+
   void seed(String table, String who, List<Map<String, Object?>> rows) =>
       (data[table] ??= {})[who] = rows;
 
@@ -53,6 +63,8 @@ class TwoCoachPostgrest extends TwoMemberPostgrest {
     data.clear();
     writes.clear();
     photos.clear();
+    holdsAt.clear();
+    failsAt.clear();
   }
 
   @override
@@ -65,6 +77,7 @@ class TwoCoachPostgrest extends TwoMemberPostgrest {
         : path.split('/').last;
     final key = '${request.method} $table:$who';
     calls.add(key);
+    final nth = count(key); // B7: this request is the nth of its key
     final isRead = request.method == 'GET' || _readRpcs.contains(table);
     final single =
         request.headers['Accept']?.contains('vnd.pgrst.object') ?? false;
@@ -88,9 +101,9 @@ class TwoCoachPostgrest extends TwoMemberPostgrest {
         body: body is Map ? body : <String, Object?>{'rows': body},
       ));
     }
-    final hold = holds[key];
+    final hold = holdsAt[key]?[nth] ?? holds[key];
     if (hold != null) await hold.future;
-    if (fails.contains(key)) {
+    if (fails.contains(key) || (failsAt[key]?.contains(nth) ?? false)) {
       return _json(
           {'message': 'refused SECRET_TABLE', 'code': 'XX000'}, 500, request);
     }
@@ -103,7 +116,7 @@ class TwoCoachPostgrest extends TwoMemberPostgrest {
         for (final p in paths)
           photos.any(p.endsWith)
               ? {'path': p, 'signedURL': '/object/sign/progress-photos/$p?token=t', 'error': null}
-              : {'path': p, 'signedURL': null, 'error': 'Either the object does not exist or you do not have access to it'},
+              : {'path': p, 'signedURL': null, 'error': storageObjectMissingError},
       ], 200, request);
     }
     if (path.contains('/object/sign/') && photos.any(path.endsWith)) {

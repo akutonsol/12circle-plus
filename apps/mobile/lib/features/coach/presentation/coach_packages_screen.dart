@@ -1,13 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/widgets/line_width.dart';
 import '../../../shared/theme/app_background.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../payments/domain/payment_provider.dart';
 import '../data/package_service.dart';
 import '../domain/package_provider.dart';
+import '../../../core/utils/count_label.dart';
+import '../../../core/utils/decimal_input.dart';
+import '../../../core/utils/finite_number.dart';
 
 const _card   = Color(0xFF0E0B16);
 const _border = Color(0xFF1A1020);
@@ -139,24 +144,34 @@ class _CoachPackagesScreenState extends ConsumerState<CoachPackagesScreen> {
     // P0-FL-53b · a failed delete escaped unhandled: no message, the package
     // simply stayed. Recorded and said.
     final messenger = ScaffoldMessenger.of(context);
+    // M26 · W2 · M26-TRI-04: taken before the await; the re-reads below
+    // follow [owner] (refreshForAccount), this screen open or not.
+    final container = ProviderScope.containerOf(context, listen: false);
     final Object? removal;
     try {
       removal = await ref.read(packageServiceProvider).deletePackage(id);
     } catch (e, st) {
       reportError('CoachPackagesScreen.deletePackage', e, st);
+      // No row matched: the package may already be gone, so re-read the list
+      // (M26 · W2: in [owner]'s generation NOW; nothing for another account).
+      if (e is PackageNotChanged) {
+        refreshForAccount(container, owner,
+            (live) => live.invalidate(myPackagesProvider));
+      }
       // Left, or another coach signed in: not theirs to hear.
       if (!mounted || _for != owner) return;
       messenger.showSnackBar(SnackBar(content: Semantics(
           liveRegion: true,
           child: Text(couldntMessage('delete this package', e)))));
-      // No row matched: the package may already be gone, so re-read the list.
-      if (e is PackageNotChanged) ref.invalidate(myPackagesProvider);
       return;
     } finally {
       _deleting.remove(id);
     }
+    // M26 · W2 · M26-TRI-04: in [owner]'s generation NOW (`if (!mounted)`
+    // skipped it after A -> B -> A); nothing for another account.
+    refreshForAccount(
+        container, owner, (live) => live.invalidate(myPackagesProvider));
     if (!mounted) return;
-    ref.invalidate(myPackagesProvider);
     // Delete hid the package instead: the card says so, and so does this — only
     // the badge changed, so a screen reader heard nothing (P0-FL-56b).
     if (removal == PackageRemoval.hidden && _for == owner) {
@@ -187,7 +202,10 @@ class _PackageCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final type = pkg['type'] as String? ?? 'monthly';
     final color = _typeColor(type);
-    final price = (pkg['price'] as num?)?.toDouble() ?? 0;
+    // M25 · NUM-X3-F9: a stored NaN / ±Infinity ("NaN") is the existing no
+    // price (recorded); `as num?` threw and lost this card.
+    final price =
+        finiteNumberOrNull(pkg['price'], 'coach_packages.price ${pkg['id']}') ?? 0;
     final sessions = (pkg['sessions'] as num?)?.toInt() ?? 0;
     final per = _isRecurring(type) ? '/mo' : type == 'per_session' ? '/session' : '';
     return Container(
@@ -200,7 +218,25 @@ class _PackageCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: color.withValues(alpha: 0.25)),
       ),
-      child: Row(children: [
+      // M17 · UX-22: the price goes under the details when it needs more
+      // than 30% of the row (it overflowed at 3x); the menu stays at the right.
+      child: LayoutBuilder(builder: (context, box) {
+        final priceText = '${dollarText(price)}$per';
+        final priceStyle =
+            TextStyle(color: color, fontSize: 18, fontWeight: FontWeight.w800);
+        final under =
+            lineWidth(context, priceText, priceStyle) > box.maxWidth * 0.3;
+        final priceLabel = Text(priceText, style: priceStyle);
+        final menu = PopupMenuButton<String>(
+          color: _card,
+          icon: const Icon(Icons.more_horiz, color: _muted),
+          onSelected: (v) => v == 'edit' ? onEdit() : onDelete(),
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: 'edit', child: Text('Edit', style: TextStyle(color: _white))),
+            PopupMenuItem(value: 'delete', child: Text('Delete', style: TextStyle(color: Color(0xFFFFB4AB)))),
+          ],
+        );
+        return Row(children: [
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -212,9 +248,9 @@ class _PackageCard extends StatelessWidget {
           const SizedBox(height: 8),
           Text(pkg['name'] as String? ?? '',
               style: const TextStyle(color: _white, fontSize: 16, fontWeight: FontWeight.w700)),
-          if (type == 'bulk') Text('$sessions sessions',
+          if (type == 'bulk') Text(countLabel(sessions, 'session'),
               style: const TextStyle(color: _muted, fontSize: 12)),
-          if (type == 'hybrid' && sessions > 0) Text('$sessions sessions/mo included',
+          if (type == 'hybrid' && sessions > 0) Text('${countLabel(sessions, 'session')}/mo included',
               style: const TextStyle(color: _muted, fontSize: 12)),
           if ((pkg['description'] as String?)?.isNotEmpty ?? false) ...[
             const SizedBox(height: 2),
@@ -227,21 +263,17 @@ class _PackageCard extends StatelessWidget {
             const Text('Hidden from clients',
                 style: TextStyle(color: _amber, fontSize: 12, fontWeight: FontWeight.w600)),
           ],
+          if (under) ...[const SizedBox(height: 6), priceLabel],
         ])),
-        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Text('\$${price.toStringAsFixed(0)}$per',
-              style: TextStyle(color: color, fontSize: 18, fontWeight: FontWeight.w800)),
-          PopupMenuButton<String>(
-            color: _card,
-            icon: const Icon(Icons.more_horiz, color: _muted),
-            onSelected: (v) => v == 'edit' ? onEdit() : onDelete(),
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'edit', child: Text('Edit', style: TextStyle(color: _white))),
-              PopupMenuItem(value: 'delete', child: Text('Delete', style: TextStyle(color: Color(0xFFFFB4AB)))),
-            ],
-          ),
-        ]),
-      ]),
+        if (under)
+          menu
+        else
+          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            priceLabel,
+            menu,
+          ]),
+      ]);
+      }),
     );
   }
 }
@@ -286,7 +318,9 @@ class _PackageEditorState extends ConsumerState<_PackageEditor> {
     final e = widget.existing;
     _type = e?['type'] as String? ?? 'per_session';
     _name = TextEditingController(text: e?['name'] as String? ?? '');
-    _price = TextEditingController(text: ((e?['price'] as num?)?.toDouble() ?? 0).toStringAsFixed(0));
+    // M17 · MNY-1: the stored price, cents kept (it was rounded to dollars,
+    // and a save then wrote the rounded price).
+    _price = TextEditingController(text: priceFieldText((e?['price'] as num?) ?? 0));
     _desc = TextEditingController(text: e?['description'] as String? ?? '');
     _sessions = TextEditingController(
         text: ((e?['sessions'] as num?)?.toInt() ?? 0) > 0 ? '${(e?['sessions'] as num).toInt()}' : '');
@@ -313,7 +347,7 @@ class _PackageEditorState extends ConsumerState<_PackageEditor> {
     for (final t in PackageService.sessionTiers) {
       final d = tiers[t];
       if (d != null && d.price > 0) {
-        _tierPrice[t]!.text = d.price.toStringAsFixed(0);
+        _tierPrice[t]!.text = priceFieldText(d.price); // M17 · MNY-1
         _tierName[t]!.text = d.name;
         _tierDesc[t]!.text = d.description;
       }
@@ -334,10 +368,39 @@ class _PackageEditorState extends ConsumerState<_PackageEditor> {
     super.dispose();
   }
 
+  /// M17 · MNY-1: why a price (or the sessions included) cannot be read;
+  /// null when every field can be. An unreadable price was saved as 0, and a
+  /// session tier at 0 is deleted.
+  String? _inputProblem() {
+    if (_type == 'bulk') {
+      for (final t in PackageService.sessionTiers) {
+        final problem =
+            priceInputProblem(_tierPrice[t]!.text, what: '$t-session price');
+        if (problem != null) return problem;
+      }
+      return null;
+    }
+    return priceInputProblem(_price.text) ??
+        (_type == 'hybrid'
+            ? numberInputProblem(_sessions.text,
+                what: 'sessions included per month',
+                whole: true,
+                maxWhole: priceMaxWhole)
+            : null);
+  }
+
   Future<void> _save() async {
     if (_saving || (_type == 'bulk' && !_tiersReady)) return;
     if (ref.read(currentUserProvider)?.id != _owner) return;
+    final problem = _inputProblem();
+    if (problem != null) {
+      setState(() => _error = problem);
+      return;
+    }
     setState(() { _saving = true; _error = null; });
+    // M26 · W2 · M26-TRI-04: taken before the await; the list under this
+    // sheet is re-read for [_owner] (refreshForAccount), sheet open or not.
+    final container = ProviderScope.containerOf(context, listen: false);
     final svc = ref.read(packageServiceProvider);
     // P0-FL-53b · a failed save escaped unhandled: the button spun for good
     // and nothing was said. Now it is recorded and said, and the sheet stays
@@ -348,7 +411,7 @@ class _PackageEditorState extends ConsumerState<_PackageEditor> {
         for (final t in PackageService.sessionTiers)
           t: (
             name: _tierName[t]!.text.trim(),
-            price: double.tryParse(_tierPrice[t]!.text.trim()) ?? 0,
+            price: parsePriceInput(_tierPrice[t]!.text) ?? 0,
             description: _tierDesc[t]!.text.trim(),
           ),
       };
@@ -362,19 +425,22 @@ class _PackageEditorState extends ConsumerState<_PackageEditor> {
         sessions: _type == 'per_session'
             ? 1
             : _type == 'hybrid'
-                ? (int.tryParse(_sessions.text.trim()) ?? 0)
+                ? (parseWholeNumberInput(_sessions.text, maxDigits: priceMaxWhole) ?? 0)
                 : 0,
-        price: double.tryParse(_price.text.trim()) ?? 0,
+        price: parsePriceInput(_price.text) ?? 0,
         description: _desc.text.trim(),
         cancellationPolicy: _cancel.text.trim().isEmpty ? null : _cancel.text.trim(),
       );
     }
     } catch (e, st) {
       reportError('CoachPackagesScreen._PackageEditor._save', e, st);
-      if (!mounted) return;
       // Some tiers were changed before one failed (P0-FL-56b): say which, and
       // re-read the list under this sheet, which now differs.
-      if (e is SessionTiersPartlySaved) ref.invalidate(myPackagesProvider);
+      if (e is SessionTiersPartlySaved) {
+        refreshForAccount(container, _owner,
+            (live) => live.invalidate(myPackagesProvider));
+      }
+      if (!mounted) return;
       // Said inside the sheet: a SnackBar would sit on the Scaffold under it.
       setState(() {
         _saving = false;
@@ -386,7 +452,13 @@ class _PackageEditorState extends ConsumerState<_PackageEditor> {
       });
       return;
     }
-    if (mounted) { setState(() => _saving = false); Navigator.pop(context, true); }
+    if (mounted) { setState(() => _saving = false); Navigator.pop(context, true); return; }
+    // M26 · W2 · M26-TRI-04: the sheet is gone, so `pop(true)` (the screen's
+    // re-read) never happens: re-read for [_owner] in their generation NOW
+    // (after A -> B -> A, A's new list was read before this save landed).
+    // Nothing for another account.
+    refreshForAccount(
+        container, _owner, (live) => live.invalidate(myPackagesProvider));
   }
 
   // ── Type-specific pricing recommendations (premium positioning) ──
@@ -532,7 +604,7 @@ class _PackageEditorState extends ConsumerState<_PackageEditor> {
           ),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
             Text(name, style: const TextStyle(color: _white, fontSize: 12, fontWeight: FontWeight.w700)),
-            Text('\$$price/mo · $sessions sessions', style: const TextStyle(color: _sky, fontSize: 11, fontWeight: FontWeight.w600)),
+            Text('\$$price/mo · ${countLabel(sessions, 'session')}', style: const TextStyle(color: _sky, fontSize: 11, fontWeight: FontWeight.w600)),
           ]),
         ),
       );
@@ -629,7 +701,7 @@ class _PackageEditorState extends ConsumerState<_PackageEditor> {
                       width: 120,
                       child: TextField(
                         controller: _tierPrice[t],
-                        keyboardType: TextInputType.number,
+                        keyboardType: decimalKeyboard, // M17 · MNY-1: cents
                         textAlign: TextAlign.end,
                         style: const TextStyle(color: _white, fontWeight: FontWeight.w800, fontSize: 16),
                         decoration: const InputDecoration(
@@ -653,7 +725,7 @@ class _PackageEditorState extends ConsumerState<_PackageEditor> {
                       : _type == 'consultation'
                           ? 'Price (\$/consultation)'
                           : 'Price (\$/session)',
-                  _price, keyboard: TextInputType.number),
+                  _price, keyboard: decimalKeyboard), // M17 · MNY-1: cents
               if (_type == 'hybrid')
                 _field('Sessions included per month', _sessions,
                     hint: 'e.g. 4', keyboard: TextInputType.number),

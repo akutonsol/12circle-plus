@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
+import '../../../core/utils/decimal_input.dart';
 import '../data/coach_relationship_service.dart';
 
 const _bg     = Color(0xFF030303);
@@ -121,7 +122,8 @@ class _CoachPricingSheetState extends State<_CoachPricingSheet> {
       // recorded as a failed read.
       if (!mounted || _uid != uid) return;
       final p = (row?['pricing_monthly'] as num?)?.toDouble();
-      if (p != null && p > 0) _price.text = p.toStringAsFixed(0);
+      // M17 · MNY-1: cents kept (rounded, a save wrote the rounded price).
+      if (p != null && p > 0) _price.text = priceFieldText(p);
     } catch (e, s) {
       reportError('CoachPricingSheet._load', e, s);
       if (!mounted || _uid != uid) return;
@@ -149,10 +151,15 @@ class _CoachPricingSheetState extends State<_CoachPricingSheet> {
       _followAccount();
       return;
     }
-    final value = double.tryParse(_price.text.trim());
+    final value = parsePriceInput(_price.text);
     if (value == null || value <= 0) {
       // Same rule as before (whether $0 is valid is undecided) — but say it.
-      setState(() => _error = r'Enter a monthly price above $0.');
+      // M17 · MNY-1: a price that cannot be read says why ("49,99" is read);
+      // a negative one is "not above $0", as before.
+      final negative = RegExp(r'^-').hasMatch(_price.text.trim());
+      setState(() => _error =
+          (negative ? null : priceInputProblem(_price.text)) ??
+              r'Enter a monthly price above $0.');
       return;
     }
     setState(() {
@@ -262,7 +269,7 @@ class _CoachPricingSheetState extends State<_CoachPricingSheet> {
             if (!_loading && !_signedOut && _loadError == null) ...[
               TextField(
                 controller: _price,
-                keyboardType: TextInputType.number,
+                keyboardType: decimalKeyboard, // M17 · MNY-1: cents
                 onChanged: (_) {
                   if (_error != null) setState(() => _error = null);
                 },

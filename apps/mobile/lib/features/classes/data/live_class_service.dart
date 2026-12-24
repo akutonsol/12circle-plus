@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/finite_number.dart';
 import 'models/class_model.dart';
 
 class LiveClassService {
@@ -36,7 +37,11 @@ class LiveClassService {
       if (uid != null) {
         myBookings = List<Map<String, dynamic>>.from(
           await _db.from('class_bookings').select('class_id, status').eq('user_id', uid)
-              .inFilter('status', ['confirmed', 'waitlisted']));
+              .inFilter('status', ['confirmed', 'waitlisted'])
+              // M25 · W6 · PS-I4-12: only the classes just listed (at most 40).
+              // Every booking ever was read, unpaged: past max_rows (1000) a
+              // booked upcoming class could show "Book".
+              .inFilter('class_id', [for (final c in data) c['id']]));
       }
       final bookedIds = {
         for (final b in myBookings)
@@ -112,7 +117,9 @@ class LiveClassService {
       isBooked: bookedIds.contains(classId),
       isWaitlisted: waitlistedIds.contains(classId),
       tags: const [],
-      price: (c['price'] as num?)?.toDouble(),
+      // M24 · NUM-03: an unreadable price ('NaN', ±Infinity) is no price,
+      // recorded. Cast, one such class failed every member's class list.
+      price: finiteNumberOrNull(c['price'], 'classes.price $classId'),
     );
   }
 
@@ -128,7 +135,10 @@ class LiveClassService {
   /// another user's booking); the database now does both.
   Future<String> bookClass(String classId) async {
     final uid = _db.auth.currentUser?.id;
-    if (uid == null) return 'confirmed';
+    // M18: nobody signed in (the session ended under an open class screen)
+    // is not a booking: it was answered 'confirmed' with nothing sent, and the
+    // class read "booked". Refused, as LiveChallengeService.join does.
+    if (uid == null) throw StateError('bookClass: not signed in');
     final row = await _db.from('class_bookings').upsert({
       'class_id': classId,
       'user_id': uid,
@@ -142,7 +152,8 @@ class LiveClassService {
   /// (migration 188); the client can neither see nor write anyone else's booking.
   Future<void> cancelBooking(String classId) async {
     final uid = _db.auth.currentUser?.id;
-    if (uid == null) return;
+    // M18: returning here said the seat was given back when nothing was sent.
+    if (uid == null) throw StateError('cancelBooking: not signed in');
     await _db.from('class_bookings')
         .update({'status': 'cancelled'})
         .eq('class_id', classId)
@@ -215,13 +226,21 @@ class LiveClassService {
   }
 
   /// Coach: cancel a class they own (drops it from listings + frees seats).
+  ///
+  /// M24 · B-05a: the row is asked for back. Without it a write that matched
+  /// nothing (not this coach's class, or gone) answered 204 like a real cancel
+  /// and was taken as done. Throws, unrecorded: the caller records it once.
+  /// M24 FX · AB-3: signed out it sent nothing and returned as if done; it
+  /// throws, as bookClass and cancelBooking do.
   Future<void> cancelClass(String classId) async {
     final uid = _db.auth.currentUser?.id;
-    if (uid == null) return;
-    await _db.from('classes')
+    if (uid == null) throw StateError('cancelClass: not signed in');
+    final rows = await _db.from('classes')
         .update({'status': 'cancelled'})
         .eq('id', classId)
-        .eq('coach_id', uid);
+        .eq('coach_id', uid)
+        .select('id');
+    if (rows.isEmpty) throw StateError('cancelClass: classes update matched no row');
   }
 
   /// Coach: classes they have created (upcoming first).

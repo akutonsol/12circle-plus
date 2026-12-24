@@ -1,3 +1,5 @@
+import '../../../../core/time/local_day.dart';
+
 enum ChallengeType { steps, workout, nutrition, habit, custom }
 enum ChallengeStatus { upcoming, active, completed }
 enum BadgeType { bronze, silver, gold, platinum }
@@ -89,6 +91,24 @@ class Challenge {
     required this.emoji,
   });
 
-  int get daysLeft => endDate.difference(DateTime.now()).inDays;
-  double get progressPercent => (myProgress / targetValue).clamp(0.0, 1.0);
+  /// Calendar days from the member's local today to the end day, not counting
+  /// today: the end day itself reads 0 (as before), and after it negative.
+  ///
+  /// M23 · F-10: this was `endDate.difference(DateTime.now()).inDays`, hours
+  /// over 24 from now to the end day's midnight — so at 10:00 on Dec 9 a
+  /// challenge ending Dec 10 read 0, and a 23-hour (spring-forward) day lost
+  /// one more. The days are read as BK-3's `challengeStatusOn` reads them, and
+  /// subtracted as UTC dates so a DST change cannot move the count.
+  int get daysLeft {
+    final end = localDayOf(endDate.toLocal());
+    final today = localDayOf(localNow());
+    return DateTime.utc(end.year, end.month, end.day)
+        .difference(DateTime.utc(today.year, today.month, today.day))
+        .inDays;
+  }
+  /// M24 · F-06a: no target (0, or below) is 0, as Activity's challenge rows
+  /// read it: `myProgress / 0` is NaN or Infinity, which `clamp` made 1.0, so
+  /// a member who had done nothing read 100% and a full bar.
+  double get progressPercent =>
+      targetValue > 0 ? (myProgress / targetValue).clamp(0.0, 1.0) : 0.0;
 }

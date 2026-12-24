@@ -2,12 +2,21 @@
 // the global `exercises` library to content-completeness. Shows live per-field
 // completion and runs the bulk AI enricher (enrich-exercise-content) in a loop,
 // streaming progress. Access-gated: role must be admin or content_manager.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 import '../data/custom_exercise_service.dart';
+import '../../../core/identity/landed_writes.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid;
 import '../../../core/widgets/role_gate.dart';
 import '../../../core/router/app_router.dart' show kQaToolingEnabled;
+import '../../../core/utils/count_label.dart';
+import '../../../core/utils/finite_number.dart';
+import '../../../core/observability/app_failure.dart';
+import '../../workout/presentation/widgets/section_load_failure.dart';
 
 const _bg     = Color(0xFF0A0A0B);
 const _panel2 = Color(0xFF1B1526);
@@ -35,6 +44,10 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
   bool _graphBusy = false;
   bool _intelBusy = false;
   bool _loading = true;
+  // M18 · AW-12: the library read failed — said, not drawn as 0% / complete.
+  Object? _statsError;
+  // M19 · AJ-4: a section's summary that FAILED to load (not "not migrated").
+  Object? _pipelineError, _certError, _graphError, _intelError;
   bool _running = false;
   bool _stop = false;
   final List<String> _log = [];
@@ -57,31 +70,108 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
   // nothing, a running batch loop stops, and late answers are dropped.
   final _firstLoad = RoleConfirmedLoad();
 
+  /// M27 · D-02: an enrichment batch, a rebuild or a seed made by another
+  /// copy of this screen (one that may be gone: closed, or an account switch
+  /// A -> B -> A) reads the figures again when it lands. Before the gate has
+  /// let the member in there is nothing to read again: the first read comes
+  /// after it.
+  late final StreamSubscription<void> _landed;
+
+  /// M27 · D-02: numbers each read; only the newest is applied (the first
+  /// read can still be out when a write lands).
+  int _reads = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _landed = onLanded(LandedData.contentCenter, () {
+      if (mounted && _firstLoad.started) _refresh();
+    }, self: this);
+  }
+
+  @override
+  void dispose() {
+    _landed.cancel();
+    super.dispose();
+  }
+
   void _resetForMember() {
     _total = 0; _filled = {}; _pipeline = null; _cert = null; _graph = null;
     _intel = null; _graphBusy = false; _intelBusy = false; _loading = true;
+    _statsError = null;
+    _pipelineError = null; _certError = null; _graphError = null; _intelError = null;
     _running = false; _stop = true; _log.clear();
   }
 
   Future<void> _refresh() async {
+    // M27 · REVIEW_B3 F4: a screen that is gone reads nothing (its setState
+    // threw "called after dispose()": a batch, rebuild or seed answered after
+    // it closed). The enrichment loops stop on their own `mounted` (below).
+    if (!mounted) return;
     final session = _firstLoad.session;
+    final read = ++_reads;
     setState(() => _loading = true);
     try {
       final s = await _svc.exerciseContentStats();
-      final p = await _svc.contentPipelineStats();
-      final cert = await _svc.certificationSummary();
-      final graph = await _svc.movementGraphStats();
-      final intel = await _svc.intelligenceStats();
-      if (!mounted || !_firstLoad.isCurrent(session)) return;
+      final (p, pErr) = await _optional(_svc.contentPipelineStats);
+      final (cert, cErr) = await _optional(_svc.certificationSummary);
+      final (graph, gErr) = await _optional(_svc.movementGraphStats);
+      final (intel, iErr) = await _optional(_svc.intelligenceStats);
+      if (!mounted || !_firstLoad.isCurrent(session) || read != _reads) return;
+      for (final (origin, e) in [('pipeline', pErr), ('certification', cErr),
+          ('graph', gErr), ('intelligence', iErr)]) {
+        if (e != null) reportError('ExerciseContentCenterScreen.$origin', e);
+      }
       setState(() {
         _total = s.total; _filled = s.filled; _pipeline = p; _cert = cert;
-        _graph = graph; _intel = intel; _loading = false;
+        _graph = graph; _intel = intel; _loading = false; _statsError = null;
+        _pipelineError = pErr; _certError = cErr; _graphError = gErr; _intelError = iErr;
       });
-    } catch (e) {
-      if (!mounted || !_firstLoad.isCurrent(session)) return;
-      setState(() { _loading = false; });
+    } catch (e, st) {
+      if (!mounted || !_firstLoad.isCurrent(session) || read != _reads) return;
+      reportError('ExerciseContentCenterScreen.refresh', e, st);
+      setState(() { _loading = false; _statsError = e; });
       _addLog('Failed to load stats.');
     }
+  }
+
+  // M19 · AJ-4: these summaries answer null for ANY failure, and null was
+  // read as "not migrated" — a timeout told an admin to apply a migration
+  // that is applied. The banner is now kept for the database saying the
+  // function is not there (`schemaAbsent`); the error of any other failure is
+  // returned with the null, to be recorded and said with Try again.
+  Future<(Map<String, dynamic>?, Object?)> _optional(
+      Future<Map<String, dynamic>?> Function() read) async {
+    _svc.lastError = null;
+    final v = await read();
+    final e = v == null ? _svc.lastError : null;
+    return (v, e == null || CustomExerciseService.schemaAbsent(e) ? null : e);
+  }
+
+  /// "Couldn't load [what]" in place of one section, with Try again.
+  Widget _sectionFailure(String what, Object? error) => Padding(
+    padding: const EdgeInsets.only(bottom: 16),
+    child: SectionLoadFailure(what: what, error: error, busy: _loading, onRetry: _refresh,
+        accent: _brand, textColor: _text, mutedColor: _muted));
+
+  /// A failed rebuild: the migration line only when the database says the
+  /// function is not there; any other failure is recorded and said.
+  String _rebuildFailed(String origin, String doWhat, String absentLine) {
+    final e = _svc.lastError;
+    if (e == null || CustomExerciseService.schemaAbsent(e)) return absentLine;
+    reportError('ExerciseContentCenterScreen.$origin', e);
+    return '✗ ${couldntMessage(doWhat, e)}';
+  }
+
+  /// M23 · H-08: a failed enrichment batch — what could not be done, the
+  /// house next step, and the HTTP status the function answered (a server
+  /// fact). It no longer asserts a cause ("check ANTHROPIC_API_KEY") it does
+  /// not know. Recorded.
+  String _batchFailed(String origin, String doWhat) {
+    final e = _svc.lastError;
+    if (e != null) reportError('ExerciseContentCenterScreen.$origin', e);
+    final status = e is FunctionException ? ' (HTTP ${e.status})' : '';
+    return '✗ ${couldntMessage(doWhat, e)}$status';
   }
 
   double _score() {
@@ -102,28 +192,40 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
   Future<void> _enrichAll() async {
     if (_running) return;
     final session = _firstLoad.session;
+    final owner = signedInUid();
     void log(String s) => _addLog(s, session: session);
     setState(() { _running = true; _stop = false; _log.clear(); });
     log('Starting AI content enrichment…');
     var totalUpdated = 0;
     var guard = 0; // safety cap: 601 stubs / ~15 per batch ≈ 45 batches
-    while (!_stop && guard < 80 && _firstLoad.isCurrent(session)) {
+    // M27 · REVIEW_B3 F4: no further batch once the screen has closed (it
+    // stopped there before, on the throw in `_refresh`).
+    while (mounted && !_stop && guard < 80 && _firstLoad.isCurrent(session)) {
       guard++;
+      _svc.lastError = null;
       final r = await _svc.enrichExerciseContent(limit: 15);
+      // M27 · D-02: the other copies read the figures again; this one does
+      // below.
+      if (r != null) sayLanded(LandedData.contentCenter, owner, from: this);
       if (!_firstLoad.isCurrent(session)) return; // another member now
       if (r == null) {
-        log('✗ Batch failed — check ANTHROPIC_API_KEY / deploy of enrich-exercise-content.');
+        log(_batchFailed('enrichContent', 'enrich with AI'));
         break;
       }
       totalUpdated += r.updated;
       log('Batch $guard: +${r.updated} enriched'
-          '${r.failed > 0 ? ' · ${r.failed} failed' : ''} · ${r.remaining} stubs left');
+          '${r.failed > 0 ? ' · ${r.failed} failed' : ''} · ${countLabel(r.remaining, 'stub')} left');
       await _refresh();
-      if (r.remaining == 0 || (r.updated == 0 && r.failed == 0)) break;
+      // M23 · H-11: a batch where nothing was enriched and items failed
+      // ends the run too (it went round up to 80 times).
+      if (r.remaining == 0 || (r.updated == 0 && r.failed == 0) ||
+          (r.updated == 0 && r.failed > 0)) {
+        break;
+      }
     }
     if (!_firstLoad.isCurrent(session)) return;
     log(_stop ? 'Stopped — $totalUpdated enriched this run.'
-                  : 'Done — $totalUpdated exercises enriched this run.');
+                  : 'Done — ${countLabel(totalUpdated, 'exercise')} enriched this run.');
     if (mounted) setState(() => _running = false);
   }
 
@@ -149,12 +251,31 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
             style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
         actions: [
           IconButton(
+            tooltip: 'Refresh',
             icon: const Icon(Icons.refresh_rounded),
             onPressed: _loading || _running ? null : _refresh),
         ],
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: _brand))
+          // review_final FL-5: not while an enrichment run is going — its Stop
+          // lives in the normal view (the figures there are the last read).
+          : _statsError != null && !_running
+          ? ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 40), children: [
+              SectionLoadFailure(
+                what: 'the library stats',
+                error: _statsError,
+                busy: _loading,
+                onRetry: _refresh,
+                accent: _brand,
+                textColor: _text,
+                mutedColor: _muted),
+              const SizedBox(height: 20),
+              const Text('ACTIVITY LOG',
+                  style: TextStyle(color: _muted, fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
+              const SizedBox(height: 10),
+              _logPanel(),
+            ])
           : ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 40), children: [
               _scoreCard(stubs),
               const SizedBox(height: 16),
@@ -180,8 +301,19 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
   // Lifecycle counts + the review-queue entry (needs migration 083).
   Widget _pipelineStrip() {
     final p = _pipeline;
-    int c(String k) => (p?[k] as num?)?.toInt() ?? 0;
+    // M26 · W1 · M26-TRI-01: the summaries' figures are read as every RPC
+    // number is (NUM-08), not `as num?` (a string threw in build).
+    int c(String k) =>
+        finiteNumberOrNull(p?[k], 'exercise_content_stats.$k')?.toInt() ?? 0;
     final queue = c('ai_generated') + c('under_review') + c('needs_revision');
+    // M19 · AJ-4: a failed read is said, and the queue stays reachable (the
+    // queue screen says its own state).
+    if (p == null && _pipelineError != null) {
+      return Column(children: [
+        _sectionFailure('the editorial pipeline', _pipelineError),
+        _queueEntry('—', false),
+      ]);
+    }
     if (p == null) {
       return Container(
         margin: const EdgeInsets.only(bottom: 16),
@@ -213,6 +345,12 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
         chip('AI-certified', c('ai_certified'), _brand),
       ]),
       const SizedBox(height: 8),
+      _queueEntry('$queue', queue > 0),
+    ]);
+  }
+
+  // The way into the review queue; [count] is '—' when it is unknown.
+  Widget _queueEntry(String count, bool attention) =>
       GestureDetector(
         onTap: () => context.push('/content-review'),
         child: Container(
@@ -227,17 +365,15 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
               decoration: BoxDecoration(
-                color: queue > 0 ? _warn.withValues(alpha: 0.18) : _bg,
+                color: attention ? _warn.withValues(alpha: 0.18) : _bg,
                 borderRadius: BorderRadius.circular(20)),
-              child: Text('$queue', style: TextStyle(
-                  color: queue > 0 ? _warn : _muted, fontSize: 12, fontWeight: FontWeight.w800))),
+              child: Text(count, style: TextStyle(
+                  color: attention ? _warn : _muted, fontSize: 12, fontWeight: FontWeight.w800))),
             const SizedBox(width: 6),
             const Icon(Icons.chevron_right_rounded, color: _muted, size: 18),
           ]),
         ),
-      ),
-    ]);
-  }
+      );
 
   Widget _scoreCard(int stubs) {
     final score = _score();
@@ -259,7 +395,7 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
               style: TextStyle(color: c, fontSize: 40, fontWeight: FontWeight.w900, height: 1)),
           const SizedBox(width: 12),
           Padding(padding: const EdgeInsets.only(bottom: 6),
-            child: Text('$_total exercises · $stubs need content',
+            child: Text('${countLabel(_total, 'exercise')} · $stubs need content',
                 style: const TextStyle(color: _muted, fontSize: 12, fontWeight: FontWeight.w600))),
         ]),
       ]),
@@ -304,9 +440,16 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
   // How many exercises each platform module can safely consume (view 084).
   Widget _certSection() {
     final c = _cert;
-    if (c == null) return const SizedBox.shrink();
-    int v(String k) => (c[k] as num?)?.toInt() ?? 0;
-    final avg = (c['avg_overall'] as num?)?.toDouble() ?? 0;
+    if (c == null) {
+      return _certError != null
+          ? _sectionFailure('the certification summary', _certError)
+          : const SizedBox.shrink();
+    }
+    int v(String k) =>
+        finiteNumberOrNull(c[k], 'certification_summary.$k')?.toInt() ?? 0;
+    final avg =
+        finiteNumberOrNull(c['avg_overall'], 'certification_summary.avg_overall') ??
+            0;
     const modules = <String, String>{
       'workout_builder': 'Workout Builder',
       'program_generator': 'Program Generator',
@@ -340,12 +483,18 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
     final g = _graph;
     Future<void> rebuild() async {
       final session = _firstLoad.session;
+      final owner = signedInUid();
       setState(() => _graphBusy = true);
+      _svc.lastError = null;
       final r = await _svc.rebuildMovementGraph();
+      // M27 · D-02: the other copies read the figures again; this one does
+      // below (whatever the answer, as it does).
+      sayLanded(LandedData.contentCenter, owner, from: this);
       if (!_firstLoad.isCurrent(session)) return; // another member now
       _addLog(r == null
-          ? '✗ Graph rebuild failed — apply migration 085 (MIE).'
-          : 'Movement graph rebuilt — ${r['nodes']} nodes · ${r['edges']} edges.');
+          ? _rebuildFailed('rebuildGraph', 'rebuild the movement graph',
+              '✗ Graph rebuild failed — apply migration 085 (MIE).')
+          : 'Movement graph rebuilt — ${r['nodes']} node${r['nodes'] == 1 ? '' : 's'} · ${r['edges']} edge${r['edges'] == 1 ? '' : 's'}.');
       await _refresh();
       if (mounted && _firstLoad.isCurrent(session)) setState(() => _graphBusy = false);
     }
@@ -372,7 +521,9 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
         ),
       ]),
       const SizedBox(height: 10),
-      if (g == null)
+      if (g == null && _graphError != null)
+        _sectionFailure('the movement graph', _graphError)
+      else if (g == null)
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(color: _panel2, borderRadius: BorderRadius.circular(12),
@@ -397,11 +548,18 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
         GestureDetector(
           onTap: _graphBusy ? null : () async {
             final session = _firstLoad.session;
+            final owner = signedInUid();
             setState(() => _graphBusy = true);
+            _svc.lastError = null;
             final r = await _svc.seedWarmupLibrary();
+            // M27 · D-02: as after a rebuild (above).
+            sayLanded(LandedData.contentCenter, owner, from: this);
             if (!_firstLoad.isCurrent(session)) return; // another member now
+            // M23 · H-08: the migration line only when the database says the
+            // function is not there; any other failure is said and recorded.
             _addLog(r == null
-                ? '✗ Warm-up seed failed — apply migrations 085 + 088.'
+                ? _rebuildFailed('seedWarmup', 'seed warm-up library',
+                    '✗ Warm-up seed failed — apply migrations 085 + 088.')
                 : 'Warm-up library seeded — ${r['warmup_edges']} mobility/activation edges.');
             await _refresh();
             if (mounted && _firstLoad.isCurrent(session)) setState(() => _graphBusy = false);
@@ -424,16 +582,22 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
     final n = _intel;
     Future<void> rebuild() async {
       final session = _firstLoad.session;
+      final owner = signedInUid();
       setState(() => _intelBusy = true);
+      _svc.lastError = null;
       final r = await _svc.rebuildExerciseIntelligence();
+      // M27 · D-02: as after a graph rebuild (above).
+      sayLanded(LandedData.contentCenter, owner, from: this);
       if (!_firstLoad.isCurrent(session)) return; // another member now
       _addLog(r == null
-          ? '✗ Intelligence rebuild failed — apply migration 087 (MIE Phase 2).'
-          : 'Intelligence profiles derived — ${r['profiles']} exercises.');
+          ? _rebuildFailed('rebuildIntelligence', 'rebuild the intelligence layer',
+              '✗ Intelligence rebuild failed — apply migration 087 (MIE Phase 2).')
+          : 'Intelligence profiles derived — ${r['profiles']} ${r['profiles'] == 1 ? 'exercise' : 'exercises'}.');
       await _refresh();
       if (mounted && _firstLoad.isCurrent(session)) setState(() => _intelBusy = false);
     }
-    int v(String k) => (n?[k] as num?)?.toInt() ?? 0;
+    int v(String k) =>
+        finiteNumberOrNull(n?[k], 'intelligence_stats.$k')?.toInt() ?? 0;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [
         const Text('PROGRAMMING INTELLIGENCE',
@@ -460,7 +624,9 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
       const Text('Deterministic scoring metadata the AI Coach & builders decide from.',
           style: TextStyle(color: _muted, fontSize: 11)),
       const SizedBox(height: 10),
-      if (n == null)
+      if (n == null && _intelError != null)
+        _sectionFailure('the intelligence layer', _intelError)
+      else if (n == null)
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(color: _panel2, borderRadius: BorderRadius.circular(12),
@@ -477,7 +643,7 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
           const SizedBox(width: 8),
           Expanded(child: _statTile('Engine-ready', '${v('engine_ready')}')),
           const SizedBox(width: 8),
-          Expanded(child: _statTile('Avg conf', (n['avg_confidence'] as num?)?.toStringAsFixed(0) ?? '—')),
+          Expanded(child: _statTile('Avg conf', finiteNumberOrNull(n['avg_confidence'], 'intelligence_stats.avg_confidence')?.toStringAsFixed(0) ?? '—')),
         ]),
         const SizedBox(height: 8),
         Wrap(spacing: 6, runSpacing: 6, children: [
@@ -491,22 +657,31 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
         GestureDetector(
           onTap: _intelBusy ? null : () async {
             final session = _firstLoad.session;
+            final owner = signedInUid();
             void log(String s) => _addLog(s, session: session);
             setState(() => _intelBusy = true);
             log('Starting AI knowledge enrichment…');
             var total = 0; var guard = 0;
-            while (guard < 80 && _firstLoad.isCurrent(session)) {
+            // M27 · REVIEW_B3 F4: as in _enrichAll, none once it has closed.
+            while (mounted && guard < 80 && _firstLoad.isCurrent(session)) {
               guard++;
+              _svc.lastError = null;
               final r = await _svc.enrichExerciseIntelligence(limit: 10);
+              // M27 · D-02: as after a content batch (_enrichAll).
+              if (r != null) sayLanded(LandedData.contentCenter, owner, from: this);
               if (!_firstLoad.isCurrent(session)) return; // another member now
-              if (r == null) { log('✗ Intelligence enrichment failed — set ANTHROPIC_API_KEY + deploy.'); break; }
+              if (r == null) { log(_batchFailed('enrichIntelligence', 'AI-enrich full profiles')); break; } // M23 · H-08
               total += r.updated;
-              log('Batch $guard: +${r.updated} profiled${r.failed > 0 ? ' · ${r.failed} failed' : ''} · ${r.remaining} drafts left');
+              log('Batch $guard: +${r.updated} profiled${r.failed > 0 ? ' · ${r.failed} failed' : ''} · ${countLabel(r.remaining, 'draft')} left');
               await _refresh();
-              if (r.remaining == 0 || (r.updated == 0 && r.failed == 0)) break;
+              // M23 · H-11: nothing enriched and items failed ends the run.
+              if (r.remaining == 0 || (r.updated == 0 && r.failed == 0) ||
+                  (r.updated == 0 && r.failed > 0)) {
+                break;
+              }
             }
             if (!_firstLoad.isCurrent(session)) return;
-            log('AI knowledge enrichment done — $total profiles drafted for review.');
+            log('AI knowledge enrichment done — ${countLabel(total, 'profile')} drafted for review.');
             if (mounted) setState(() => _intelBusy = false);
           },
           child: Container(

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:circle_fitness/core/observability/app_failure.dart';
 import 'package:circle_fitness/features/admin/presentation/observability_screen.dart';
@@ -116,13 +117,33 @@ final _gated = <_Gated>[
       'Admins & content managers only.', 'admin', deniedRole: 'coach'),
 ];
 
+/// M19 · AW-12: `intelligence_review_queue` answered as PostgREST does — it
+/// is `RETURNS TABLE` (migration 117), so a JSON array, `[]` when empty. The
+/// shared fake answers every POST on its write path (204, no body: `null`),
+/// which Knowledge Review read as "not migrated" and now, rightly, as a
+/// failed read.
+class _Postgrest extends RowCheckingPostgrest {
+  _Postgrest(super.uid);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    if (request.method == 'POST' &&
+        request.url.path.endsWith('/rpc/intelligence_review_queue')) {
+      return Future.value(http.StreamedResponse(
+          Stream.value(utf8.encode('[]')), 200,
+          request: request, headers: {'content-type': 'application/json'}));
+    }
+    return super.send(request);
+  }
+}
+
 void main() {
   late RowCheckingPostgrest server;
   final reported = <AppFailure>[];
 
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
-    server = RowCheckingPostgrest(_uid);
+    server = _Postgrest(_uid);
     await initSignedInSupabase(server);
   });
 

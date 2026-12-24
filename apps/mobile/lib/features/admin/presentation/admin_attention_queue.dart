@@ -148,7 +148,7 @@ class _IncidentRowState extends State<_IncidentRow> {
                       [
                         if (i.scope != null) i.scope!,
                         if (i.occurredAt != null)
-                          i.occurredAt!.toIso8601String().split('T').first,
+                          i.occurredAt!.toLocal().toIso8601String().split('T').first,
                       ].join(' · '),
                       style: const TextStyle(
                         color: AdminColors.colorTextMuted,

@@ -73,9 +73,11 @@ final myEventsProvider = FutureProvider<VendorRows>((ref) async {
 });
 
 /// One event's attendees, read for [owner] only (the account the event was
-/// listed for): for anyone else nothing is asked.
-final eventRegistrationsProvider =
-    FutureProvider.family<VendorRows, ({String eventId, String owner})>(
+/// listed for): for anyone else nothing is asked. Dropped with its screen
+/// (M18 · VM-1): kept for the app session, someone who registered after the
+/// vendor first opened the list was missing at the door.
+final eventRegistrationsProvider = FutureProvider.autoDispose
+    .family<VendorRows, ({String eventId, String owner})>(
         (ref, key) async {
   ref.watch(currentUserProvider.select((u) => u?.id));
   final svc = ref.watch(vendorServiceProvider);

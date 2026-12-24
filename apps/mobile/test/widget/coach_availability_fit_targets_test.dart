@@ -116,6 +116,8 @@ void main() {
           await open(tester);
           expect(seen, isEmpty, reason: seen.join('\n\n'));
           expectTextNotShrunk(tester, find.byType(ListView), s);
+          // M17 · UX-51: and no text cut off by a fixed-size box.
+          expectNoTextClipped(tester, find.byType(ListView));
           whole(tester, '09:05', 14, s);
           whole(tester, 'Strategy Consultation', 14, s);
           whole(tester, '30 min • Available', 12, s);
@@ -147,6 +149,8 @@ void main() {
           await openSheet(tester);
           expect(seen, isEmpty, reason: seen.join('\n\n'));
           expectTextNotShrunk(tester, sheet, s);
+          // M17 · UX-51: and no text cut off by a fixed-size box.
+          expectNoTextClipped(tester, sheet);
           whole(tester, 'Strategy Consultation', 12, s, within: sheet);
           whole(tester, '45 min', 13, s, within: sheet);
           // The dropdown text is whole, not clipped at 48px.

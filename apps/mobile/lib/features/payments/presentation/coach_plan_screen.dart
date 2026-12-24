@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/widgets/spread_wrap.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../data/payment_service.dart' show ownerGone, signedInUid;
 import '../domain/payment_provider.dart';
@@ -158,10 +159,14 @@ class _CoachPlanCardState extends ConsumerState<_CoachPlanCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          // M17 · UX-34: the price (or Current) goes under the name when the
+          // two do not fit (SpreadWrap, UX-21).
+          SpreadWrap(
+            spacing: 12,
+            runSpacing: 8,
             children: [
               Column(
+                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(p.name,
@@ -169,7 +174,6 @@ class _CoachPlanCardState extends ConsumerState<_CoachPlanCard> {
                   Text(p.clients, style: const TextStyle(color: _muted, fontSize: 12)),
                 ],
               ),
-              const Spacer(),
               if (widget.isCurrent)
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -182,11 +186,14 @@ class _CoachPlanCardState extends ConsumerState<_CoachPlanCard> {
                 )
               else
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.baseline,
                   textBaseline: TextBaseline.alphabetic,
                   children: [
-                    Text(p.price,
-                        style: const TextStyle(color: _white, fontSize: 22, fontWeight: FontWeight.w800)),
+                    Flexible(
+                      child: Text(p.price,
+                          style: const TextStyle(color: _white, fontSize: 22, fontWeight: FontWeight.w800)),
+                    ),
                     const Text('/mo', style: TextStyle(color: _muted, fontSize: 12)),
                   ],
                 ),

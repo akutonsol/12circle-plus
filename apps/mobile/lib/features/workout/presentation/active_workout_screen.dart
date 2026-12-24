@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,10 +19,13 @@ import 'widgets/section_load_failure.dart' show couldntMessage;
 import 'widgets/zone_action.dart';
 import 'widgets/exercise_guide_sheet.dart';
 import 'widgets/swap_substitutes_list.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../exercise_database/data/custom_exercise_service.dart';
 import '../../exercise_database/data/exercise_database_service.dart';
+import '../../../core/utils/decimal_input.dart';
 import '../../../core/utils/rest_alarm.dart';
+import '../../../core/widgets/chip_strip.dart';
 import '../../coach/data/score_service.dart';
 import '../../scoring/data/score_engine.dart';
 import '../../scoring/domain/score_provider.dart';
@@ -29,6 +33,7 @@ import '../../coach/domain/coach_ecosystem_provider.dart'
     show myAssignedProgramProvider, todaysWorkoutProvider, todayScoreProvider, weekScoresProvider;
 import '../domain/session_complete.dart';
 import '../domain/workout_save.dart';
+import '../../../core/utils/count_label.dart';
 
 const _bg       = Color(0xFF030303);
 const _card     = Color(0xFF0E0B16);
@@ -148,12 +153,29 @@ class _ActiveWorkoutView extends ConsumerStatefulWidget {
 
 class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
   int _elapsedSeconds = 0;
-  int _idleSeconds = 0; // accumulated rest-overrun (overtime) across the session
-  int _overtimePenalties = 0; // recurring overtime deductions for the current rest
+  /// Rest overrun (overtime) banked across the session. A working copy: the
+  /// session's total is app-wide in [sessionIdleProvider] and saved with the
+  /// elapsed clock, so a Zone left and re-entered — or a restart — continues
+  /// it (WR-3). What the CURRENT rest has cost is the rest's own
+  /// ([RestTimerState]), not this view's.
+  int _idleSeconds = 0;
+
+  /// The part of [_idleSeconds] banked while no session was bound yet (a Zone
+  /// re-entered during overtime, STOP tapped before the session lookup came
+  /// back). No other view banked it, so it is ADDED to the session's total
+  /// when the session binds (WR-3 review P2-1), not merged into it.
+  int _unboundIdle = 0;
   /// FIT-002 · "Pause session". The session clock stops; see [_togglePause].
   bool _paused = false;
   Timer? _timer;
   bool _saving = false;
+  /// M23 · review W-2: End is under way (waiting for the set saves, then
+  /// abandoning). A second press of End meanwhile does nothing.
+  bool _ending = false;
+  /// M24 · M23-NF-06: End's abandon is out. Finish pressed meanwhile does
+  /// nothing (see [_completeWorkout]); Finish pressed while End still waits
+  /// for the set saves wins as before (M23 W-1), so this is not [_ending].
+  bool _abandoning = false;
   /// The round each circuit is on, keyed by the circuit's first exercise
   /// index. It lived in a local inside the circuit's StatefulBuilder builder,
   /// which every rebuild -- including the +/- taps' own setState -- reset to 1,
@@ -205,6 +227,10 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
   /// workout afterwards — a field's blur when the finish dialog takes focus, a
   /// row's flush as the screen goes — may open another session for it.
   bool _closed = false;
+  /// M22 · A-04: the app's messenger, kept so that a set save answering
+  /// after this view is gone (the Zone left through the bottom nav) can still
+  /// say it failed. The set it un-ticks is this member's.
+  ScaffoldMessengerState? _messenger;
   /// The activation in flight, shared by every caller so a session is never
   /// opened twice concurrently. Null when none is running.
   Future<WorkoutSessionRecord?>? _activation;
@@ -271,16 +297,7 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     _authEvents = _db.auth.onAuthStateChange.listen((_) {
       if (_db.auth.currentUser?.id != _owner) stopRestSiren();
     }, onError: (Object _, StackTrace __) {});
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_paused) return;
-      setState(() => _elapsedSeconds++);
-      // A checkpoint every 30 s of training. Elapsed time was saved only on
-      // pause, Leave For Now and dispose, so a browser refresh or an app kill
-      // (neither runs dispose) restored the clock to 0: 40 minutes in, the
-      // session resumed at 0:00 and the finished workout recorded only the
-      // time after the refresh — duration, minutes and calories alike.
-      if (_elapsedSeconds % 30 == 0) _saveElapsed();
-    });
+    _startClock();
     // And whenever the app goes to the background, which is often the last
     // chance before the OS kills it.
     _lifecycle = AppLifecycleListener(
@@ -351,7 +368,10 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
       builder: (dctx) => _OwnersOnly(owner: _owner, child: Dialog(
         backgroundColor: _card,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-        child: Padding(
+        // M24 · EA-I4-01: it cannot be dismissed, so its one button must stay
+        // reachable: the content scrolls (as WorkoutCompleteDialog's, and the
+        // admin dialogs', I3_C) instead of overflowing past it at large text.
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Container(
@@ -372,8 +392,13 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
               textAlign: TextAlign.center,
               style: TextStyle(color: _muted, fontSize: 14, height: 1.5)),
             const SizedBox(height: 22),
-            SizedBox(
-              width: double.infinity, height: 50,
+            // M24 · EA-I4-01 (UX-49/50): 50 dp at normal text, as before (the
+            // minimumSize keeps a theme's taller default out), growing only
+            // when the label wraps; the label wraps where it is wider than the
+            // button (a 320 dp phone at 1x), never shrunk.
+            ConstrainedBox(
+              constraints: const BoxConstraints(
+                  minWidth: double.infinity, minHeight: 50),
               child: ElevatedButton(
                 onPressed: () {
                   Navigator.pop(dctx);
@@ -381,12 +406,14 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
                 },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: _brand, foregroundColor: _white,
+                  minimumSize: const Size(0, 50),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
                 child: const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                   Icon(Icons.check_circle_outline_rounded, size: 20),
                   SizedBox(width: 8),
-                  Text('I\'m Warmed Up — Let\'s Go',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                  Flexible(child: Text('I\'m Warmed Up — Let\'s Go',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800))),
                 ]))),
           ]),
         ),
@@ -426,10 +453,6 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
       }
 
       _promptWarmupIfNeeded(session);
-
-      // Every Resume surface reads activeSessionProvider — refresh it now that
-      // the active session has changed.
-      if (mounted) ref.invalidate(activeSessionProvider);
     } catch (e, st) {
       reportError('ActiveWorkoutScreen._startSession', e, st);
       // Not this member's workout any more: nothing to tell them.
@@ -459,9 +482,15 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     return _activation ??= _sessions
         .startWorkout(userId: uid, workout: workout)
         .then((session) {
+      // Every Resume surface reads activeSessionProvider. M26 · FOLLOW1:
+      // re-read as soon as the start is answered, on the member's container of
+      // now, and before anything below that needs this screen (A -> B -> A).
+      refreshForAccount(
+          _app, uid, (live) => live.invalidate(activeSessionProvider));
       // The sets this would bind are the next member's by now.
       requireWorkoutOwner(_db, uid, 'starting a workout');
       _sessionId = session.id;
+      _adoptIdle(session);
       // Bind the in-memory set state to this session — switching workouts
       // clears it so the previous workout's sets can't leak into this one.
       // Sets of THIS workout confirmed while the session was opening, whose
@@ -622,7 +651,6 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     // competing one.
     final session = await _activate(uid, workout);
     if (session == null) return null;
-    if (mounted) ref.invalidate(activeSessionProvider);
     return _sessionId;
   }
 
@@ -638,9 +666,15 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
   /// The warm-up is not asked once they are pressed: the question would go up
   /// over the finish dialog, or over Home after End.
   ///
+  /// Mission 15: also while the session is still being LOOKED UP. Until the
+  /// lookup answers, `_activation` has not begun, so Finish and End waited on
+  /// nothing, closed nothing, and the session the lookup opened a moment later
+  /// stayed `in_progress` and was offered for resume. They now wait on the
+  /// start itself, as the snapshot save does.
+  ///
   /// False when [what]'s member is no longer the one signed in.
   Future<bool> _sessionOpened(String what) async {
-    final opening = _activation;
+    final opening = _activation ?? (_sessionId == null ? _starting : null);
     if (opening != null) {
       _warmupSettled = true;
       await opening.then<void>((_) {}, onError: (Object _, StackTrace __) {});
@@ -655,7 +689,7 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
   Future<void> _persistSet(String exerciseName, String exerciseInstanceId,
       String? libraryExerciseId, String setId, int setNumber,
       String? tempo, int reps, double weightKg, double? rpe, String? notes,
-      bool completed) async {
+      bool completed, {bool completing = false}) async {
     // The workout is filed or ended: an edit now is not part of it.
     if (_closed) return;
     if (!_isOwner('saving a set')) return;
@@ -664,20 +698,41 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     // save does not go out, the set is let go and offered again — never shown
     // as done with no stored row (RM-3 F1). The instance, not a fresh read: by
     // then the in-memory sets can be the next member's.
+    // M18 · workout sweep A1: the same once the session is bound — a save that
+    // COMPLETES a set and does not go out lets the completion go. A later save
+    // of a set already stored as done (a note, a correction) leaves it done:
+    // its stored row still says so.
+    // M18 · reviews S11-1 and S12-1: once the session is bound, the
+    // completion is let go only when no save of the set stored it and the
+    // last one out has answered (a save held for the bind still lets its set
+    // go on failure, as above)
+    // ([ActiveWorkoutNotifier.saveStarted]/[ActiveWorkoutNotifier.saveEnded]):
+    // a later save that succeeds keeps it, one that also fails lets it go,
+    // and a save from before a reset, a session switch or a later tick
+    // changes nothing.
     final sets = _app.read(activeWorkoutProvider.notifier);
     final held = sets.holdForBind(setId);
+    final ticket = sets.saveStarted(setId, completing: completing);
+    var stored = false;
+    var failed = false;
+    // M19 · WK-FIN-1: Finish waits for the saves out ([_setSavesSettled]).
+    // M22 · A-04: registered with the workout, not this view, so a Finish
+    // pressed in a later view of the Zone waits for it too.
+    final out = Completer<void>();
+    sets.saveOut(_workoutId, out.future);
     void notSaved() {
-      if (held && sets.mounted && _isOwner('saving a set')) {
-        sets.releaseUnsaved(setId);
-      }
+      if (!sets.mounted || !_isOwner('saving a set')) return;
+      failed = true;
+      if (held) sets.releaseUnsaved(setId);
     }
+    String? sid;
     try {
-      final sid = await _ensureSession();
+      sid = await _ensureSession();
       if (!_isOwner('saving a set')) return;
       if (sid == null) {
         // No session could be opened to hold it.
         notSaved();
-        _toastSave(couldntMessage('save that set', null));
+        _toastSave(couldntMessage('save that set', null), evenIfLeft: true);
         return;
       }
       await _workoutService.saveSetLog(
@@ -694,19 +749,97 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
         tempo: tempo,
         completed: completed,
       );
+      stored = true;
     } catch (e, st) {
       reportError('ActiveWorkoutScreen._persistSet', e, st);
-      notSaved();
-      _toastSave(couldntMessage('save that set', e));
+      // M23 · A-09: a save can land and its answer be lost. Before a ticked
+      // set is let go, its stored row is read back: stored as done, it stays
+      // done. Let go, its next save sent `completed: false`, which migration
+      // 120's trigger refuses for a stored done set — every edit failed.
+      if (completed &&
+          sid != null &&
+          (held || ticket != null) &&
+          await _storedAsDone(sid, setId)) {
+        stored = true;
+      } else {
+        notSaved();
+      }
+      _toastSave(couldntMessage('save that set', e), evenIfLeft: true);
+    } finally {
+      if (sets.mounted) {
+        sets.saveEnded(setId, ticket, stored: stored, failed: failed);
+      }
+      // After saveEnded: a completion it lets go is gone before Finish looks.
+      // And before `out` completes: Finish's wait loops until the workout has
+      // no save registered, so one still registered here would be waited on
+      // again ([ActiveWorkoutNotifier.savesSettled]).
+      sets.saveIn(_workoutId, out.future);
+      out.complete();
     }
   }
 
-  void _toastSave(String msg) {
-    if (!mounted) return;
+  /// M23 · A-09: whether session [sid] stores [setId]'s row as done, read
+  /// back after a save of the ticked set failed on the client. False when it
+  /// cannot be read (within [_setSavesWait]): the set is then let go, as
+  /// before.
+  ///
+  /// ERR-G1, deliberately: `false` on a failed read is the safe default (the
+  /// set is offered again, as before M23), not a failure passed off as an
+  /// answer; the failure itself is reported.
+  Future<bool> _storedAsDone(String sid, String setId) async {
+    if (!_isOwner('saving a set')) return false;
+    try {
+      final stored = await _workoutService
+          .getSessionCompletedSets(sid)
+          .timeout(_setSavesWait);
+      return stored.values.any((rows) => rows
+          .any((r) => r['set_id'] == setId && r['completed'] == true));
+    } catch (e, st) {
+      reportError('ActiveWorkoutScreen._storedAsDone', e, st);
+      return false;
+    }
+  }
+
+  /// M19 · WK-FIN-1: the set saves out now ([_persistSet]), and any sent
+  /// while waiting for them, have all answered.
+  ///
+  /// M22 · A-04: this workout's saves from ANY view of the Zone, including
+  /// one that was left and rebuilt ([ActiveWorkoutNotifier.savesSettled]).
+  ///
+  /// M19 · R-1: within [_setSavesWait]. Unbounded, a save on a half-open
+  /// socket left Finish spinning and End session disabled until the OS timed
+  /// it out, minutes later. Throws [TimeoutException] past it.
+  Future<void> _setSavesSettled() => _app
+      .read(activeWorkoutProvider.notifier)
+      .savesSettled(_workoutId)
+      .timeout(_setSavesWait);
+
+  static const _setSavesWait = Duration(seconds: 20);
+
+  /// The ids of the sets marked done in [sets].
+  static Set<String> _doneIds(Map<String, Map<String, dynamic>> sets) => {
+        for (final e in sets.entries)
+          if (e.value['completed'] == true) e.key,
+      };
+
+  /// [evenIfLeft]: said through the app's messenger when this view is gone
+  /// (M22 · A-04): a set save answers wherever the member is by then, and the
+  /// set it un-ticks is theirs. Nothing else is said once the view is gone.
+  void _toastSave(String msg, {bool evenIfLeft = false}) {
+    final messenger = mounted
+        ? ScaffoldMessenger.maybeOf(context)
+        : (evenIfLeft ? _messenger : null);
+    if (messenger == null || !messenger.mounted) return;
     // A failure of this member's is not said to the next one.
     if (_db.auth.currentUser?.id != _owner) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    messenger.showSnackBar(
       SnackBar(content: Text(msg), backgroundColor: _error));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
   }
 
   /// Heuristic: does this exercise use only bodyweight (no external load)?
@@ -730,7 +863,7 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     final rt = app != null ? app.read(restTimerProvider) : ref.read(restTimerProvider);
     if (rt == null) return;
     final over = DateTime.now().difference(rt.end).inSeconds;
-    if (over > 0) _idleSeconds += over;
+    if (over > 0) _bankIdle(over);
     (app != null ? app.read(restTimerProvider.notifier) : ref.read(restTimerProvider.notifier))
         .state = null;
   }
@@ -742,13 +875,77 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     final rt = ref.read(restTimerProvider);
     if (rt == null) return;
     final result = extendRest(rt, DateTime.now());
-    if (result.bankedOvertime > 0) {
-      _idleSeconds += result.bankedOvertime;
-      // A fresh rest gets a fresh overtime budget, the same way logging a set
-      // does — the drain that already happened stays banked above.
-      _overtimePenalties = 0;
-    }
+    // A fresh rest (past zero) gets a fresh overtime budget — it is a new
+    // [RestTimerState] — and the drain that already happened stays banked.
+    if (result.bankedOvertime > 0) _bankIdle(result.bankedOvertime);
     ref.read(restTimerProvider.notifier).state = result.next;
+  }
+
+  /// Adds [seconds] of rest overrun to the session's idle total.
+  void _bankIdle(int seconds) {
+    _idleSeconds += seconds;
+    if (_sessionId == null) _unboundIdle += seconds;
+    _publishIdle();
+  }
+
+  /// Keeps the session's idle total app-wide, for the next view of it (WR-3).
+  /// Not for another member: their app state was reset for them.
+  void _publishIdle() {
+    final sid = _sessionId;
+    if (sid == null || _db.auth.currentUser?.id != _owner) return;
+    _app.read(sessionIdleProvider.notifier).state =
+        (sessionId: sid, seconds: _idleSeconds);
+  }
+
+  /// The session this view runs is known: its idle total continues from
+  /// whichever is further along — what this view or this app kept for it, or
+  /// what was saved with its clock — rather than from 0 (WR-3), plus what this
+  /// view banked before it knew the session.
+  void _adoptIdle(WorkoutSessionRecord session) {
+    final kept = _app.read(sessionIdleProvider);
+    final here = kept != null && kept.sessionId == session.id ? kept.seconds : 0;
+    var prior = _idleSeconds - _unboundIdle;
+    for (final s in [here, session.idleSeconds]) {
+      if (s > prior) prior = s;
+    }
+    _idleSeconds = prior + _unboundIdle;
+    _unboundIdle = 0;
+    _publishIdle();
+  }
+
+  /// The banner has seen [intervals] penalty intervals of [shown]'s overrun.
+  /// Whether that is new for the rest — only then is the interval charged, so
+  /// two banners of one rest do not both charge it (WR-3 review P3-1).
+  bool _sawIntervals(RestTimerState shown, int intervals) {
+    var isNew = false;
+    _recordRest(shown, (r) {
+      isNew = intervals > r.penalizedIntervals;
+      return r.sawIntervals(intervals);
+    });
+    return isNew;
+  }
+
+  /// Applies [change] to [shown] if it is still the rest running — never to a
+  /// rest that has ended, been replaced, or been dropped for another member.
+  void _recordRest(
+      RestTimerState shown, RestTimerState Function(RestTimerState) change) {
+    final notifier = ref.read(restTimerProvider.notifier);
+    final now = notifier.state;
+    if (now == null || !now.isSameRest(shown)) return;
+    final next = change(now);
+    if (!identical(next, now)) notifier.state = next;
+  }
+
+  /// Takes one overtime charge for [shown] if [rule] allows it, recording it on
+  /// the rest. Whether to charge.
+  bool _chargeRest(RestTimerState shown, OvertimeCharge Function(RestTimerState) rule) {
+    var charge = false;
+    _recordRest(shown, (r) {
+      final result = rule(r);
+      charge = result.charge;
+      return result.next;
+    });
+    return charge;
   }
 
   /// Caches entered values into the in-memory workout state so the row's fields
@@ -774,7 +971,8 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
   /// State is the authority on what a set holds — it has already rejected any
   /// edit to a completed set — so persisting from it means the recorded result
   /// is what reaches `workout_set_logs`, whatever a widget emitted.
-  void _persistFromState(WorkoutExercise we, WorkoutSet set) {
+  void _persistFromState(WorkoutExercise we, WorkoutSet set,
+      {bool completing = false}) {
     final data = _app.read(activeWorkoutProvider.notifier).setData(set.id);
     _persistSet(
       we.exercise.name,
@@ -791,6 +989,7 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
       (data['rpe'] as num?)?.toDouble(),
       data['notes'] as String?,
       data['completed'] == true,
+      completing: completing,
     );
   }
 
@@ -815,11 +1014,29 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     _saveElapsed();
   }
 
+  /// The workout clock: one tick a second while not paused. Started with the
+  /// screen, stopped by Finish before it files, and started again when that
+  /// Finish fails (J8): the member is still training, and the retry files the
+  /// whole duration. It used to stay stopped after a failed Finish.
+  void _startClock() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_paused || !mounted) return;
+      setState(() => _elapsedSeconds++);
+      // A checkpoint every 30 s of training. Elapsed time was saved only on
+      // pause, Leave For Now and dispose, so a browser refresh or an app kill
+      // (neither runs dispose) restored the clock to 0: 40 minutes in, the
+      // session resumed at 0:00 and the finished workout recorded only the
+      // time after the refresh — duration, minutes and calories alike.
+      if (_elapsedSeconds % 30 == 0) _saveElapsed();
+    });
+  }
+
   Future<void> _saveElapsed() async {
     final sid = _sessionId;
     if (sid == null || !_isOwner('saving the workout clock')) return;
     try {
-      await _sessions.saveElapsed(sid, _elapsedSeconds);
+      await _sessions.saveElapsed(sid, _elapsedSeconds, idleSeconds: _idleSeconds);
     } catch (e, st) {
       // Not shown: the next checkpoint writes it again.
       reportError('ActiveWorkoutScreen.saveElapsed', e, st);
@@ -852,6 +1069,10 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
           StateError('finishing a workout: it was already filed'));
       return;
     }
+    // M24 · M23-NF-06: End is abandoning this session. Filing it now raced
+    // the abandon with a completion and celebrated a workout End was ending.
+    // Nothing is sent; if the abandon fails (End says so), Finish works again.
+    if (_abandoning) return;
     setState(() => _saving = true);
     // Everything after the awaits below goes through the app's container, not
     // `ref`: the screen can be left while the save is in flight, and `ref`
@@ -865,6 +1086,15 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
       if (mounted) setState(() => _saving = false);
       return;
     }
+    // M24 · REVIEW_W W-R4 (M23 F-4): End was pressed first, and no session
+    // opened. End closes this workout with nothing to abandon, and only asks
+    // `_saving` (M23 W-1) when there IS a session; Finish must not file what
+    // End is ending. It held only because End's wait resumed first. Said here,
+    // so it holds in either order. With a session, W-1 stands (not [_ending]).
+    if (_ending && _sessionId == null) {
+      if (mounted) setState(() => _saving = false);
+      return;
+    }
     final workout = app.read(selectedWorkoutProvider);
     if (workout == null) {
       if (mounted) setState(() => _saving = false);
@@ -872,6 +1102,33 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     }
     final appState = app.read(appWorkoutStateProvider);
     final isStillThis = _stillThisWorkout(app, workout);
+
+    // M19 · WK-FIN-1 (M18 review S11-6): set saves still out are waited for.
+    // Filed before they answered, a save that then failed was counted in the
+    // summary and FIT-018's figures with no stored row. A ticked set that a
+    // failed save lets go (the failure is said) stops Finish with nothing
+    // filed: the member can tick it again, or press Finish again without it.
+    final ticked = _doneIds({...entered, ...app.read(activeWorkoutProvider)});
+    try {
+      await _setSavesSettled();
+    } on TimeoutException catch (e, st) {
+      // M19 · R-1: a save still out past the bound — nothing is filed, it is
+      // said, and Finish is offered again.
+      reportError('ActiveWorkoutScreen.finish.setSaves', e, st);
+      if (mounted) setState(() => _saving = false);
+      _toastSave(couldntMessage('finish this workout', e));
+      return;
+    }
+    if (!_isOwner('finishing a workout')) {
+      if (mounted) setState(() => _saving = false);
+      return;
+    }
+    final stillTicked =
+        _doneIds({...entered, ...app.read(activeWorkoutProvider)});
+    if (!stillTicked.containsAll(ticked)) {
+      if (mounted) setState(() => _saving = false);
+      return;
+    }
 
     _dismissRest(app); // bank any in-progress overtime + silence the siren
     _timer?.cancel();
@@ -891,10 +1148,22 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     // and raised the celebration over a session the server never marked
     // complete.
     var logWritten = false;
+    final filingFor = _sessionId;
     try {
-      if (!_logFiled) await _workoutService.logWorkout(log);
+      // Filed by this view, or by an earlier view of the same session that
+      // was left after the log landed (mission 15, round 2).
+      final filed = _logFiled ||
+          (filingFor != null &&
+              app.read(filedLogSessionsProvider).contains(filingFor));
+      if (!filed) await _workoutService.logWorkout(log);
       logWritten = true;
       _logFiled = true;
+      // Past the await: the account change may have thrown this app's
+      // container away (batch-3 security review).
+      if (filingFor != null && appState.alive) {
+        final notifier = app.read(filedLogSessionsProvider.notifier);
+        notifier.state = {...notifier.state, filingFor};
+      }
     } catch (e, st) {
       reportError('ActiveWorkoutScreen.logWorkout', e, st);
     }
@@ -933,13 +1202,22 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     // Only for a workout that was filed: a client who gives up on a failed save
     // must not keep the points for it. The retry awards them.
     if (logWritten && sessionCompleted != false) {
+      // M23 · A-06: two awards, each on its own. In one `try`, a failed
+      // `daily_scores` read or upsert skipped the `workout_complete` award,
+      // and nothing retries it.
+      var pointsAdded = false;
       try {
         await ScoreService().addWorkoutPoints();
-        if (ownerLeft()) return;
-        await ScoreEngine().workoutCompleted(workout.id);
-        scored = true;
+        pointsAdded = true;
       } catch (e, st) {
         reportError('ActiveWorkoutScreen.workoutPoints', e, st);
+      }
+      if (ownerLeft()) return;
+      try {
+        await ScoreEngine().workoutCompleted(workout.id);
+        scored = pointsAdded;
+      } catch (e, st) {
+        reportError('ActiveWorkoutScreen.workoutCompleteAward', e, st);
       }
     }
     if (ownerLeft()) return;
@@ -959,10 +1237,26 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
           _saveFailedCompleting = true;
           _saving = false;
         });
+        // J8: the clock was stopped for the save; the workout goes on.
+        _startClock();
       }
       return;
     }
     if (mounted) setState(() => _saveFailedCompleting = false);
+    // What the server now holds, re-read for [_owner] in their generation's
+    // container NOW, before the alive-return below (M25 · TIDY3, REVIEW_FIX5
+    // N3 / FIX5 R1; FIX6 · M25-FIN-02 for the program reads): after
+    // A -> B -> A while this was saving, [app] is A's first container,
+    // disposed, and A's new Home had read these before the save landed.
+    // Nothing for another account; nothing here is in-memory or restore
+    // state.
+    refreshForAccount(app, _owner, _refreshWhatAFinishChanged);
+    // M26 · W2 · REVIEW_TIDY3-T4: the session is archived — stop offering it
+    // as resumable, for [_owner] in their generation NOW (it ran below the
+    // alive-return, on [app]: after A -> B -> A, A's new Home kept offering
+    // the finished workout). A server read; the restore state below is not.
+    refreshForAccount(
+        app, _owner, (live) => live.invalidate(activeSessionProvider));
     // The account change threw this app's state away; there is none to clear.
     if (!appState.alive) return;
     // The member may have gone and come back while this was saving: the
@@ -989,32 +1283,13 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
       app.read(filedWorkoutProvider.notifier).state =
           app.read(selectedWorkoutProvider);
     }
-    // The session is archived — stop offering it as resumable, and drop the
-    // restored copy so a later cold start doesn't rebuild a finished workout.
-    app.invalidate(activeSessionProvider);
+    // The session is archived (no longer offered as resumable: above) — drop
+    // the restored copy so a later cold start doesn't rebuild a finished
+    // workout.
     app.invalidate(activeWorkoutRestorationProvider);
-    // Its training day is now done: re-read the program so Home and the
-    // Workouts tab stop offering it.
-    app.invalidate(assignedWorkoutsProvider);
-    app.invalidate(todaysWorkoutProvider);
-    app.invalidate(myAssignedProgramProvider);
-    // Nothing else re-reads these, and none of them dispose: without this the
-    // streak, totals and score stay as they were before the workout until the
-    // app restarts.
-    app.invalidate(totalWorkoutCountProvider);
-    app.invalidate(weeklyWorkoutCountProvider);
-    app.invalidate(currentStreakProvider);
-    app.invalidate(workoutHistoryProvider);
-    app.invalidate(completionRateProvider);
-    app.invalidate(programAdherenceProvider);
-    app.invalidate(personalRecordsProvider);
-    app.invalidate(loggedExerciseNamesProvider);
-    app.invalidate(exerciseProgressionProvider);
-    app.invalidate(todayScoreProvider);
-    app.invalidate(weekScoresProvider);
-    app.invalidate(myScoreProvider);
-    app.invalidate(recentScoreEventsProvider);
-    app.invalidate(myBadgeIdsProvider);
+    // The program (its training day is now done, so Home and the Workouts
+    // tab stop offering it), the streak, totals and score were re-read above
+    // ([_refreshWhatAFinishChanged]).
 
     if (mounted) {
       // Now, not at the tap: the screen behind the dialog can be gone by then.
@@ -1143,7 +1418,33 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
             decoration: const BoxDecoration(
               color: _card,
               border: Border(bottom: BorderSide(color: _border))),
-            child: Row(children: [
+            // M17 · UX-16: the timer stays at the end of the bar while it
+            // needs at most 30% of it; otherwise it goes under the whole bar
+            // (beside the title, it overflowed at 3× on 360 dp).
+            child: LayoutBuilder(builder: (context, box) {
+            final pill = Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: (_paused ? _muted : _brand).withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: (_paused ? _muted : _brand).withValues(alpha: 0.3))),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(_paused ? Icons.pause_rounded : Icons.timer_outlined,
+                    color: _paused ? _muted : _brand, size: 14),
+                  const SizedBox(width: 5),
+                  Text(_elapsedTime,
+                    style: TextStyle(
+                      color: _paused ? _muted : _white,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700)),
+                ]));
+            // Measured with every digit a 0: it moves only when the time
+            // gains a digit, not each second.
+            final pillWidth = 24 + 2 + 14 + 5 +
+                _lineWidth(context, _elapsedTime.replaceAll(RegExp(r'[0-9]'), '0'),
+                    const TextStyle(fontSize: 14, fontWeight: FontWeight.w700));
+            final stackPill = pillWidth > box.maxWidth * 0.3;
+            final bar = Row(children: [
               // FIT-002 names this control "End session". It was an unlabelled
               // 36 dp cross: a screen reader announced nothing (F-22 / A-G8)
               // and the target was under the 44 dp floor (F-6's class).
@@ -1151,7 +1452,9 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
                 icon: Icons.close,
                 label: 'End session',
                 color: _error,
-                onTap: () => _showEndDialog(context)),
+                // J8: not while Finish is saving -- End Workout would abandon
+                // the session the save is completing.
+                onTap: _saving ? null : () => _showEndDialog(context)),
               const SizedBox(width: 4),
               // FIT-002 · "Pause session". See _togglePause.
               ZoneAction(
@@ -1170,23 +1473,14 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
                   Text(workout.title,
                     style: TextStyle(color: _primary.withValues(alpha: 0.7), fontSize: 11)),
                 ])),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: (_paused ? _muted : _brand).withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: (_paused ? _muted : _brand).withValues(alpha: 0.3))),
-                child: Row(children: [
-                  Icon(_paused ? Icons.pause_rounded : Icons.timer_outlined,
-                    color: _paused ? _muted : _brand, size: 14),
-                  const SizedBox(width: 5),
-                  Text(_elapsedTime,
-                    style: TextStyle(
-                      color: _paused ? _muted : _white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700)),
-                ])),
-            ])),
+              if (!stackPill) pill,
+            ]);
+            if (!stackPill) return bar;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [bar, const SizedBox(height: 8), pill]);
+            })),
 
           // ── Progress bar ──
           LinearProgressIndicator(
@@ -1204,11 +1498,16 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
               key: ValueKey(rest.end),
               endTime: rest.end,
               totalSeconds: rest.total,
+              // WR-3: what this rest has already cost is read from the rest,
+              // not from this view or this banner — a Zone re-entered during
+              // overtime neither charges the overrun again nor restarts its cap.
+              penalizedIntervals: rest.penalizedIntervals,
+              onIntervalsSeen: (n) => _sawIntervals(rest, n),
               onOvertime: () {
                 // The widget has just started the siren; it is not this
                 // member's rest.
                 if (!_isOwner('charging a rest overrun')) return stopRestSiren();
-                _overtimePenalties = 1;
+                if (!_chargeRest(rest, chargeOvertimeStart)) return;
                 ScoreEngine().idleTimePenalty(); // -5 the moment rest runs over
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -1221,9 +1520,11 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
               // they start the next set — capped so a forgotten timer can't zero
               // the whole score.
               onOvertimePenaltyTick: () {
-                if (_overtimePenalties >= 8) return;
+                final now = ref.read(restTimerProvider);
+                if (now == null || !now.isSameRest(rest)) return;
+                if (now.overtimeCharges >= kOvertimeChargeCap) return;
                 if (!_isOwner('charging a rest overrun')) return stopRestSiren();
-                _overtimePenalties++;
+                if (!_chargeRest(rest, chargeOvertimeInterval)) return;
                 ScoreEngine().idleTimePenalty();
               },
               onExtend: _extendRest,
@@ -1244,15 +1545,33 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
                     color: _card,
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(color: _border)),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
+                  // M17 · UX-16: one row while the three fit a third each;
+                  // otherwise they wrap (a Row: it overflowed from 1.3× on
+                  // 320 dp).
+                  child: LayoutBuilder(builder: (context, box) {
+                    final chips = [
                       _StatChip(label: 'Sets Done', value: '$completedSets/$totalSets', color: _brand),
-                      Container(width: 1, height: 30, color: _border),
                       _StatChip(label: 'Exercises', value: '${workout.exercises.length}', color: _primary),
-                      Container(width: 1, height: 30, color: _border),
                       _StatChip(label: 'Est. Kcal', value: '${(_elapsedSeconds ~/ 60 * 8)}', color: _tertiary),
-                    ])),
+                    ];
+                    final widest = chips.map((c) => c.width(context)).reduce(math.max);
+                    if (3 * widest + 2 <= box.maxWidth) {
+                      return Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+                        children: [
+                          chips[0],
+                          Container(width: 1, height: 30, color: _border),
+                          chips[1],
+                          Container(width: 1, height: 30, color: _border),
+                          chips[2],
+                        ]);
+                    }
+                    return Wrap(
+                      alignment: WrapAlignment.spaceAround,
+                      spacing: 16,
+                      runSpacing: 8,
+                      children: chips);
+                  })),
 
                 // ── Today's coach adjustment (applied as load guidance) ──
                 ref.watch(coachAdjustmentProvider).maybeWhen(
@@ -1308,9 +1627,10 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
                 ]),
               ),
             ],
-            SizedBox(
-              width: double.infinity,
-              height: 52,
+            // M17 · UX-16: at least 52 dp, taller when its label wraps (a
+            // fixed 52 dp Row overflowed, at 1× on 430 dp in the test font).
+            ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: double.infinity, minHeight: 52),
               child: ElevatedButton(
                 onPressed: _saving ? null : _completeWorkout,
                 style: ElevatedButton.styleFrom(
@@ -1325,11 +1645,13 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
                       Icon(completedSets == totalSets ? Icons.check_circle : Icons.flag_outlined,
                         size: 18),
                       const SizedBox(width: 8),
-                      Text(
-                        _saveFailedCompleting
-                          ? workoutSaveRetryLabel
-                          : completedSets == totalSets ? 'Complete Workout' : 'Finish Early ($completedSets/$totalSets sets)',
-                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                      Flexible(
+                        child: Text(
+                          _saveFailedCompleting
+                            ? workoutSaveRetryLabel
+                            : completedSets == totalSets ? 'Complete Workout' : 'Finish Early ($completedSets/$totalSets sets)',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800))),
                     ])))]))
         ]),
         ]),
@@ -1397,7 +1719,7 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
                     fontWeight: FontWeight.w700, letterSpacing: 1)),
               ])),
             const Spacer(),
-            Text('${group.items.length} exercises',
+            Text(countLabel(group.items.length, 'exercise'),
               style: TextStyle(color: _muted.withValues(alpha: 0.5), fontSize: 10)),
           ])),
         // Each exercise in the superset
@@ -1421,7 +1743,8 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
                 child: Text(we.notes!,
                   style: TextStyle(color: _muted.withValues(alpha: 0.6), fontSize: 11, fontStyle: FontStyle.italic))),
             const SizedBox(height: 10),
-            _columnHeaders(),
+            // As the solo card: the header follows the rows (mission 15).
+            _columnHeaders(showRpe: _showRpeFor(we.exercise.name)),
             ..._buildSetRows(we, activeData),
             if (i < group.items.length - 1)
               Divider(color: _amber.withValues(alpha: 0.15), thickness: 1,
@@ -1506,7 +1829,7 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
                   child: Text(we.notes!, style: TextStyle(color: _muted.withValues(alpha: 0.6), fontSize: 11, fontStyle: FontStyle.italic))),
               const SizedBox(height: 10),
-              _columnHeaders(),
+              _columnHeaders(showRpe: _showRpeFor(we.exercise.name)),
               ..._buildSetRows(we, activeData),
               if (i < group.items.length - 1)
                 Divider(color: circuitColor.withValues(alpha: 0.12), thickness: 1, indent: 16, endIndent: 16),
@@ -1521,15 +1844,15 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
       child: Row(children: [
-        Container(
-          width: 32, height: 32,
+        // Mission 17 · UX-50: a fixed size cut the text off at large text; it grows with it.
+        TextFitSquare(
+          base: 32, padding: 8,
           decoration: BoxDecoration(
             color: _brand.withValues(alpha: 0.15),
             shape: BoxShape.circle,
             border: Border.all(color: _brand.withValues(alpha: 0.3))),
-          child: Center(
-            child: Text('${index + 1}',
-              style: const TextStyle(color: _brand, fontWeight: FontWeight.w800, fontSize: 13)))),
+          text: '${index + 1}',
+          style: const TextStyle(color: _brand, fontWeight: FontWeight.w800, fontSize: 13)),
         const SizedBox(width: 10),
         Expanded(
           child: GestureDetector(
@@ -1849,18 +2172,27 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
             {'reps': reps, 'weight': weight, 'rpe': rpe, 'notes': notes},
             we.instanceId);
           if (!justCompleted) return;
+          // Mission 15 (round 2): logging a set is starting it, which ends the
+          // rest it interrupts (the rule on the rest banner). Only a field's
+          // focus did: a set logged as prescribed kept an overtime rest's siren
+          // and drain going when it has no rest of its own, or replaced the
+          // rest below without booking its overrun as idle time.
+          _dismissRest();
           _advanceCurrentSet(we, set);
-          if (set.restSeconds != null) {
+          // Not while paused (mission 15): pausing suspends rest, and a rest
+          // started now would run into overtime, and charge it, while the
+          // session stands paused.
+          if (set.restSeconds != null && !_paused) {
             // Unlock audio now (this is a user gesture) so the later beep/voice
             // aren't blocked, then start the wall-clock rest countdown.
             primeRestAudio();
-            _overtimePenalties = 0; // fresh overtime budget for this rest
+            // A new rest: a fresh overtime budget comes with it.
             ref.read(restTimerProvider.notifier).state = RestTimerState(
               DateTime.now().add(Duration(seconds: set.restSeconds!)),
               set.restSeconds!);
           }
           // Persist the values as recorded (fire-and-forget).
-          _persistFromState(we, set);
+          _persistFromState(we, set, completing: true);
         },
         onEditCompleted: isCompleted
             ? () => _editCompletedSet(we, set)
@@ -1880,16 +2212,34 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     final showRpe = _showRpeFor(we.exercise.name);
 
     final weightKg = (data['weight'] as num?)?.toDouble() ?? 0;
-    final weightCtl = TextEditingController(
-        text: weightKg > 0 ? _fmtNum(_toDisplayWeight(weightKg)) : '');
+    final weightShown = weightKg > 0 ? _fmtNum(_toDisplayWeight(weightKg)) : '';
+    final weightCtl = TextEditingController(text: weightShown);
+    // Edited at all (batch-3 review): a member who changes the weight and
+    // types the shown text back has entered it, and it is saved as typed.
+    var weightEdited = false;
+    weightCtl.addListener(() {
+      if (weightCtl.text != weightShown) weightEdited = true;
+    });
     final repsCtl = TextEditingController(
         text: (data['reps'] as num?)?.toInt().toString() ?? '');
     final rpeCtl = TextEditingController(
         text: data['rpe'] != null ? _fmtNum((data['rpe'] as num).toDouble()) : '');
+    // Source review: what cannot be read is flagged and blocks the save; it is
+    // never rewritten, nor quietly kept as the old value under "corrected".
+    String? weightProblem() => numberInputProblem(weightCtl.text, what: 'weight');
+    String? repsProblem() =>
+        numberInputProblem(repsCtl.text, what: 'reps', whole: true, maxWhole: 3);
+    String? rpeProblem() => showRpe
+        ? numberInputProblem(rpeCtl.text, what: 'RPE', maxWhole: 2, maxDecimals: 1)
+        : null;
+    String? firstProblem() => weightProblem() ?? repsProblem() ?? rpeProblem();
+    final edits = Listenable.merge([weightCtl, repsCtl, rpeCtl]);
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dctx) => _OwnersOnly(owner: _owner, child: AlertDialog(
+      builder: (dctx) => _DisposesControllers(
+          controllers: [weightCtl, repsCtl, rpeCtl],
+          child: _OwnersOnly(owner: _owner, child: AlertDialog(
         backgroundColor: _card,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1912,40 +2262,69 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
             'it updates the logged result — it stays completed either way.',
             style: TextStyle(color: _muted.withValues(alpha: 0.75), fontSize: 13, height: 1.4)),
           const SizedBox(height: 18),
-          Row(children: [
-            Expanded(child: _correctionField(weightCtl, 'WEIGHT (${_unit.toUpperCase()})')),
-            const SizedBox(width: 10),
-            Expanded(child: _correctionField(repsCtl, 'REPS')),
-            if (showRpe) ...[
-              const SizedBox(width: 10),
-              Expanded(child: _correctionField(rpeCtl, 'RPE')),
-            ],
-          ]),
+          ListenableBuilder(
+            listenable: edits,
+            builder: (_, __) {
+              final problem = firstProblem();
+              return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(child: _correctionField(weightCtl, 'WEIGHT (${_unit.toUpperCase()})',
+                      unreadable: weightProblem() != null)),
+                  const SizedBox(width: 10),
+                  Expanded(child: _correctionField(repsCtl, 'REPS',
+                      whole: true, unreadable: repsProblem() != null)),
+                  if (showRpe) ...[
+                    const SizedBox(width: 10),
+                    Expanded(child: _correctionField(rpeCtl, 'RPE',
+                        unreadable: rpeProblem() != null)),
+                  ],
+                ]),
+                if (problem != null) ...[
+                  const SizedBox(height: 10),
+                  Text(problem,
+                    style: const TextStyle(color: _error, fontSize: 12, height: 1.35)),
+                ],
+              ]);
+            }),
         ]),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dctx, false),
             child: const Text('Cancel', style: TextStyle(color: _muted))),
-          TextButton(
-            onPressed: () => Navigator.pop(dctx, true),
-            child: const Text('Save Correction',
-              style: TextStyle(color: _primary, fontWeight: FontWeight.w700))),
-        ])));
+          ListenableBuilder(
+            listenable: edits,
+            builder: (_, __) {
+              final blocked = firstProblem() != null;
+              return TextButton(
+                onPressed: blocked ? null : () => Navigator.pop(dctx, true),
+                child: Text('Save Correction',
+                  style: TextStyle(
+                    color: blocked ? _muted.withValues(alpha: 0.4) : _primary,
+                    fontWeight: FontWeight.w700)));
+            }),
+        ]))));
 
-    final newWeight = double.tryParse(weightCtl.text.trim());
-    final newReps = int.tryParse(repsCtl.text.trim());
+    // The dialog's fields are still on screen while it animates closed, so the
+    // controllers are disposed with the dialog (_DisposesControllers), not here
+    // as soon as it answers.
+    final unreadable = firstProblem() != null;
+    final newWeight = parseDecimalInput(weightCtl.text);
+    final newReps = parseWholeNumberInput(repsCtl.text, maxDigits: 3);
     final rpeText = rpeCtl.text.trim();
-    weightCtl.dispose();
-    repsCtl.dispose();
-    rpeCtl.dispose();
-    if (confirmed != true || !_isOwner('correcting a set')) return;
+    if (confirmed != true || unreadable || !_isOwner('correcting a set')) return;
 
     final applied = notifier.applyCorrection(
       set,
       exerciseInstanceId: we.instanceId,
       reps: newReps,
-      weight: newWeight != null ? _toKgWeight(newWeight) : null,
-      rpe: showRpe ? double.tryParse(rpeText) : null,
+      // The prefill is the recorded weight rounded for display: left as it
+      // was, the recorded weight stands (mission 15, round 2). Saving the
+      // rounded text turned a reps-only fix of 41.25 kg into 41.3 kg.
+      weight: newWeight != null &&
+              (weightEdited || weightCtl.text.trim() != weightShown)
+          ? _toKgWeight(newWeight)
+          : null,
+      rpe: showRpe ? parseDecimalInput(rpeText, maxWhole: 2, maxDecimals: 1) : null,
       clearRpe: showRpe && rpeText.isEmpty,
     );
     if (!applied) return;
@@ -1956,7 +2335,15 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     }
   }
 
-  Widget _correctionField(TextEditingController controller, String label) {
+  // J7: as the set row -- a decimal (point or comma) for load and RPE, whole
+  // reps. A comma decimal used to parse as nothing, and the correction then
+  // kept the old weight while saying "corrected". Nothing is filtered: the
+  // field keeps what was typed or pasted, outlined when it cannot be read.
+  Widget _correctionField(TextEditingController controller, String label,
+      {bool whole = false, bool unreadable = false}) {
+    final flagged = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(10),
+      borderSide: const BorderSide(color: _error, width: 1.5));
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(label,
         style: TextStyle(color: _muted.withValues(alpha: 0.5), fontSize: 9,
@@ -1964,7 +2351,7 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
       const SizedBox(height: 5),
       TextField(
         controller: controller,
-        keyboardType: TextInputType.number,
+        keyboardType: whole ? TextInputType.number : decimalKeyboard,
         textAlign: TextAlign.center,
         style: const TextStyle(color: _white, fontSize: 15, fontWeight: FontWeight.w700),
         decoration: InputDecoration(
@@ -1974,7 +2361,9 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
           fillColor: _bg,
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
-            borderSide: BorderSide.none))),
+            borderSide: BorderSide.none),
+          enabledBorder: unreadable ? flagged : null,
+          focusedBorder: unreadable ? flagged : null)),
     ]);
   }
 
@@ -2057,7 +2446,9 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     if (sid != null) {
       // Fire-and-forget: the elapsed clock is a convenience, and losing it must
       // not stop the client leaving.
-      unawaited(_sessions.saveElapsed(sid, _elapsedSeconds).catchError(
+      unawaited(_sessions
+          .saveElapsed(sid, _elapsedSeconds, idleSeconds: _idleSeconds)
+          .catchError(
           (Object e, StackTrace st) =>
               reportError('ActiveWorkoutScreen.saveElapsed', e, st)));
     }
@@ -2073,7 +2464,23 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
   /// from a session the database still believes is `in_progress` is precisely
   /// the defect this replaces, so the client is told when it did not close and
   /// is left on the screen to try again.
+  ///
+  /// M23 · review W-2: once at a time ([_ending]).
   Future<void> _endWorkout() async {
+    if (_ending) return;
+    _ending = true;
+    try {
+      await _endWorkoutOnce();
+    } finally {
+      _ending = false;
+      // Every way out of the abandon: failed (said, and Finish may be pressed
+      // again), or done (`_closed` is set first, or the owner has left:
+      // either stops Finish).
+      _abandoning = false;
+    }
+  }
+
+  Future<void> _endWorkoutOnce() async {
     if (!_isOwner('ending a workout')) return;
     // Through the app's container after the awaits, as in _completeWorkout:
     // `ref` throws once the screen is gone, and the ended workout stayed
@@ -2086,6 +2493,22 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     // App-wide: the rest running now is this workout's, and stops with it.
     final rest = app.read(restTimerProvider);
     if (sid != null) {
+      // M23 · A-08: the set saves still out answer first, within the bound
+      // Finish waits by (WK-FIN-1, R-1): the session is not ended over a
+      // save it is still taking. Past the bound nothing is ended, it is
+      // said, and End is offered again.
+      try {
+        await _setSavesSettled();
+      } on TimeoutException catch (e, st) {
+        reportError('ActiveWorkoutScreen._endWorkout.setSaves', e, st);
+        _toastSave(couldntMessage('end the workout', e));
+        return;
+      }
+      // M23 · review W-1: Finish pressed while End waited (it sets `_saving`
+      // at the tap), or filed already: the session is Finish's to complete,
+      // and End steps aside.
+      if (_closed || _saving || !_isOwner('ending a workout')) return;
+      _abandoning = true;
       try {
         await _sessions.abandonSession(sid);
       } catch (e, st) {
@@ -2096,7 +2519,22 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
           backgroundColor: _error));
         return;
       }
+      // Mission 17 · WK-4 · an abandoned session counts against the Train
+      // hub's DONE RATE, which nothing else re-reads (Finish does, below in
+      // _completeWorkout).
+      // M18 · CL-4 · an ended session's set logs are kept and count toward
+      // PRs and progression; Finish re-reads these three, and so must End.
+      // (One list for every abandon: review_post PL-2.)
+      // M25 · FIX5: for [_owner] only, in their generation's container now
+      // (A -> B -> A: not [app], disposed); nothing for another account.
+      refreshForAccount(app, _owner, refreshAfterAbandoned);
     }
+    // M26 · W2 · REVIEW_TIDY3-T4: the session is no longer resumable, for
+    // [_owner] in their generation NOW. Both branches below re-read it, after
+    // the alive-return, on [app]: after A -> B -> A, A's new Home kept
+    // offering the ended workout. A server read; the restore state is not.
+    refreshForAccount(
+        app, _owner, (live) => live.invalidate(activeSessionProvider));
     // The in-memory workout below is the next member's by now — or another
     // one of this member's (N4).
     if (!_isOwner('ending a workout') || !appState.alive) return;
@@ -2106,10 +2544,12 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     if (!isStillThis()) {
       // Another workout is open by now. Its own rest is kept; the ended
       // one's would sound, and charge, over it.
-      if (rest != null && identical(app.read(restTimerProvider), rest)) {
+      // The same rest, whatever its overrun was charged meanwhile (WR-3),
+      // and however much time "+30s" gave it (Mission 17 · M17-004c).
+      if (rest != null &&
+          rest.isSameRestOrExtended(app.read(restTimerProvider))) {
         _dismissRest(app);
       }
-      app.invalidate(activeSessionProvider);
       if (mounted) context.go('/home');
       return;
     }
@@ -2119,15 +2559,69 @@ class _ActiveWorkoutViewState extends ConsumerState<_ActiveWorkoutView> {
     // selection as authoritative, so re-entering would start a fresh session
     // for a workout the client just ended.
     app.read(selectedWorkoutProvider.notifier).state = null;
-    app.invalidate(activeSessionProvider);
     app.invalidate(activeWorkoutRestorationProvider);
     if (mounted) context.go('/home');
   }
 }
 
+/// What a filed workout changes on the server, re-read in [live] (M25 ·
+/// TIDY3: through [refreshForAccount], for the member who finished it).
+/// Nothing else re-reads these, and none of them dispose: without this the
+/// streak, totals and score stay as they were before the workout until the
+/// app restarts. FIX6 · M25-FIN-02: the program too: its training day is now
+/// done, so Home and the Workouts tab stop offering it.
+void _refreshWhatAFinishChanged(ProviderContainer live) {
+  live.invalidate(assignedWorkoutsProvider);
+  live.invalidate(todaysWorkoutProvider);
+  live.invalidate(myAssignedProgramProvider);
+  live.invalidate(totalWorkoutCountProvider);
+  live.invalidate(weeklyWorkoutCountProvider);
+  live.invalidate(currentStreakProvider);
+  live.invalidate(workoutHistoryProvider);
+  live.invalidate(completionRateProvider);
+  live.invalidate(programAdherenceProvider);
+  live.invalidate(personalRecordsProvider);
+  live.invalidate(loggedExerciseNamesProvider);
+  live.invalidate(exerciseProgressionProvider);
+  live.invalidate(todayScoreProvider);
+  live.invalidate(weekScoresProvider);
+  live.invalidate(myScoreProvider);
+  live.invalidate(recentScoreEventsProvider);
+  live.invalidate(myBadgeIdsProvider);
+}
+
 /// A dialog or sheet that belongs to [owner]: it closes when the account
 /// changes. These are on the root navigator, so they outlive the Zone — and
 /// they name the member's workout, loads and notes (P0-FL-59b).
+/// Disposes [controllers] when this leaves the tree: for a dialog, after its
+/// closing animation, when nothing on screen still listens to them.
+///
+/// `showDialog` answers as soon as the dialog is popped, while its fields are
+/// still drawn for the closing animation; disposing their controllers there
+/// threw "A TextEditingController was used after being disposed" on the next
+/// frames (owner instruction, 2026-12-06).
+class _DisposesControllers extends StatefulWidget {
+  final List<TextEditingController> controllers;
+  final Widget child;
+  const _DisposesControllers({required this.controllers, required this.child});
+
+  @override
+  State<_DisposesControllers> createState() => _DisposesControllersState();
+}
+
+class _DisposesControllersState extends State<_DisposesControllers> {
+  @override
+  void dispose() {
+    for (final c in widget.controllers) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class _OwnersOnly extends ConsumerWidget {
   final String? owner;
   final Widget child;
@@ -2258,6 +2752,13 @@ class _StatChip extends StatelessWidget {
   final String label, value;
   final Color color;
   const _StatChip({required this.label, required this.value, required this.color});
+
+  static const _valueStyle = TextStyle(fontSize: 18, fontWeight: FontWeight.w800);
+  static const _labelStyle = TextStyle(fontSize: 10, fontWeight: FontWeight.w500);
+
+  /// Its width on one line, as it will be drawn (M17 · UX-16).
+  double width(BuildContext context) => math.max(
+      _lineWidth(context, value, _valueStyle), _lineWidth(context, label, _labelStyle));
 
   @override
   Widget build(BuildContext context) {
@@ -2713,10 +3214,17 @@ class _StarRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Row(children: [
     SizedBox(width: 80, child: Text(label, style: const TextStyle(color: _muted, fontSize: 12))),
-    ...List.generate(5, (i) => GestureDetector(
+    // M17 · UX-40: each star is named, the chosen one selected, as the rating
+    // dialog's on Home (UX-6); the row's label comes first.
+    ...List.generate(5, (i) => Semantics(
+      container: true,
+      button: true,
+      selected: i + 1 == value,
+      label: '$label: ${i == 0 ? '1 star' : '${i + 1} stars'}',
+      child: GestureDetector(
       onTap: () => onChanged(i + 1),
       child: Icon(i < value ? Icons.star_rounded : Icons.star_border_rounded,
-        color: i < value ? _brand : _muted, size: 28))),
+        color: i < value ? _brand : _muted, size: 28)))),
   ]);
 }
 
@@ -2835,4 +3343,16 @@ bool shouldRepointCursor({
   if (currentSetId.isEmpty) return true;
   // The cursor was inside the exercise being replaced, so it is now dangling.
   return replaced.setById(currentSetId) != null;
+}
+
+/// How wide [text] is on one line, as it will be drawn (M17 · UX-16).
+double _lineWidth(BuildContext context, String text, TextStyle style) {
+  final p = TextPainter(
+      text: TextSpan(text: text, style: DefaultTextStyle.of(context).style.merge(style)),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context))
+    ..layout();
+  final w = p.width;
+  p.dispose();
+  return w;
 }

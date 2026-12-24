@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/count_label.dart';
 
 class UpcomingClassCard extends StatelessWidget {
   final String title;
@@ -66,7 +67,7 @@ class UpcomingClassCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
-                  '$spots spots left',
+                  '${countLabel(spots, 'spot')} left',
                   style: const TextStyle(color: AppColors.warning, fontSize: 12, fontWeight: FontWeight.w600),
                 ),
               ),

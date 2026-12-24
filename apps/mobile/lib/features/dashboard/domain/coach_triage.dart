@@ -208,7 +208,7 @@ List<TriageItem> triageFor(
       // score, the day count is not asserted — there may not be one.
       days == null
           ? 'Flagged at risk of dropping off'
-          : 'No sessions logged in $days days',
+          : 'No sessions logged in $days ${days == 1 ? 'day' : 'days'}',
     ));
   }
 

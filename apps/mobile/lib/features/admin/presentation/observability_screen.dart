@@ -76,7 +76,7 @@ class _State extends ConsumerState<ObservabilityScreen> {
       backgroundColor: _bg,
       appBar: AppBar(backgroundColor: _bg, foregroundColor: _text,
         title: const Text('Coaching Observability', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
-        actions: [IconButton(icon: const Icon(Icons.refresh_rounded), onPressed: _loading ? null : _load)]),
+        actions: [IconButton(tooltip: 'Refresh', icon: const Icon(Icons.refresh_rounded), onPressed: _loading ? null : _load)]),
       body: _loading && !_retrying
           ? const Center(child: CircularProgressIndicator(color: _brand))
           : _body(_data ?? {}),
@@ -94,6 +94,12 @@ class _State extends ConsumerState<ObservabilityScreen> {
     String count(String key) => failed.contains(key) ? '—' : '${i(d[key])}';
     String pct(String key) =>
         failed.contains(key) || d[key] == null ? '—' : '${d[key]}%';
+    // M18 · AW-12: a certification / intelligence summary that is not there
+    // (failed, or its migration absent) is unknown — '—', never 0% or 0 / 0.
+    final certKnown =
+        d['certification'] is Map && !failed.contains('certification');
+    final intelKnown =
+        d['intelligence'] is Map && !failed.contains('intelligence');
     final certTotal = i(cert['total']);
     final certReady = i(cert['workout_builder']);
     final certPct = certTotal == 0 ? 0 : (certReady / certTotal * 100).round();
@@ -144,10 +150,12 @@ class _State extends ConsumerState<ObservabilityScreen> {
       const SizedBox(height: 18),
       _section('KNOWLEDGE HEALTH'),
       _grid([
-        _kpi('Exercise certification', '$certPct%', _adh(certPct)),
-        _kpi('Workout-ready', '$certReady / $certTotal', _muted),
-        _kpi('Intelligence profiled', '$intelProfiled / $intelTotal', _muted),
-        _kpi('Knowledge confidence', intel['avg_confidence'] == null ? '—' : '${intel['avg_confidence']}%',
+        _kpi('Exercise certification', certKnown ? '$certPct%' : '—', _adh(certPct)),
+        _kpi('Workout-ready', certKnown ? '$certReady / $certTotal' : '—', _muted),
+        _kpi('Intelligence profiled',
+            intelKnown ? '$intelProfiled / $intelTotal' : '—', _muted),
+        _kpi('Knowledge confidence',
+            !intelKnown || intel['avg_confidence'] == null ? '—' : '${intel['avg_confidence']}%',
             _adh(i(intel['avg_confidence']))),
       ]),
       const SizedBox(height: 20),

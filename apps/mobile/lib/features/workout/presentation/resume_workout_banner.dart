@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../data/models/workout_model.dart';
 import '../data/workout_session_store.dart';
+import '../domain/workout_day.dart' show sessionStartedAgo;
 import '../domain/workout_provider.dart';
-import 'widgets/section_load_failure.dart' show couldntMessage;
+import 'widgets/section_load_failure.dart'
+    show SectionLoadFailure, couldntMessage;
 
 // ── UC10: Resume Incomplete Workout Banner ────────────────────────────────────
 // Drop this widget anywhere in the home/train hub screen to show the prompt
@@ -43,6 +46,8 @@ class _ResumeWorkoutBannerState extends ConsumerState<ResumeWorkoutBanner> {
     if (_discardingId == session.id) return;
     if (!_isMine(session)) return _reportChanged('discarding a workout');
     final messenger = ScaffoldMessenger.maybeOf(context);
+    // Outlives the banner: the discard can land after it is gone.
+    final app = ProviderScope.containerOf(context, listen: false);
     setState(() => _discardingId = session.id);
     try {
       await ref.read(workoutSessionManagerProvider).abandonSession(session.id);
@@ -56,12 +61,22 @@ class _ResumeWorkoutBannerState extends ConsumerState<ResumeWorkoutBanner> {
           content: Text("Couldn't discard the workout. It's still in progress — try again.")));
       return;
     }
+    // Mission 17 · WK-4 · a discarded session counts against the Train hub's
+    // DONE RATE, which nothing else re-reads; M18 · review_post PL-2: and its
+    // kept sets toward PRs and progression. M25 · FIX5: for the member whose
+    // session it was, in their generation's container now (A -> B -> A: not
+    // this one, disposed); nothing for another account. M26 · W2 ·
+    // M26-TRI-04: and the active session, which ran only `if (mounted …)`:
+    // after A -> B -> A, A's new banner kept offering the discarded workout.
+    refreshForAccount(app, session.userId, (live) {
+      refreshAfterAbandoned(live);
+      live.invalidate(activeSessionProvider);
+    });
     if (!mounted || !_isMine(session)) return;
     setState(() {
       _discardingId = null;
       _dismissedId = session.id;
     });
-    ref.invalidate(activeSessionProvider);
   }
 
   void _reportChanged(String what) => reportError('ResumeWorkoutBanner',
@@ -91,15 +106,40 @@ class _ResumeWorkoutBannerState extends ConsumerState<ResumeWorkoutBanner> {
   @override
   Widget build(BuildContext context) {
     final uid = ref.watch(restoringUserIdProvider);
-    final session = ref.watch(activeSessionProvider).valueOrNull;
+    final lookup = ref.watch(activeSessionProvider);
+    // M18 · workout sweep A2: a failed lookup drew exactly what "no workout in
+    // progress" draws (nothing), and was not recorded. Said in the banner's
+    // place, with Try again, and recorded once when it settles — as the Train
+    // hub does (P0-FL-40). Not for nobody signed in.
+    ref.listen<AsyncValue<WorkoutSessionRecord?>>(activeSessionProvider,
+        (previous, next) {
+      final settled = next.hasError &&
+          !next.isLoading &&
+          (previous == null || previous.isLoading || !previous.hasError);
+      if (settled && ref.read(restoringUserIdProvider) != null) {
+        reportError(
+            'ResumeWorkoutBanner.activeSession', next.error!, next.stackTrace);
+      }
+    });
+    if (uid != null && lookup.hasError) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+        child: SectionLoadFailure(
+          what: 'your workout in progress',
+          error: lookup.error,
+          // A retry keeps the failure, busy, rather than blinking it away.
+          busy: lookup.isLoading,
+          onRetry: () => ref.invalidate(activeSessionProvider),
+        ),
+      );
+    }
+    final session = lookup.valueOrNull;
     if (session == null) return const SizedBox.shrink();
     // Another member's session (see [_isMine]), or one just discarded.
     if (session.userId != uid || session.id == _dismissedId) {
       return const SizedBox.shrink();
     }
 
-    final elapsed = DateTime.now().difference(session.startedAt);
-    final mins = elapsed.inMinutes;
     final workoutName =
         session.workoutTitle.isNotEmpty ? session.workoutTitle : 'Workout';
 
@@ -127,7 +167,8 @@ class _ResumeWorkoutBannerState extends ConsumerState<ResumeWorkoutBanner> {
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('Resume Workout?',
             style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700)),
-          Text('$workoutName • $mins min elapsed',
+          // WK-7 · in the Train hub's words for the same session.
+          Text('$workoutName • ${sessionStartedAgo(session.startedAt)}',
             style: const TextStyle(color: Color(0xFFCFC2D6), fontSize: 12)),
         ])),
         const SizedBox(width: 8),
@@ -143,10 +184,15 @@ class _ResumeWorkoutBannerState extends ConsumerState<ResumeWorkoutBanner> {
           child: const Text('Resume', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
         ),
         const SizedBox(width: 4),
+        // J7 · named for what it does (the app's own word: "Couldn't discard
+        // the workout") and a 44 dp target; the glyph keeps its 18 dp size.
+        // It was an unnamed IconButton with empty constraints: 18 x 18.
         IconButton(
           onPressed: () => _dismiss(session),
+          tooltip: 'Discard workout',
           icon: const Icon(Icons.close_rounded, color: Color(0xFFCFC2D6), size: 18),
-          padding: EdgeInsets.zero, constraints: const BoxConstraints()),
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 44)),
       ]),
     );
   }

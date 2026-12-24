@@ -1,7 +1,21 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/config/app_build.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/time/local_day.dart' show localWeekStart;
+
+/// The `workout_week:` dedup key: [n]'s local Monday, in the form keys have
+/// always been written in (no zero padding), so a week already awarded is
+/// still recognised.
+///
+/// M18 · WEEK: the Monday was a 24-hour step back, so late on the Sunday the
+/// clocks go back the key named the Tuesday: a new week, a second award.
+@visibleForTesting
+String workoutWeekKey(DateTime n) {
+  final monday = localWeekStart(n);
+  return '${monday.year}-${monday.month}-${monday.day}';
+}
 
 /// 12 Circle Automated Scoring Engine — client side.
 /// Every eligible action calls one of the typed helpers, which records an
@@ -31,11 +45,7 @@ class ScoreEngine {
   final _db = Supabase.instance.client;
   String? get _uid => _db.auth.currentUser?.id;
   String get _today => DateTime.now().toIso8601String().split('T').first;
-  String get _week {
-    final n = DateTime.now();
-    final monday = n.subtract(Duration(days: n.weekday - 1));
-    return '${monday.year}-${monday.month}-${monday.day}';
-  }
+  String get _week => workoutWeekKey(DateTime.now());
 
   Future<void> _award({
     required String category, required String action, required int points,

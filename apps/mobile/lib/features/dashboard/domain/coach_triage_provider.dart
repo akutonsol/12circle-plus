@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/read_all_rows.dart';
 import 'coach_triage.dart';
 import 'still_reading.dart';
 import '../../auth/domain/auth_provider.dart';
@@ -21,6 +22,14 @@ import '../../auth/domain/auth_provider.dart';
 /// **No `workout_logs`.** SEC-G3 forbids it and `QA_EVIDENCE §3ah` explains
 /// why: RLS denies a coach's read and PostgREST answers `200` with `[]`, so an
 /// `At risk` row built on it would fire for every client, always.
+///
+/// **Each client's newest row, however busy the others are.** M22 · C-08: the
+/// "newest per client" reads below asked for every client's rows in one
+/// request, newest first. PostgREST answers at most `max_rows` (1000) and
+/// says nothing about the rest, so busy clients' newer rows pushed the
+/// quietest clients' last session, unreviewed check-in and question off the
+/// end: never "At risk", never "Review", never "Reply" — the clients this card
+/// exists for. They page now (`readFirstPerKey`) until every client is seen.
 ///
 /// ── AND ONE THING IT CANNOT PROVE ──────────────────────────────────────────
 /// The `Assign` signal reads `workout_program_assignments`, one of SEC-G2's
@@ -43,11 +52,16 @@ int? _wholeDaysSince(String? iso) {
   if (iso == null) return null;
   final at = DateTime.tryParse(iso);
   if (at == null) return null;
-  final now = DateTime.now();
-  final a = DateTime(at.toLocal().year, at.toLocal().month, at.toLocal().day);
-  final b = DateTime(now.year, now.month, now.day);
-  return b.difference(a).inDays;
+  return _calendarDays(at.toLocal(), DateTime.now());
 }
+
+/// Calendar days from [a]'s date to [b]'s. M18 · CL-6: on UTC dates, as
+/// program_schedule.dart counts: two local midnights are 23 h apart across a
+/// spring DST change, which `inDays` reads as 0.
+int _calendarDays(DateTime a, DateTime b) =>
+    DateTime.utc(b.year, b.month, b.day)
+        .difference(DateTime.utc(a.year, a.month, a.day))
+        .inDays;
 
 const _weekdays = [
   'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
@@ -119,35 +133,45 @@ Future<List<ClientSignals>> _triageFor(String? coachId) async {
   // ── Review · weekly_checkins (114: owner or is_active_coach_of) ──────────
   final week = <String, int>{};
   final note = <String, String?>{};
-  for (final c in (await _db
-          .from('weekly_checkins')
-          .select('user_id, week_number, notes, submitted_at, reviewed_at')
-          .inFilter('user_id', ids)
-          .not('submitted_at', 'is', null)
-          .isFilter('reviewed_at', null)
-          .order('submitted_at', ascending: false)) as List) {
-    final uid = c['user_id'] as String;
-    // Newest first, so the first one seen per client is the one to show.
-    if (week.containsKey(uid)) continue;
+  // Newest first, so the first one seen per client is the one to show.
+  final checkins = await readFirstPerKey(
+    () => _db
+        .from('weekly_checkins')
+        .select('id, user_id, week_number, notes, submitted_at, reviewed_at')
+        .inFilter('user_id', ids)
+        .not('submitted_at', 'is', null)
+        .isFilter('reviewed_at', null)
+        .order('submitted_at', ascending: false)
+        .order('id', ascending: true),
+    keyOf: (c) => c['user_id'] as String?,
+    wanted: ids.toSet(),
+    beforeNextPage: () => _stillMine(coachId),
+  );
+  _stillMine(coachId);
+  for (final MapEntry(key: uid, value: c) in checkins.entries) {
     week[uid] = (c['week_number'] as num?)?.toInt() ?? 0;
     note[uid] = excerpt(c['notes'] as String?);
   }
-  _stillMine(coachId);
 
   // ── At risk · workout_sessions (100: owner or is_active_coach_of) ────────
   final lastSession = <String, int>{};
-  for (final s in (await _db
-          .from('workout_sessions')
-          .select('user_id, started_at')
-          .inFilter('user_id', ids)
-          .eq('status', 'completed')
-          .order('started_at', ascending: false)) as List) {
-    final uid = s['user_id'] as String;
-    if (lastSession.containsKey(uid)) continue;
+  final sessions = await readFirstPerKey(
+    () => _db
+        .from('workout_sessions')
+        .select('id, user_id, started_at')
+        .inFilter('user_id', ids)
+        .eq('status', 'completed')
+        .order('started_at', ascending: false)
+        .order('id', ascending: true),
+    keyOf: (s) => s['user_id'] as String?,
+    wanted: ids.toSet(),
+    beforeNextPage: () => _stillMine(coachId),
+  );
+  _stillMine(coachId);
+  for (final MapEntry(key: uid, value: s) in sessions.entries) {
     final d = _wholeDaysSince(s['started_at'] as String?);
     if (d != null) lastSession[uid] = d;
   }
-  _stillMine(coachId);
 
   // ── Reply · the coach's own threads (participant-scoped) ─────────────────
   final asked = <String, String?>{};
@@ -166,20 +190,27 @@ Future<List<ClientSignals>> _triageFor(String? coachId) async {
     }
   }
   if (otherParty.isNotEmpty) {
-    for (final m in (await _db
-            .from('messages')
-            .select('conversation_id, sender_id, content, is_read, sent_at')
-            .inFilter('conversation_id', otherParty.keys.toList())
-            .eq('is_read', false)
-            .order('sent_at', ascending: false)) as List) {
-      final uid = otherParty[m['conversation_id'] as String];
-      // Only the CLIENT's unread messages are a reason to reply. The coach's
-      // own unread-by-the-client messages are not.
-      if (uid == null || m['sender_id'] != uid) continue;
-      if (asked.containsKey(uid)) continue;
+    final questions = await readFirstPerKey(
+      () => _db
+          .from('messages')
+          .select('id, conversation_id, sender_id, content, is_read, sent_at')
+          .inFilter('conversation_id', otherParty.keys.toList())
+          .eq('is_read', false)
+          .order('sent_at', ascending: false)
+          .order('id', ascending: true),
+      keyOf: (m) {
+        final uid = otherParty[m['conversation_id'] as String?];
+        // Only the CLIENT's unread messages are a reason to reply. The coach's
+        // own unread-by-the-client messages are not.
+        return uid != null && m['sender_id'] == uid ? uid : null;
+      },
+      wanted: otherParty.values.toSet(),
+      beforeNextPage: () => _stillMine(coachId),
+    );
+    _stillMine(coachId);
+    for (final MapEntry(key: uid, value: m) in questions.entries) {
       asked[uid] = excerpt(m['content'] as String?);
     }
-    _stillMine(coachId);
   }
 
   // ── Assign · assignments + the programme's own duration ──────────────────
@@ -225,11 +256,14 @@ Future<List<ClientSignals>> _triageFor(String? coachId) async {
     // No duration means no end date. The row is not produced rather than
     // guessed — a coach told to assign a block that has not ended is noise.
     if (weeks == null || start == null) continue;
-    final end = start.add(Duration(days: weeks * 7));
-    final now = DateTime.now();
-    final days = DateTime(end.year, end.month, end.day)
-        .difference(DateTime(now.year, now.month, now.day))
-        .inDays;
+    // M18 · CL-6: the last day is the Sunday of week N, week 1 being the
+    // Monday-to-Sunday week containing start_date (program_schedule.dart; R2's
+    // "Program complete" follows it). `start + N × 7 days` named a Wednesday
+    // start's block as ending on a Wednesday, 3 days late, and any block a
+    // day late.
+    final end = DateTime(
+        start.year, start.month, start.day - (start.weekday - 1) + weeks * 7 - 1);
+    final days = _calendarDays(DateTime.now(), end);
     // More than one active assignment for a client means a successor exists.
     if (until.containsKey(uid)) {
       hasNext.add(uid);

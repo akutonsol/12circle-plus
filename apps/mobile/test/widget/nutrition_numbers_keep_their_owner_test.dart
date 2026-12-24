@@ -55,7 +55,15 @@ void main() {
           'id': 'meal-$food', 'user_id': who, 'meal_type': 'breakfast',
           'food_name': food, 'calories': kcal, 'protein': protein, 'carbs': 7,
           'fat': 3, 'amount_g': 100, 'serving_unit': 'g',
-          'logged_at': DateTime.now().toUtc().toIso8601String(),
+          // Mission 18: today at 00:00 local, not "now". The meal row shows
+          // its time ("Breakfast · HH:MM"), so during any clock minute :33
+          // B's own meal read "· hh:33" and the "nothing containing 33"
+          // check on A's protein failed (ENG-M17-8). Midnight is today in
+          // every time zone and never contains 33, 777, 161 or 128.
+          'logged_at': DateTime(DateTime.now().year, DateTime.now().month,
+                  DateTime.now().day)
+              .toUtc()
+              .toIso8601String(),
         };
     Map<String, Object?> plan(int kcal, int protein) => {
           'calories_target': kcal, 'protein_g': protein, 'carbs_g': 188,
@@ -456,7 +464,8 @@ void main() {
     });
 
     // ── Water: never saved; the count of whoever tapped it ──────────────────
-    final first = name == 'Meals' ? '0 / 8' : '3 / 8 glasses';
+    // M15: Nutrition's card began at a fake 3 glasses; both start at none.
+    final first = name == 'Meals' ? '0 / 8' : '0 / 8 glasses';
     final five = name == 'Meals' ? '5 / 8' : '5 / 8 glasses';
     Finder drop(int n) => name == 'Meals'
         ? find.byWidgetPredicate((w) =>

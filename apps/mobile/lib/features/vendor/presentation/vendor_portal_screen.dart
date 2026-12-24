@@ -3,8 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/identity/account_scope.dart'
-    show signOutFailedText, signOutOfDevice, signedInUid;
+    show refreshForAccount, signOutFailedText, signOutOfDevice, signedInUid;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/decimal_input.dart';
+import '../../../core/utils/finite_number.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../domain/vendor_provider.dart';
@@ -88,10 +90,13 @@ class _OwnedWrite {
           StateError('$what: answered after the signed-in account changed'));
       return;
     }
+    // M25 · FIX5: read again in [owner]'s generation's container now, also
+    // when the tree that started it went with an A -> B -> A switch (and
+    // its messenger with it); never a disposed one, never another account's.
+    refreshForAccount(_container, owner, (c) => c.invalidate(refresh));
     final messenger = _messenger;
-    // Its tree is still up, so its container is not disposed.
+    // Said only while the tree that started it is still up.
     if (messenger == null || !messenger.mounted) return;
-    _container.invalidate(refresh);
     if (error != null) {
       messenger.showSnackBar(
           SnackBar(content: Text(couldntMessage(what, error))));
@@ -136,6 +141,8 @@ class VendorPortalScreen extends ConsumerWidget {
             style: TextStyle(color: _white, fontWeight: FontWeight.w700)),
         actions: [
           IconButton(
+            // M17 · UX-41: it had no name. Settings' word for the same action.
+            tooltip: 'Sign out',
             icon: const Icon(Icons.logout_rounded, color: _muted),
             onPressed: () async {
               // Drawn for another account, with no frame since: not this
@@ -337,7 +344,10 @@ class _EventCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final cap = (event['max_capacity'] as int?);
     final isFree = event['is_free'] as bool? ?? true;
-    final price = (event['price'] as num?)?.toDouble() ?? 0;
+    // M25 · NUM-X3-F9: a stored NaN / ±Infinity ("NaN") is the existing no
+    // price (recorded); `as num?` threw and lost this event's card.
+    final price =
+        finiteNumberOrNull(event['price'], 'events.price ${event['id']}') ?? 0;
 
     return InkWell(
       borderRadius: BorderRadius.circular(16),
@@ -419,10 +429,14 @@ class _EventCard extends ConsumerWidget {
             Row(children: [
               const Icon(Icons.event, size: 14, color: _muted),
               const SizedBox(width: 6),
-              Text(_fmtDate(event['event_date'] as String?),
-                  style: const TextStyle(color: _muted, fontSize: 12)),
+              // M17 · UX-44: it overflowed from 1.3x; it wraps.
+              Expanded(
+                child: Text(_fmtDate(event['event_date'] as String?),
+                    style: const TextStyle(color: _muted, fontSize: 12)),
+              ),
             ]),
-            if (event['location'] != null) ...[
+            // M18 · VM-6: a stored '' is no location.
+            if ((event['location'] as String?)?.trim().isNotEmpty ?? false) ...[
               const SizedBox(height: 4),
               Row(children: [
                 const Icon(Icons.place_outlined, size: 14, color: _muted),
@@ -434,12 +448,13 @@ class _EventCard extends ConsumerWidget {
               ]),
             ],
             const SizedBox(height: 12),
-            Row(children: [
+            // M17 · UX-44: side by side in a Row they overflowed from 1.3x;
+            // the second goes under the first when they do not fit.
+            Wrap(spacing: 8, runSpacing: 8, children: [
               _pill(Icons.people_alt_rounded,
                   cap == null ? '$_regCount registered' : '$_regCount / $cap', _brand),
-              const SizedBox(width: 8),
               _pill(isFree ? Icons.celebration_rounded : Icons.sell_rounded,
-                  isFree ? 'Free' : '\$${price.toStringAsFixed(0)}',
+                  isFree ? 'Free' : dollarText(price),
                   isFree ? _mint : _amber),
             ]),
           ],
@@ -457,9 +472,12 @@ class _EventCard extends ConsumerWidget {
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           Icon(icon, size: 14, color: color),
           const SizedBox(width: 6),
-          Text(text,
-              style: TextStyle(
-                  color: color, fontSize: 12, fontWeight: FontWeight.w700)),
+          // M17 · UX-44: a pill wider than the line wraps its words.
+          Flexible(
+            child: Text(text,
+                style: TextStyle(
+                    color: color, fontSize: 12, fontWeight: FontWeight.w700)),
+          ),
         ]),
       );
 }
@@ -534,30 +552,52 @@ class EventAttendeesScreen extends ConsumerWidget {
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(color: _border),
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    _stat('Registered', '${regs.length}', _brand),
-                    _stat('Checked In', '$checkedIn', _mint),
-                    _stat('Pending', '${regs.length - checkedIn}', _amber),
-                  ],
+                // M17 · UX-37: spread across the card as before; a count goes
+                // to the next line when the three do not fit.
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceAround,
+                    spacing: 16,
+                    runSpacing: 12,
+                    children: [
+                      _stat('Registered', '${regs.length}', _brand),
+                      _stat('Checked In', '$checkedIn', _mint),
+                      _stat('Pending', '${regs.length - checkedIn}', _amber),
+                    ],
+                  ),
                 ),
               ),
+              // M18 · VM-1: pulled to read again, as the portal's list is.
               Expanded(
-                child: regs.isEmpty
-                    ? const Center(
-                        child: Text('No registrations yet.',
-                            style: TextStyle(color: _muted)))
-                    : ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                        itemCount: regs.length,
-                        itemBuilder: (_, i) => _AttendeeRow(
-                          reg: regs[i],
-                          paidEvent: event['is_free'] == false,
-                          onToggle: (checked) => _setCheckedIn(
-                              context, ref, key, regs[i], checked),
+                child: RefreshIndicator(
+                  color: _brand,
+                  backgroundColor: _card,
+                  onRefresh: () async =>
+                      ref.invalidate(eventRegistrationsProvider(key)),
+                  child: regs.isEmpty
+                      ? LayoutBuilder(
+                          builder: (_, box) => SingleChildScrollView(
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                child: SizedBox(
+                                  height: box.maxHeight,
+                                  child: const Center(
+                                      child: Text('No registrations yet.',
+                                          style: TextStyle(color: _muted))),
+                                ),
+                              ))
+                      : ListView.builder(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                          itemCount: regs.length,
+                          itemBuilder: (_, i) => _AttendeeRow(
+                            reg: regs[i],
+                            paidEvent: event['is_free'] == false,
+                            onToggle: (checked) => _setCheckedIn(
+                                context, ref, key, regs[i], checked),
+                          ),
                         ),
-                      ),
+                ),
               ),
             ],
           );
@@ -576,14 +616,21 @@ class EventAttendeesScreen extends ConsumerWidget {
     final write = _OwnedWrite(context, key.owner, origin, 'save the check-in');
     final svc = ref.read(vendorServiceProvider);
     if (!write.mayWrite) return;
+    Object? failed;
     try {
       await svc.setCheckedIn(reg['id'] as String, checked);
     } catch (e, st) {
       reportError(origin, e, st);
-      write.answered(eventRegistrationsProvider(key), e);
-      return;
+      failed = e;
     }
-    write.answered(eventRegistrationsProvider(key));
+    write.answered(eventRegistrationsProvider(key), failed);
+    // The row stays busy until the list is read back: until then it still
+    // shows the old state, and a second tap would send the write again.
+    // (A failed re-read is the list's own error card, not this toggle's.)
+    if (!context.mounted) return;
+    await ref
+        .read(eventRegistrationsProvider(key).future)
+        .then<void>((_) {}, onError: (Object _, StackTrace __) {});
   }
 
   Widget _stat(String label, String value, Color color) => Column(
@@ -596,9 +643,9 @@ class EventAttendeesScreen extends ConsumerWidget {
       );
 }
 
-class _AttendeeRow extends StatelessWidget {
+class _AttendeeRow extends StatefulWidget {
   final Map<String, dynamic> reg;
-  final ValueChanged<bool> onToggle;
+  final Future<void> Function(bool checked) onToggle;
 
   /// R2-F1 · the event charges for a ticket, so each attendee shows whether
   /// theirs was paid for (`event_registrations.paid`, set by the webhook).
@@ -607,7 +654,29 @@ class _AttendeeRow extends StatelessWidget {
       {required this.reg, required this.onToggle, this.paidEvent = false});
 
   @override
+  State<_AttendeeRow> createState() => _AttendeeRowState();
+}
+
+class _AttendeeRowState extends State<_AttendeeRow> {
+  /// M18 · VM-8: the check-in write is on the wire. A second tap sent a
+  /// second PATCH (re-stamping `checked_in_at`); it is ignored until the
+  /// write is answered.
+  bool _busy = false;
+
+  Future<void> _toggle(bool checked) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.onToggle(checked);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final reg = widget.reg;
+    final paidEvent = widget.paidEvent;
     final profile = reg['user_profiles'] as Map<String, dynamic>?;
     final name = profile == null
         ? 'Attendee'
@@ -654,8 +723,19 @@ class _AttendeeRow extends StatelessWidget {
               ],
             ),
           ),
-          GestureDetector(
-            onTap: () => onToggle(!checkedIn),
+          // M18 · VM-8: a button that says whether this attendee is checked
+          // in (it was a bare GestureDetector: "Check in" / "In", no role).
+          Semantics(
+            container: true,
+            button: true,
+            checked: checkedIn,
+            label: checkedIn
+                ? 'Checked in, ${name.isEmpty ? 'Attendee' : name}'
+                : 'Check in ${name.isEmpty ? 'Attendee' : name}',
+            excludeSemantics: true,
+            onTap: _busy ? null : () => _toggle(!checkedIn),
+            child: GestureDetector(
+            onTap: _busy ? null : () => _toggle(!checkedIn),
             child: Container(
               padding:
                   const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -678,6 +758,7 @@ class _AttendeeRow extends StatelessWidget {
                         fontWeight: FontWeight.w700)),
               ]),
             ),
+          ),
           ),
         ],
       ),
@@ -710,9 +791,12 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
   /// R1-5: shown under the price when a paid event has none above zero.
   String? _priceError;
 
+  /// M17 · RM-6: shown under Capacity when what is typed cannot be read.
+  String? _capacityError;
+
   /// The price typed, or null when it is not a number ("12,50" reads as 12.5).
-  double? get _typedPrice =>
-      double.tryParse(_price.text.trim().replaceAll(',', '.'));
+  /// M17 · MNY-1: read as every price is; "1,200" is refused, never 1.2.
+  double? get _typedPrice => parsePriceInput(_price.text);
 
   @override
   void initState() {
@@ -723,8 +807,9 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
     _location = TextEditingController(text: e?['location'] as String? ?? '');
     _capacity =
         TextEditingController(text: e?['max_capacity']?.toString() ?? '');
+    // M17 · MNY-1: cents kept (rounded, a save wrote the rounded price).
     _price = TextEditingController(
-        text: ((e?['price'] as num?)?.toDouble() ?? 0).toStringAsFixed(0));
+        text: priceFieldText((e?['price'] as num?) ?? 0));
     _date = DateTime.tryParse(e?['event_date'] as String? ?? '')?.toLocal() ??
         DateTime.now().add(const Duration(days: 7));
     _isFree = e?['is_free'] as bool? ?? true;
@@ -773,11 +858,21 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
   }
 
   Future<void> _pickDate() async {
+    // M18 · VM-5: an existing event may be dated before yesterday; the
+    // picker asserts its first date is not after the date it opens on, and
+    // the row did nothing. Bounded by the event itself, as the admin editor
+    // is (admin_ecosystem_screen.dart); a new event still starts yesterday.
+    // Review S11-5: likewise its last date is not before the event's own
+    // (one stored more than two years ahead opened nothing).
+    final yesterday = DateTime.now().subtract(const Duration(days: 1));
+    final twoYears = DateTime.now().add(const Duration(days: 730));
     final d = await _ownPicker(() => showDatePicker(
           context: context,
           initialDate: _date,
-          firstDate: DateTime.now().subtract(const Duration(days: 1)),
-          lastDate: DateTime.now().add(const Duration(days: 730)),
+          firstDate: widget.existing != null && _date.isBefore(yesterday)
+              ? _date
+              : yesterday,
+          lastDate: _date.isAfter(twoYears) ? _date : twoYears,
         ));
     if (d == null) return;
     if (!mounted) return;
@@ -785,7 +880,10 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
         context: context, initialTime: TimeOfDay.fromDateTime(_date)));
     if (!mounted) return;
     setState(() {
-      _date = DateTime(d.year, d.month, d.day, t?.hour ?? 9, t?.minute ?? 0);
+      // M18 · VM-4: the picker opens on the event's own time, so Cancel keeps
+      // it (it moved the event to 9:00 AM), as every other time picker does.
+      _date = DateTime(d.year, d.month, d.day, t?.hour ?? _date.hour,
+          t?.minute ?? _date.minute);
     });
   }
 
@@ -834,18 +932,26 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
                   child: Row(children: [
                     const Icon(Icons.event, color: _brand, size: 18),
                     const SizedBox(width: 10),
-                    Text(_fmtDate(_date.toIso8601String()),
-                        style: const TextStyle(color: _white)),
+                    // M17 · UX-44: it overflowed on 320 dp; it wraps.
+                    Expanded(
+                      child: Text(_fmtDate(_date.toIso8601String()),
+                          style: const TextStyle(color: _white)),
+                    ),
                   ]),
                 ),
               ),
               const SizedBox(height: 12),
               _field('Capacity (optional)', _capacity,
-                  keyboard: TextInputType.number, hint: 'Max attendees'),
-              Row(children: [
-                const Text('Free event',
-                    style: TextStyle(color: _muted, fontSize: 13)),
-                const Spacer(),
+                  keyboard: TextInputType.number, hint: 'Max attendees',
+                  errorText: _capacityError),
+              // M17 · UX-56: one switch named by its label (alone, a
+              // screen reader said "switch, off" with no name).
+              MergeSemantics(child: Row(children: [
+                // M17 · UX-44: beside a Spacer it overflowed from 2x; it wraps.
+                const Expanded(
+                  child: Text('Free event',
+                      style: TextStyle(color: _muted, fontSize: 13)),
+                ),
                 Switch(
                   value: _isFree,
                   activeThumbColor: _brand,
@@ -854,7 +960,7 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
                     _priceError = null;
                   }),
                 ),
-              ]),
+              ])),
               if (!_isFree)
                 _field('Price (\$)', _price,
                     keyboard: const TextInputType.numberWithOptions(decimal: true),
@@ -878,14 +984,28 @@ class _EventEditorSheetState extends State<_EventEditorSheet> {
                       setState(() => _priceError = paidEventPriceRequired);
                       return;
                     }
+                    // M17 · RM-6: `int.tryParse` read a typo ("5O", "1,000")
+                    // as null, which is "no limit": the event was opened to
+                    // anyone, and an edit removed the capacity it had.
+                    final capacityProblem = numberInputProblem(_capacity.text,
+                        what: 'capacity', whole: true, maxWhole: 6);
+                    if (capacityProblem != null) {
+                      setState(() => _capacityError = capacityProblem);
+                      return;
+                    }
                     Navigator.pop(context, {
                       'title': _title.text.trim(),
                       'description': _desc.text.trim(),
-                      'location': _location.text.trim(),
+                      // M18 · VM-6: blank is no location (it was saved
+                      // as '' and drawn as an empty pin row).
+                      'location': _location.text.trim().isEmpty
+                          ? null
+                          : _location.text.trim(),
                       // C-APP-10 · the instant picked, in UTC: zoneless, the
                       // vendor's local 7 pm was stored as 7 pm UTC.
                       'event_date': _date.toUtc().toIso8601String(),
-                      'max_capacity': int.tryParse(_capacity.text.trim()),
+                      'max_capacity':
+                          parseWholeNumberInput(_capacity.text, maxDigits: 6),
                       'is_free': _isFree,
                       'price': _isFree ? 0 : price,
                       'status': 'upcoming',

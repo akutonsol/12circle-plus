@@ -178,9 +178,14 @@ void main() {
     final src = harden.readAsStringSync();
     expect(src, contains('workout_sessions'));
     expect(src, contains('is_active_coach_of'));
-    // The helper binds coach_id to auth.uid() and requires an ACTIVE row —
-    // unlike F-21's shape, the caller cannot forge what satisfies it, because
-    // 113:223 revokes `authenticated` from the relationship table outright.
+    // The helper binds coach_id to auth.uid() and requires an ACTIVE row.
+    // What guards that row (M24 · C-11r; coach_dashboard_screen.dart says the
+    // same): 113 revokes everything at :222-223, then re-grants
+    // `authenticated` column-level SELECT, INSERT and UPDATE (:232-246); its
+    // insert and update policies (:271, :292) and trg_relationship_integrity
+    // (:175) keep a coach from opening an active row a client never asked
+    // for. A coach the client ended can still set a client-initiated row back
+    // to active until 203 (authored, not applied to QA) closes that (M21 C-01).
     expect(src, contains('r.coach_id = auth.uid()'));
     expect(src, contains("r.status = 'active'"));
 
@@ -188,9 +193,12 @@ void main() {
         '../../supabase/migrations/113_rls_coach_client_relationships.sql');
     expect(rel.readAsStringSync(),
         contains('REVOKE ALL ON public.coach_client_relationships FROM authenticated'),
-        reason: 'if `authenticated` regains write access to this table, '
-            '`is_active_coach_of` becomes forgeable and every policy built on '
-            'it — including the one this fix depends on — weakens');
+        reason: '113 starts from REVOKE ALL and re-grants `authenticated` '
+            'only column-level SELECT, INSERT and UPDATE, under its policies; '
+            'without it `authenticated` keeps every other privilege on this '
+            'table, `is_active_coach_of` becomes easier to forge and every '
+            'policy built on it — including the one this fix depends on — '
+            'weakens');
   });
 
   test('SEC-G3 workout_logs still has no coach-read policy', () {

@@ -153,6 +153,23 @@ class AccountServer extends http.BaseClient {
         return _json({'message': 'refused', 'code': 'XX000'}, 403, request);
       }
     }
+    // M23 R2 · `createSignedUrlsResult`: ONE POST to `sign/<bucket>` naming
+    // many paths, answered as the storage API answers it, one entry per path.
+    // Every object is there, as for one sign below.
+    final batch =
+        RegExp(r'^/storage/v1/object/sign/([^/]+)$').firstMatch(s.url.path);
+    if (s.method == 'POST' && batch != null) {
+      final paths =
+          ((jsonDecode(s.body) as Map)['paths'] as List).cast<String>();
+      return _json([
+        for (final p in paths)
+          {
+            'path': p,
+            'signedURL': '/object/sign/${batch.group(1)}/$p',
+            'error': null,
+          },
+      ], 200, request);
+    }
     if (s.url.path.startsWith('/storage/v1/object/sign/')) {
       return _json(
           {'signedURL': s.url.path.replaceFirst('/storage/v1', '')}, 200, request);
@@ -238,7 +255,12 @@ class FakeRealtime {
       .where((e) => e.value.any((f) => '${f['filter']}'.contains(uid)))
       .map((e) => e.key);
 
+  /// Messages the client has sent (joins, leaves, heartbeats…): activity a
+  /// test can wait to go quiet on (test/support/quiesce.dart, Mission 18).
+  int received = 0;
+
   void _receive(String raw) {
+    received++;
     final msg = jsonDecode(raw) as Map<String, dynamic>;
     final topic = msg['topic'] as String;
     Map<String, dynamic> response = {};
@@ -272,6 +294,57 @@ class FakeRealtime {
     if (socket != null && !socket.toClient.isClosed) {
       socket.toClient.add(jsonEncode(m));
     }
+  }
+
+  /// A [type] change (INSERT, UPDATE, DELETE) to a row of [table], sent to
+  /// every channel still listening to that table, as the realtime server does
+  /// after evaluating the filters. A channel whose bindings filter on a column
+  /// (`user_id=eq.<uid>`) hears it only when [record] matches that filter;
+  /// DELETE bindings are never filtered (realtime cannot filter deletes).
+  /// Returns how many channels it was sent to (Mission 18).
+  int change(String table, Map<String, Object?> record,
+      {String type = 'INSERT'}) {
+    var sent = 0;
+    for (final e in joined.entries.toList()) {
+      final ids = [
+        for (final f in e.value)
+          if (f['table'] == table &&
+              (f['event'] == '*' || f['event'] == type) &&
+              _matches(f['filter'], record))
+            f['id'],
+      ];
+      if (ids.isEmpty) continue;
+      sent++;
+      _send({
+        'topic': e.key,
+        'event': 'postgres_changes',
+        'payload': {
+          'ids': ids,
+          'data': {
+            'type': type,
+            'schema': 'public',
+            'table': table,
+            'commit_timestamp': '2026-12-07T10:00:00Z',
+            'columns': [
+              for (final k in record.keys) {'name': k, 'type': 'text'},
+            ],
+            'record': type == 'DELETE' ? <String, Object?>{} : record,
+            // realtime_client reads old_record on UPDATE and DELETE.
+            'old_record': type == 'INSERT' ? null : {'id': record['id']},
+            'errors': null,
+          },
+        },
+        'ref': null,
+      });
+    }
+    return sent;
+  }
+
+  static bool _matches(Object? filter, Map<String, Object?> record) {
+    if (filter == null) return true;
+    final m = RegExp(r'^(\w+)=eq\.(.+)$').firstMatch('$filter');
+    if (m == null) return true;
+    return '${record[m.group(1)]}' == m.group(2);
   }
 
   /// An INSERT into `notifications`, to every channel still listening to it.

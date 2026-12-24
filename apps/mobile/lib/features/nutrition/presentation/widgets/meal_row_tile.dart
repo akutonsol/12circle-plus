@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/utils/finite_number.dart';
 import '../../domain/meal_row.dart';
 import '../nutrition_palette.dart';
 
@@ -30,7 +31,11 @@ class MealRowTile extends StatelessWidget {
       mealType: meal['meal_type'] as String?,
       loggedAt: DateTime.tryParse('${meal['logged_at']}'),
     );
-    final kcal = mealCalories(meal['calories'] as num?);
+    // M25 · NUM-07: calories that are not a finite number ("NaN" threw the
+    // cast, a 1e400 threw .round()) are none, which reads 0.
+    final calories = finiteNumberOrNull(
+        meal['calories'], 'nutrition_logs.calories ${meal['id']}');
+    final kcal = mealCalories(calories);
 
     // A log with no name is not given one. "Meal" was the old fallback, and a
     // row reading "Meal · Breakfast · 07:20 · 380" tells the client nothing
@@ -42,7 +47,7 @@ class MealRowTile extends StatelessWidget {
       name: shown,
       mealType: meal['meal_type'] as String?,
       loggedAt: DateTime.tryParse('${meal['logged_at']}'),
-      calories: meal['calories'] as num?,
+      calories: calories,
     );
 
     // The manifest declares these rows as `el: "button"`, and the board draws

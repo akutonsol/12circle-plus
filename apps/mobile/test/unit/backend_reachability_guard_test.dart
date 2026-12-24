@@ -110,40 +110,197 @@ Set<String> _forwardGrants() {
   return granted;
 }
 
-/// One `.rpc('name')` call site in an Edge Function, with the Supabase client
-/// variable it was called on.
-typedef EdgeCall = ({String function, String client, String rpc});
+/// One `.rpc('name')` call site in an Edge Function source file -- `index.ts`
+/// or a `.mjs` helper module -- with the client variable it was called on.
+/// [function] is the function directory (a shared helper at the top of
+/// `supabase/functions`, e.g. `plan_gate.mjs`, is its own name); [file] is the
+/// path under `supabase/functions`; [at] is the offset of the call in it.
+typedef EdgeCall = ({
+  String function,
+  String file,
+  String client,
+  String rpc,
+  int at,
+});
+
+String _functionsPath() => '${_repoRoot().path}/supabase/functions';
+
+/// A10 (P6 WP3 review A, RR-2): the scan read `*.ts` only, so the six RPC calls
+/// in the `.mjs` helper modules -- one of them, `plan_gate.mjs` `client_plan`,
+/// on the END USER'S client -- were never checked. A grant later taken from
+/// one of them would have left this guard green.
+List<File> _edgeSources() {
+  final dir = Directory(_functionsPath());
+  if (!dir.existsSync()) return const [];
+  return dir
+      .listSync(recursive: true)
+      .whereType<File>()
+      .where((f) => f.path.endsWith('.ts') || f.path.endsWith('.mjs'))
+      .where((f) => !f.path.contains('/node_modules/'))
+      .toList();
+}
+
+String _relative(String path) => path.split('/supabase/functions/').last;
 
 List<EdgeCall> _edgeRpcCalls() {
-  final dir = Directory('${_repoRoot().path}/supabase/functions');
   final calls = <EdgeCall>[];
-  if (!dir.existsSync()) return calls;
-  final callRe = RegExp(r"(\w+)\s*\.rpc\(\s*'([a-z_0-9]+)'");
-  for (final e in dir.listSync(recursive: true)) {
-    if (e is! File || !e.path.endsWith('.ts')) continue;
-    final fnName = e.path
-        .split('/supabase/functions/')
-        .last
-        .split('/')
-        .first;
-    for (final m in callRe.allMatches(e.readAsStringSync())) {
-      calls.add((function: fnName, client: m.group(1)!, rpc: m.group(2)!));
+  // `db.rpc('x')`, `db?.rpc("x")`, … — a call on anything else (`(db).rpc`,
+  // `db.schema('s').rpc`) is not matched, and the A10 test fails on it.
+  final callRe = RegExp('(\\w+)\\s*\\??\\.\\s*rpc\\(\\s*[\'"`]([a-z_0-9]+)[\'"`]');
+  for (final f in _edgeSources()) {
+    final file = _relative(f.path);
+    for (final m in callRe.allMatches(f.readAsStringSync())) {
+      calls.add((
+        function: file.split('/').first,
+        file: file,
+        client: m.group(1)!,
+        rpc: m.group(2)!,
+        at: m.start,
+      ));
     }
   }
   return calls;
 }
 
-/// Whether a client variable in [source] was built from the service-role key.
-/// A service-role caller is unaffected by migration 116 — the revokes name
-/// PUBLIC, anon and authenticated only, deliberately, so the deterministic
-/// engine keeps its execution path.
-bool _isServiceRoleClient(String source, String variable) {
-  final decl = RegExp(
-      'const\\s+$variable\\s*=\\s*createClient\\(([^;]*?)\\);', dotAll: true)
-      .firstMatch(source);
-  if (decl == null) return false;
-  return decl.group(1)!.contains('SERVICE');
+enum _Role { service, user }
+
+/// The text between the `(` at [open] and its matching `)`.
+String _parenthesised(String src, int open) {
+  var depth = 0;
+  for (var i = open; i < src.length; i++) {
+    if (src[i] == '(') depth++;
+    if (src[i] == ')' && --depth == 0) return src.substring(open + 1, i);
+  }
+  return '';
 }
+
+/// The offset just past the body of the function whose parameter list opens at
+/// [open]: the `{` after the parameters, to its matching `}`.
+int _bodyEnd(String src, int open) {
+  final close = open + _parenthesised(src, open).length + 1;
+  final brace = src.indexOf('{', close);
+  if (brace < 0) return -1;
+  var depth = 0;
+  for (var i = brace; i < src.length; i++) {
+    if (src[i] == '{') depth++;
+    if (src[i] == '}' && --depth == 0) return i + 1;
+  }
+  return src.length;
+}
+
+/// Every role the client [variable] can hold at offset [at] of [file] (a path
+/// under `supabase/functions`), followed back to the `createClient(...)` that
+/// built it:
+///  * a parameter of a function the call sits in -> see below; any client of
+///    the same name declared in [file] is ADDED, never preferred (a parameter
+///    shadows it, and a file can declare the name more than once);
+///  * declared in [file] (`const|let|var X = createClient(...)`) -> service if
+///    built from the service-role key, user otherwise. A service-role caller is
+///    unaffected by migration 116 -- its revokes name PUBLIC, anon and
+///    authenticated only, deliberately, so the deterministic engine keeps its
+///    execution path;
+///  * a parameter must be the FIRST parameter of the innermost function the
+///    call sits in that takes it at all (inner functions may close over it)
+///    -- positional, or the first key of a destructured `{ ... }` -- and is
+///    followed through every call of that function: in [file], and in every
+///    file that imports it, each argument resolved the same way.
+/// Empty when it cannot be followed (another parameter position, no caller, a
+/// caller passing something else): the guard then FAILS, so a new shape is
+/// pinned on purpose instead of passing unseen.
+Set<_Role> _rolesOf(String file, String variable, int at,
+    [Set<String>? seen]) {
+  final path = '${_functionsPath()}/$file';
+  final src = File(path).readAsStringSync();
+  final declared = {
+    for (final d in RegExp(
+            '(?:const|let|var)\\s+$variable\\s*=\\s*createClient\\(([^;]*?)\\);',
+            dotAll: true)
+        .allMatches(src))
+      d.group(1)!.contains('SERVICE') ? _Role.service : _Role.user,
+  };
+
+  // The functions the call sits in, innermost first; the first one that takes
+  // [variable] as a parameter is where it comes from (a nested function that
+  // does not, e.g. stripe-webhook's `activateRelationship`, closes over it).
+  final enclosing = RegExp(r'function\s+(\w+)\s*\(')
+      .allMatches(src)
+      .where((m) => m.start < at && _bodyEnd(src, m.end - 1) > at)
+      .toList()
+      .reversed;
+  RegExpMatch? fn;
+  late String params;
+  for (final m in enclosing) {
+    params = _parenthesised(src, m.end - 1).trim();
+    if (RegExp('\\b$variable\\b').hasMatch(params)) {
+      fn = m;
+      break;
+    }
+  }
+  if (fn == null) return declared;
+  final name = fn.group(1)!;
+  final destructured = params.startsWith('{');
+  final first =
+      RegExp(destructured ? r'^\{\s*(\w+)' : r'^(\w+)').firstMatch(params);
+  if (first?.group(1) != variable) return {};
+
+  final key = '$file#$name';
+  final visited = {...?seen};
+  if (!visited.add(key)) return {};
+
+  // A call of [name] whose first argument has the parameter's shape.
+  final callRe = RegExp(destructured
+      ? '(?<!function\\s)\\b$name\\s*\\(\\s*\\{\\s*(\\w+)(?:\\s*:\\s*(\\w+))?'
+      : '(?<!function\\s)\\b$name\\s*\\(\\s*(\\w+)()');
+  final roles = <_Role>{};
+  var callers = 0;
+  for (final f in _edgeSources()) {
+    final other = _relative(f.path);
+    final text = f.readAsStringSync();
+    if (other != file) {
+      // Imported from [file]? Only `import { name } from '<it>'` is followed;
+      // any other way of reaching it (an alias, a default or namespace
+      // import, a dynamic import, a re-export) cannot be traced: fail.
+      bool isIt(String spec) =>
+          spec.startsWith('.') &&
+          Uri.file(f.path).resolve(spec).toFilePath() == path;
+      var imported = false;
+      for (final m in RegExp(
+              '(import|export)\\s+([^;]*?)\\s*from\\s*([\'"])([^\'"]+)\\3')
+          .allMatches(text)) {
+        if (!isIt(m.group(4)!)) continue;
+        final clause = m.group(2)!.trim();
+        if (m.group(1) == 'export' && RegExp('\\b$name\\b').hasMatch(clause)) {
+          return {};
+        }
+        if (!clause.startsWith('{') || !clause.endsWith('}')) return {};
+        final names = clause
+            .substring(1, clause.length - 1)
+            .split(',')
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty);
+        if (names.any((s) => s != name && RegExp('^$name\\s+as\\b').hasMatch(s))) {
+          return {};
+        }
+        if (names.contains(name)) imported = true;
+      }
+      if (RegExp('import\\s*\\(\\s*[\'"`]([^\'"`]+)').allMatches(text)
+          .any((m) => isIt(m.group(1)!))) {
+        return {};
+      }
+      if (!imported) continue;
+    }
+    for (final c in callRe.allMatches(text)) {
+      callers++;
+      final arg = c.group(2)?.isNotEmpty == true ? c.group(2)! : c.group(1)!;
+      final found = _rolesOf(other, arg, c.start, visited);
+      if (found.isEmpty) return {};
+      roles.addAll(found);
+    }
+  }
+  return callers == 0 ? {} : {...roles, ...declared};
+}
+
+Set<_Role> _callRoles(EdgeCall c) => _rolesOf(c.file, c.client, c.at);
 
 String _edgeSource(String functionName) => File(
         '${_repoRoot().path}/supabase/functions/$functionName/index.ts')
@@ -176,8 +333,9 @@ void main() {
       final unreachable = <String, Set<String>>{};
 
       for (final c in _edgeRpcCalls()) {
-        final src = _edgeSource(c.function);
-        if (_isServiceRoleClient(src, c.client)) continue; // engine path, exempt
+        final roles = _callRoles(c);
+        // Only a call that is service-role on EVERY path is exempt.
+        if (roles.length == 1 && roles.single == _Role.service) continue;
         if (allowed.contains(c.rpc)) continue;
         unreachable.putIfAbsent(c.rpc, () => <String>{}).add(c.function);
       }
@@ -203,7 +361,10 @@ void main() {
       // If this ever flips to a user-scoped client the exemption above would
       // silently start hiding a real break, so the exemption itself is pinned.
       final serviceRoleCalls = _edgeRpcCalls()
-          .where((c) => _isServiceRoleClient(_edgeSource(c.function), c.client))
+          .where((c) {
+            final roles = _callRoles(c);
+            return roles.length == 1 && roles.single == _Role.service;
+          })
           .map((c) => '${c.function}:${c.rpc}')
           .toSet();
       expect(serviceRoleCalls, {
@@ -222,7 +383,54 @@ void main() {
         'stripe-webhook:end_coaching_for_subscription',
         'stripe-webhook:schedule_coaching_end',
         'stripe-webhook:record_subscription_review',
+        // A10: the `.mjs` helpers, each handed the function's service client
+        // (followed from `index.ts` through every call; see `_rolesOf`).
+        'ai-coaching-engine:notify_once',
+        'create-checkout:event_seats_left',
+        'send-checkin-reminder:enqueue_weekly_checkin_reminders',
+        'stripe-webhook:activate_paid_relationship',
+        'stripe-webhook:record_checkout_outcome',
       });
+    });
+
+    test('A10: the .mjs helper modules are scanned, and every client is followed '
+        'to the createClient that built it', () {
+      final calls = _edgeRpcCalls();
+      final mjs = calls
+          .where((c) => c.file.endsWith('.mjs'))
+          .map((c) => '${c.file}:${c.rpc}')
+          .toSet();
+      expect(mjs, containsAll(<String>{
+        'plan_gate.mjs:client_plan',
+        'ai-coaching-engine/persist.mjs:notify_once',
+        'create-checkout/event_capacity.mjs:event_seats_left',
+        'send-checkin-reminder/reminders.mjs:enqueue_weekly_checkin_reminders',
+        'stripe-webhook/activation_gate.mjs:activate_paid_relationship',
+        'stripe-webhook/checkout_fulfilment.mjs:record_checkout_outcome',
+      }), reason: 'THE gap: the scan read *.ts only');
+
+      // Every `.rpc(` in the sources is one of the calls above: a call this
+      // scan cannot attribute to a client variable (`(db).rpc`,
+      // `db.schema('s').rpc`, a computed name) would otherwise go unchecked.
+      final written = _edgeSources()
+          .map((f) => RegExp(r'\.\s*rpc\s*\(').allMatches(f.readAsStringSync()).length)
+          .fold<int>(0, (a, b) => a + b);
+      expect(calls.length, written,
+          reason: 'an rpc call the scan did not parse: name its client plainly');
+
+      final unresolved = calls
+          .where((c) => _callRoles(c).isEmpty)
+          .map((c) => '${c.file}:${c.client}.rpc(${c.rpc})')
+          .toList();
+      expect(unresolved, isEmpty,
+          reason: 'a client that cannot be followed to its createClient is '
+              'neither exempt nor checked -- pin its shape in _rolesOf');
+
+      // The one user-scoped helper: the plan gate calls client_plan as the
+      // member (each of its four callers passes `userDb`), so it is checked
+      // against the grants above, not exempt.
+      final plan = calls.singleWhere((c) => c.file == 'plan_gate.mjs');
+      expect(_callRoles(plan), {_Role.user});
     });
 
     test('the engine path is never revoked from', () {

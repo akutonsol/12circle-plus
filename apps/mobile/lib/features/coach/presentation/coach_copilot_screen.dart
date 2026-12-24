@@ -9,10 +9,21 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../exercise_database/data/custom_exercise_service.dart';
 import '../data/coach_program_service.dart';
 import '../../dashboard/presentation/coach_dashboard_screen.dart' show coachClientsProvider;
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
+import '../../../core/utils/finite_number.dart';
 import '../domain/coach_ecosystem_provider.dart'
-    show ClientAssessment, ClientAssessmentStatus, clientAssessmentProvider;
+    show
+        ClientAssessment,
+        ClientAssessmentStatus,
+        clientAssessmentProvider,
+        myProgramsProvider,
+        rereadClientPageAfterWrite;
+import '../domain/package_provider.dart' show clientScheduleProvider;
+import '../../dashboard/domain/still_reading.dart'
+    show signedInUid, stillSignedIn, stoppedFor;
+import '../../../core/widgets/chip_strip.dart';
 import '../../../core/widgets/role_gate.dart';
 
 const _bg     = Color(0xFF0A0A0B);
@@ -164,12 +175,27 @@ class _State extends ConsumerState<CoachCopilotScreen> {
     if (c == null || rec == null) return;
     final selected = (rec['selected'] as List?)?.cast<Map<String, dynamic>>() ?? [];
     if (selected.isEmpty) return;
+    // M18 · CL-7: the coach who approved, checked before each later write
+    // (P0-FL-59f, as the program builder's writes): they went out as whoever
+    // was signed in by then. Lists are re-read through the app's container,
+    // which outlives this screen.
+    const origin = 'CoachCopilotScreen._approve';
+    final owner = signedInUid();
+    final clientId = c['id'] as String;
+    final app = ProviderScope.containerOf(context, listen: false);
     setState(() => _assigning = true);
+    // review_post PL-6: whether the programme exists (Programs shows it
+    // whatever follows).
+    var created = false;
     try {
       final prog = await _programs.createProgram({
         'name': 'Copilot session · ${DateTime.now().toIso8601String().substring(0, 10)}',
         'description': 'AI-recommended, coach-approved (recovery $_recovery).',
       });
+      // It exists now, whatever follows: Programs showed it only after a
+      // restart.
+      created = true;
+      if (stoppedFor(owner, origin, 'add the session')) return;
       final exercises = [
         for (final e in selected)
           {'name': e['name'], 'sets': 3, 'reps': 10, 'rest_seconds': 90},
@@ -178,10 +204,29 @@ class _State extends ConsumerState<CoachCopilotScreen> {
         'week_number': 1, 'day_of_week': 'monday',
         'title': 'Copilot Session', 'exercises': exercises, 'sort_order': 0,
       });
-      await _programs.assignProgram(prog['id'] as String, c['id'] as String);
+      // review_post PL-6: re-read once it has its session (Programs counts
+      // `program_workouts`: re-read before the add, it showed "0 workouts").
+      // M25 · FIX5: every re-read here goes to the container [owner]'s
+      // generation holds now (A -> B -> A: not [app], disposed).
+      refreshForAccount(app, owner, (c) => c.invalidate(myProgramsProvider));
+      if (stoppedFor(owner, origin, 'assign the program')) return;
+      await _programs.assignProgram(prog['id'] as String, clientId);
+      if (!stillSignedIn(owner)) return;
+      refreshForAccount(app, owner, (c) {
+        rereadClientPageAfterWrite(c, clientId); // W45c · F1
+        c.invalidate(clientScheduleProvider(clientId));
+      });
       if (mounted) setState(() => _status = 'Assigned to ${c['first_name'] ?? 'client'} ✓');
-    } catch (e) {
-      if (mounted) setState(() => _status = 'Assign failed.');
+    } catch (e, st) {
+      // Recorded: it was swallowed. The words are unchanged.
+      reportError(origin, e, st);
+      // The programme exists without its session: Programs shows it.
+      if (created) {
+        refreshForAccount(app, owner, (c) => c.invalidate(myProgramsProvider));
+      }
+      if (mounted && stillSignedIn(owner)) {
+        setState(() => _status = 'Assign failed.');
+      }
     } finally {
       if (mounted) setState(() => _assigning = false);
     }
@@ -263,7 +308,10 @@ class _State extends ConsumerState<CoachCopilotScreen> {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const Text('CLIENT', style: TextStyle(color: _muted, fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
       const SizedBox(height: 8),
-      SizedBox(height: 40, child: ListView.separated(
+      // Mission 17 · UX-48: a fixed height cut the chips' words off at large text.
+      ChipStrip(base: 40,
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700), padding: 18,
+        child: ListView.separated(
         scrollDirection: Axis.horizontal, itemCount: list.length,
         separatorBuilder: (_, __) => const SizedBox(width: 8),
         itemBuilder: (_, i) {
@@ -302,8 +350,12 @@ class _State extends ConsumerState<CoachCopilotScreen> {
   // Predictive Intelligence — the client's forward-looking outlook.
   Widget _outlookCard(Map<String, dynamic> o) {
     final goal = o['goal'] as Map? ?? {};
-    final progress = (goal['progress_pct'] as num?)?.toInt() ?? 0;
-    final conf = (goal['confidence'] as num?)?.toInt() ?? 0;
+    // M25 · NUM-08: "25" is 25; a value that is not a number is the existing
+    // 0 (recorded). `as num?` threw, and the outlook card was lost.
+    final progress = finiteNumberOrNull(goal['progress_pct'],
+            'predict_client.goal.progress_pct ${_client?['id']}')?.toInt() ?? 0;
+    final conf = finiteNumberOrNull(goal['confidence'],
+            'predict_client.goal.confidence ${_client?['id']}')?.toInt() ?? 0;
     final finish = goal['predicted_finish']?.toString();
     final plateau = o['plateau_risk']?.toString() ?? 'low';
     final injury = (o['injury_risk'] as Map?)?['general']?.toString() ?? 'low';
@@ -489,7 +541,11 @@ class _State extends ConsumerState<CoachCopilotScreen> {
     final rejected = trace.where((e) => e['decision'] == 'rejected').toList();
     final warmup = (r['warmup'] as List?)?.cast<Map<String, dynamic>>() ?? [];
     final rules = (r['rules_triggered'] as List?)?.map((e) => e.toString()).toList() ?? [];
-    final vol = (r['volume_factor'] as num?)?.toDouble() ?? 1.0;
+    // M25 · TIDY2 (REVIEW_W7 N6), as NUM-08: "1.1" is 1.1; a value that is
+    // not a number is the existing 1.0 (recorded). `as num?` threw, and the
+    // recommendation was lost.
+    final vol = finiteNumberOrNull(r['volume_factor'],
+            'generate_workout.volume_factor ${_client?['id']}') ?? 1.0;
     if (selected.isEmpty) {
       return [const SizedBox(height: 14), _banner(
         // Was developer copy ("ensure the MIE migrations are applied …") shown to

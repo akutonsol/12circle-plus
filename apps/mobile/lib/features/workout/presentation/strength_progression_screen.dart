@@ -6,6 +6,8 @@ import '../domain/load_format.dart';
 import '../domain/workout_provider.dart';
 import '../../../core/widgets/named_icon_button.dart';
 import 'widgets/section_load_failure.dart';
+import '../../../core/widgets/spread_wrap.dart';
+import '../../../core/utils/count_label.dart';
 
 // ── Palette ───────────────────────────────────────────────────────────────────
 const _bg      = Color(0xFF030303);
@@ -93,6 +95,9 @@ class _StrengthProgressionScreenState extends ConsumerState<StrengthProgressionS
                       child: DropdownButton<String>(
                         value: _selectedExercise,
                         isExpanded: true,
+                        // Mission 17 · UX-50: a fixed size cut the text off at large text; it grows with it.
+                        // (A set item height holds the chosen name to 48 dp.)
+                        itemHeight: null,
                         dropdownColor: _card,
                         style: const TextStyle(color: _white, fontSize: 14),
                         items: names.map((n) => DropdownMenuItem(value: n, child: Text(n))).toList(),
@@ -172,7 +177,9 @@ class _ProgressionChart extends ConsumerWidget {
             const SizedBox(height: 20),
 
             // ── Weight chart ───────────────────────────────────────────────
-            const _ChartLabel(text: 'MAX WEIGHT (kg)'),
+            // J11: the chart's own labels named kg to every member; the
+            // values above them were already in the member's unit.
+            _ChartLabel(text: 'MAX WEIGHT (${metric ? 'kg' : 'lb'})'),
             const SizedBox(height: 8),
             Container(
               height: 200,
@@ -191,7 +198,7 @@ class _ProgressionChart extends ConsumerWidget {
             const SizedBox(height: 24),
 
             // ── Volume chart ───────────────────────────────────────────────
-            const _ChartLabel(text: 'TOTAL VOLUME (kg × reps)'),
+            _ChartLabel(text: 'TOTAL VOLUME (${metric ? 'kg' : 'lb'} × reps)'),
             const SizedBox(height: 8),
             Container(
               height: 160,
@@ -221,13 +228,21 @@ class _ProgressionChart extends ConsumerWidget {
                 margin: const EdgeInsets.only(bottom: 8),
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 decoration: BoxDecoration(color: _card, borderRadius: BorderRadius.circular(12), border: Border.all(color: _border)),
-                child: Row(children: [
-                  Expanded(child: Text(date, style: const TextStyle(color: _muted, fontSize: 12))),
-                  _Pill(label: formatLoad(weight, metric: metric), color: _primary),
-                  const SizedBox(width: 8),
-                  _Pill(label: 'Vol ${vol.toStringAsFixed(0)}', color: _teal),
-                  const SizedBox(width: 8),
-                  _Pill(label: '$sets sets', color: _amber),
+                // M17 · UX-20: the pills go under the date, and wrap, when
+                // they do not fit beside it (a Row: it overflowed from 1x on
+                // 320 dp in the test font).
+                child: SpreadWrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                  Text(date, style: const TextStyle(color: _muted, fontSize: 12)),
+                  Wrap(spacing: 8, runSpacing: 6, children: [
+                    _Pill(label: formatLoad(weight, metric: metric), color: _primary),
+                    // Stored as kg × reps; shown in the member's unit (J11).
+                    _Pill(label: 'Vol ${(metric ? vol : vol / kgPerLb).toStringAsFixed(0)}', color: _teal),
+                    _Pill(label: countLabel(sets, 'set'), color: _amber),
+                  ]),
                 ]));
             }),
           ],
@@ -356,9 +371,30 @@ class _DateLabels extends StatelessWidget {
       final raw = points[i]['date'] as String? ?? '';
       labels.add(raw.length >= 10 ? raw.substring(5, 10) : raw);
     }
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: labels.map((l) => Text(l, style: TextStyle(color: _muted.withValues(alpha: 0.45), fontSize: 9))).toList());
+    // M17 · UX-20: all the dates while they fit, otherwise the first and the
+    // last (the chart's ends), as Progress's charts (UX-14). Spread to the
+    // row's ends, unbounded, they overflowed from 2x.
+    final style = TextStyle(color: _muted.withValues(alpha: 0.45), fontSize: 9);
+    return LayoutBuilder(builder: (context, box) {
+      final scaler = MediaQuery.textScalerOf(context);
+      final needed = labels.fold<double>(0, (sum, l) {
+        final p = TextPainter(
+          text: TextSpan(text: l, style: style),
+          textDirection: TextDirection.ltr,
+          textScaler: scaler,
+          maxLines: 1)
+          ..layout();
+        final w = p.width;
+        p.dispose();
+        return sum + w + 8;
+      });
+      final shown = needed > box.maxWidth && labels.length > 2
+          ? [labels.first, labels.last]
+          : labels;
+      return SpreadWrap(
+        spacing: 8,
+        children: [for (final l in shown) Text(l, style: style)]);
+    });
   }
 }
 

@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show Supabase;
 
+import '../../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../../core/observability/app_failure.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../dashboard/domain/still_reading.dart' show stillSignedIn;
 import '../../../workout/presentation/widgets/section_load_failure.dart'
     show couldntMessage;
 import '../../data/models/post_model.dart';
@@ -281,6 +283,11 @@ class _ReportSheetState extends ConsumerState<ReportSheet> {
 Future<void> blockFlow(
     BuildContext context, WidgetRef ref, String memberId, String name) async {
   final messenger = ScaffoldMessenger.of(context);
+  // M24 · I4A-01 (M19 SA-7 (b)): taken before the waits. [ref] goes with the
+  // card or page that started this; refreshing through it after the member
+  // left threw, and a block that went through was said and recorded as failed.
+  final container = ProviderScope.containerOf(context, listen: false);
+  final owner = _me;
   final ok = await _confirm(
     context,
     title: 'Block $name?',
@@ -292,24 +299,61 @@ Future<void> blockFlow(
   if (ok != true) return;
   try {
     await ref.read(postNotifierProvider.notifier).blockAuthor(memberId);
-    ref.invalidate(blockedMembersProvider);
-    messenger.showSnackBar(SnackBar(content: Text('$name is blocked.')));
   } catch (e, st) {
     reportError('community.block', e, st);
-    messenger.showSnackBar(SnackBar(content: Text(couldntMessage('block $name', e))));
+    // M24 · X1-R4: a failure is the member's who left, as a success is —
+    // recorded, never said through their disposed messenger.
+    if (!stillSignedIn(owner)) return;
+    // M25 · I4A-X3-F6: A -> B -> A passes the identity check, but A's first
+    // tree, and this messenger, went with the switch to B.
+    if (messenger.mounted) {
+      messenger.showSnackBar(SnackBar(content: Text(couldntMessage('block $name', e))));
+    }
+    return;
+  }
+  // An account change disposes this container and its tree: the outcome is
+  // the member's who left.
+  if (!stillSignedIn(owner)) return;
+  // M25 · FIX5 (REVIEW_W7 N8): back as the same member (A -> B -> A), their
+  // generation's container now.
+  refreshForAccount(
+      container, owner, (c) => c.invalidate(blockedMembersProvider));
+  if (messenger.mounted) {
+    messenger.showSnackBar(SnackBar(content: Text('$name is blocked.')));
   }
 }
 
 Future<void> unblockFlow(
     BuildContext context, WidgetRef ref, String memberId, String name) async {
   final messenger = ScaffoldMessenger.of(context);
+  // M24 · I4A-01 (M19 SA-7 (b)): taken before the wait. [ref] is the Blocked
+  // members sheet's; closing the sheet mid-request made the refresh throw, so
+  // an unblock that went through was said and recorded as failed, and the
+  // list (kept alive) still showed the member as blocked.
+  final container = ProviderScope.containerOf(context, listen: false);
+  final owner = _me;
   try {
     await ref.read(postNotifierProvider.notifier).unblock(memberId);
-    ref.invalidate(blockedMembersProvider);
-    messenger.showSnackBar(SnackBar(content: Text('$name is unblocked.')));
   } catch (e, st) {
     reportError('community.unblock', e, st);
-    messenger.showSnackBar(SnackBar(content: Text(couldntMessage('unblock $name', e))));
+    // M24 · X1-R4: a failure is the member's who left, as a success is —
+    // recorded, never said through their disposed messenger.
+    if (!stillSignedIn(owner)) return;
+    // M25 · I4A-X3-F6: as in blockFlow (A -> B -> A).
+    if (messenger.mounted) {
+      messenger.showSnackBar(SnackBar(content: Text(couldntMessage('unblock $name', e))));
+    }
+    return;
+  }
+  // An account change disposes this container and its tree: the outcome is
+  // the member's who left.
+  if (!stillSignedIn(owner)) return;
+  // M25 · FIX5 (REVIEW_W7 N8): back as the same member (A -> B -> A), their
+  // generation's container now.
+  refreshForAccount(
+      container, owner, (c) => c.invalidate(blockedMembersProvider));
+  if (messenger.mounted) {
+    messenger.showSnackBar(SnackBar(content: Text('$name is unblocked.')));
   }
 }
 
@@ -320,7 +364,10 @@ class BlockedMembersSheet extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final async = ref.watch(blockedMembersProvider);
-    return Padding(
+    // Mission 16 · COM-10: scrolls. A bottom sheet is at most part of the
+    // screen; past a handful of members the list overflowed it and the
+    // later ones could not be unblocked.
+    return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -376,6 +423,8 @@ Future<void> openBlockedMembers(BuildContext context) => showModalBottomSheet<vo
 Future<void> _deleteFlow(
     BuildContext context, String what, Future<void> Function() delete) async {
   final messenger = ScaffoldMessenger.of(context);
+  // M26 · FIXR4 · R4A-2: the outcome is its author's, as in [blockFlow].
+  final owner = _me;
   final ok = await _confirm(
     context,
     title: 'Delete this $what?',
@@ -385,14 +434,22 @@ Future<void> _deleteFlow(
   if (ok != true) return;
   try {
     await delete();
-    messenger.showSnackBar(SnackBar(
-        content: Text(what == 'post' ? 'Post deleted.' : 'Comment deleted.')));
   } catch (e, st) {
     reportError('community.delete', e, st, {'what': what});
+    if (!stillSignedIn(owner)) return;
+    // A -> B -> A: the same member, but this messenger went with their tree.
+    if (messenger.mounted) {
+      messenger.showSnackBar(SnackBar(
+          content: Text(isNoLongerAvailable(e)
+              ? 'This $what is no longer available.'
+              : couldntMessage('delete that $what', e))));
+    }
+    return;
+  }
+  if (!stillSignedIn(owner)) return;
+  if (messenger.mounted) {
     messenger.showSnackBar(SnackBar(
-        content: Text(isNoLongerAvailable(e)
-            ? 'This $what is no longer available.'
-            : couldntMessage('delete that $what', e))));
+        content: Text(what == 'post' ? 'Post deleted.' : 'Comment deleted.')));
   }
 }
 
@@ -412,8 +469,11 @@ Future<String?> _menu(BuildContext context, List<_Choice> choices) =>
       backgroundColor: AppColors.surfaceDark,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      // M17 · UX-15: it scrolls — at large text on a small phone its last
+      // choices (Block, Cancel) were below the sheet, out of reach.
       builder: (ctx) => SafeArea(
-        child: Column(
+        child: SingleChildScrollView(
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             const SizedBox(height: 8),
@@ -435,6 +495,7 @@ Future<String?> _menu(BuildContext context, List<_Choice> choices) =>
               onTap: () => Navigator.of(ctx).pop(),
             ),
           ],
+        ),
         ),
       ),
     );

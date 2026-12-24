@@ -313,8 +313,13 @@ void main() {
       final primed = src.indexOf('if (_primed)');
       final call = src.indexOf('refreshForNotification(r[');
       expect(primed, greaterThan(0));
+      // M24 · M23-MS-F6: since D-11 the seen set (and `_primed`, its getter)
+      // is the ACCOUNT's, not the watcher State's. The behaviour is pinned by
+      // m23_p3_d11_watcher_remount_refresh_test.dart ("control: history is
+      // still not replayed on the first mount"); this checks the order only.
       expect(call, greaterThan(primed),
-          reason: 'the first batch only primes the seen set: it is not new');
+          reason: "the account's first batch only primes its seen set: it is "
+              'not new');
     });
   });
 

@@ -387,17 +387,23 @@ void main() {
       await unmountAll(t);
     });
 
-    testWidgets('connect', (t) async {
+    // M21 · G-03 (PD-B23 / M-05): opening the provider's page connects
+    // nothing. The app has no OAuth callback (the URLs carry YOUR_CLIENT_ID),
+    // so it used to write `connected: true` and show "Connected" for a
+    // connection that does not exist. Until this test was changed it asserted
+    // that write. HOW TO SEE IT FAIL: integrations_screen.dart from
+    // cplus-run/mission21/before_copies/fix3_G03/.
+    testWidgets('connect opens the page and marks nothing connected', (t) async {
       await open(t);
       await t.tap(pillOf('WHOOP', 'Connect'));
       await settleReal(t);
       await t.tap(find.text('Connect with WHOOP'));
       await settleReal(t);
-      expect(launched.single, contains('whoop'));
-      final w = server.writes.single;
-      expect(w.json, allOf(containsPair('user_id', memberA),
-          containsPair('provider', 'whoop'), containsPair('connected', true)));
-      expect(pillOf('WHOOP', 'Connected'), findsOneWidget);
+      expect(launched.single, contains('whoop'), reason: 'premise: the page opened');
+      expect(server.writes, isEmpty,
+          reason: 'THE defect: a connection was written with no provider callback');
+      expect(pillOf('WHOOP', 'Connected'), findsNothing);
+      expect(pillOf('WHOOP', 'Connect'), findsOneWidget);
       expect(reported, isEmpty);
       await unmountAll(t);
     });
@@ -434,6 +440,8 @@ void main() {
             await settleReal(t);
             expect(seen, isEmpty, reason: seen.join('\n\n'));
             expectTextNotShrunk(t, find.byType(IntegrationsScreen), s);
+            // M17 · UX-51: and no text cut off by a fixed-size box.
+            expectNoTextClipped(t, find.byType(IntegrationsScreen));
             for (final n in names) {
               expect(renderedFontSize(t, find.text(n)), closeTo(15 * s, 0.01));
             }

@@ -38,6 +38,19 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- M20 · D3: flutter_local_notifications shows a scheduled (habit
+             reminder) notification from these receivers; its README requires
+             the app to declare them. Without them the alarm fired at the
+             right time and no notification was posted. -->
+        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
+        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>
+            </intent-filter>
+        </receiver>
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

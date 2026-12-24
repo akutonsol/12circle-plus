@@ -1,3 +1,5 @@
+import '../../../core/utils/finite_number.dart';
+
 /// Which exercise a logged set is, for records, progress and the logged-exercise
 /// list (OD-34 foundation, migration 227).
 ///
@@ -62,7 +64,11 @@ List<Map<String, dynamic>> personalRecordsByIdentity(List<Map> rows) {
   final best = <String, Map<String, dynamic>>{};
   for (var i = 0; i < rows.length; i++) {
     final r = rows[i];
-    final w = (r['weight_kg'] as num?)?.toDouble();
+    // M24 · M23-NF-04: NaN/+Infinity pass the read's `weight_kg > 0` and
+    // arrive as strings; `as num?` threw and every record was lost. A weight
+    // that is not a finite number is skipped, as a missing one.
+    final w = finiteNumberOrNull(
+        r['weight_kg'], 'workout_set_logs.weight_kg ${r['id']}');
     if (w == null) continue;
     final g = groups[i];
     final cur = best[g];

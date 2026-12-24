@@ -272,11 +272,14 @@ void main() {
       final old = server.seedSession(memberA, workoutId: 'other', title: 'Other');
       final session = await m.startWorkout(userId: memberA, workout: _w);
       expect(old['status'], 'abandoned');
-      await complete(s, session.id);
-      expect(server.sessions.last['status'], 'completed');
+      // The clock is saved while the session runs (mission 16, WR-3 review:
+      // saveElapsed no longer writes over a finished session), so it is saved
+      // here before the completion rather than after it.
       await refreshSession();
       await s.saveElapsed(session.id, 90);
       expect(server.sessions.last['elapsed_seconds'], 90, reason: 'a refreshed token is the same member');
+      await complete(s, session.id);
+      expect(server.sessions.last['status'], 'completed');
     });
   });
 

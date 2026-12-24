@@ -100,7 +100,11 @@ String prescriptionLine(WorkoutExercise exercise, {bool metric = true}) {
   final first = sets.first;
   final parts = <String>['${sets.length} × ${first.reps}'];
   final kg = first.weightKg;
-  if (kg != null && kg > 0) parts.add(formatLoad(kg, metric: metric));
+  // M25 · NUM-06: a load that is not a finite number (a jsonb `1e400` is read
+  // as Infinity) is omitted, as a missing one: formatLoad threw on it.
+  if (kg != null && kg.isFinite && kg > 0) {
+    parts.add(formatLoad(kg, metric: metric));
+  }
   final rest = first.restSeconds;
   if (rest != null && rest > 0) parts.add('rest $rest s');
   return parts.join(' · ');

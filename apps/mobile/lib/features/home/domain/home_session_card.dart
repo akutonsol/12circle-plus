@@ -60,12 +60,17 @@ class HomeSession {
   /// True when the assignment read failed — distinct from having no plan.
   final bool failed;
 
+  /// True while the assignment read has not answered yet — neither a plan,
+  /// nor no plan, nor a failure (M18 · CH-2).
+  final bool loading;
+
   const HomeSession({
     this.context,
     this.title,
     this.summary,
     this.workout,
     this.failed = false,
+    this.loading = false,
   });
 
   /// Whether a session can actually be started from here.
@@ -81,10 +86,15 @@ class HomeSession {
   /// What the card says when there is nothing to begin.
   ///
   /// Three different answers, because they are three different facts and a
-  /// client can act on only one of them.
+  /// client can act on only one of them. A read still in flight states
+  /// nothing about the plan: '—', as F-15 (DD-F4) shows any unanswered read
+  /// (M18 · CH-2: it said 'No session assigned for today' until the plan
+  /// arrived).
   String get emptyLine => failed
       ? "Couldn't load your plan"
-      : 'No session assigned for today';
+      : loading
+          ? '—'
+          : 'No session assigned for today';
 }
 
 /// The Today card's content, from the assignment read and the coaching mode.
@@ -100,7 +110,7 @@ HomeSession homeSession(
 
   final list = assigned.valueOrNull;
   // Still loading: not an empty plan, and not a failure either.
-  if (list == null) return const HomeSession();
+  if (list == null) return const HomeSession(loading: true);
 
   final today = todaysSession(list, now: now);
   // Nothing scheduled for today. The library is NOT consulted — a sample

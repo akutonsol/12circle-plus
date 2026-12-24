@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/finite_number.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../payments/domain/payment_provider.dart'
     show ownedReadProvider, paymentAccountProvider;
@@ -219,7 +220,11 @@ final availableCoachesProvider = FutureProvider<List<Map<String, dynamic>>>((ref
           .eq('active', true);
       for (final p in (pkgs as List)) {
         final cid = p['coach_id'] as String;
-        final price = (p['price'] as num?)?.toDouble() ?? 0;
+        // M24 · NUM-01: an unreadable price ('NaN', ±Infinity, or a 1e400
+        // decoded as Infinity) is no price, recorded; it failed every coach.
+        final price = finiteNumberOrNull(
+                p['price'], 'coach_packages.price (coach $cid)') ??
+            0;
         if (price <= 0) continue;
         final cur = lowestMonthly[cid];
         if (cur == null || price < cur) lowestMonthly[cid] = price;
@@ -247,7 +252,9 @@ final availableCoachesProvider = FutureProvider<List<Map<String, dynamic>>>((ref
       final active = activeByCoach[cid] ?? 0;
       final max = (c['max_clients'] as int?) ?? 20;
       // Profile rate wins; otherwise fall back to the cheapest monthly package.
-      final profilePrice = (c['pricing_monthly'] as num?)?.toDouble() ?? 0;
+      final profilePrice = finiteNumberOrNull(
+              c['pricing_monthly'], 'public_profiles.pricing_monthly $cid') ??
+          0;
       final effectivePrice =
           profilePrice > 0 ? profilePrice : (lowestMonthly[cid] ?? 0);
       // Bio lives in `bio` (Coach Business screen + marketplace); `coach_bio` is

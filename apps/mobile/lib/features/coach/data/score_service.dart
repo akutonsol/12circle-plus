@@ -58,7 +58,9 @@ class ScoreService {
     final userId = _db.auth.currentUser?.id;
     if (userId == null) return [];
     final now = DateTime.now();
-    final start = now.subtract(Duration(days: 6));
+    // M18 · WEEK: the 7-day window's first day by the calendar (6 × 24 h back
+    // across a clock change was a day late: six days).
+    final start = DateTime(now.year, now.month, now.day - 6);
     final data = await _db
         .from('daily_scores')
         .select()

@@ -1694,4 +1694,24 @@ void main() {
       await close(tester);
     });
   });
+
+  // M18 · vendor/marketplace sweep VM-7: a specialty chip said only its name,
+  // the same chosen or not, and was not announced as a button — a coach on a
+  // screen reader could not tell which specialties Save would write.
+  group('M18 VM-7 · specialty chips announce whether they are chosen', () {
+    testWidgets('a chosen and an unchosen specialty, then a tap', (tester) async {
+      await open(tester);
+      await showTab(tester, 'Specialties');
+      expect(tester.getSemantics(find.text('HIIT')),
+          isSemantics(isButton: true, hasSelectedState: true, isSelected: true),
+          reason: 'THE defect: no selected state, no button');
+      expect(tester.getSemantics(find.text('Yoga')),
+          isSemantics(isButton: true, hasSelectedState: true, isSelected: false));
+      await tester.tap(find.text('Yoga'));
+      await tester.pump();
+      expect(tester.getSemantics(find.text('Yoga')),
+          isSemantics(isButton: true, hasSelectedState: true, isSelected: true));
+      await close(tester);
+    });
+  });
 }

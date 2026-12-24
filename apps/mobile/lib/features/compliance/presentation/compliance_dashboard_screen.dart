@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/widgets/chip_strip.dart';
 import '../data/compliance_service.dart';
 import '../domain/compliance_provider.dart';
 import '../../auth/domain/auth_provider.dart';
@@ -245,13 +246,18 @@ class _ClientComplianceCard extends StatelessWidget {
           children: [
             Icon(icon, size: 14, color: _muted),
             const SizedBox(width: 6),
-            Text('$label  ',
-                style: const TextStyle(color: _muted, fontSize: 11)),
-            Text(value,
-                style: const TextStyle(
-                    color: _white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700)),
+            // M17 · UX-35: the label and value wrap inside the chip.
+            Flexible(
+              child: Text('$label  ',
+                  style: const TextStyle(color: _muted, fontSize: 11)),
+            ),
+            Flexible(
+              child: Text(value,
+                  style: const TextStyle(
+                      color: _white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700)),
+            ),
           ],
         ),
       );
@@ -264,15 +270,20 @@ class _ComplianceRing extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // M17 · UX-52: the ring grows with its figure (a fixed 48 cut it off
+    // from 2x); at 1x it keeps its 48.
+    final style =
+        TextStyle(color: color, fontSize: 14, fontWeight: FontWeight.w800);
+    final side = textFitSide(context, '$pct', style, base: 48, padding: 14);
     return SizedBox(
-      width: 48,
-      height: 48,
+      width: side,
+      height: side,
       child: Stack(
         alignment: Alignment.center,
         children: [
           SizedBox(
-            width: 48,
-            height: 48,
+            width: side,
+            height: side,
             child: CircularProgressIndicator(
               value: pct / 100,
               strokeWidth: 5,
@@ -280,9 +291,7 @@ class _ComplianceRing extends StatelessWidget {
               valueColor: AlwaysStoppedAnimation(color),
             ),
           ),
-          Text('$pct',
-              style: TextStyle(
-                  color: color, fontSize: 14, fontWeight: FontWeight.w800)),
+          Text('$pct', style: style),
         ],
       ),
     );

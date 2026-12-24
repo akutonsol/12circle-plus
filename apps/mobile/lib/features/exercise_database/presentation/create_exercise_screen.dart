@@ -12,13 +12,18 @@ import '../domain/custom_exercise_provider.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../payments/presentation/paywall_gate.dart' show confirmedRoleRead;
 import '../../workout/data/models/video_variant_model.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
+import '../../../core/utils/photo_file_type.dart'
+    show pickedPhotoExtKeepingPlain;
 // P0-FL-11: the classifier moved to core; re-exported so importers of this
 // screen keep the name they had (it was this file's @visibleForTesting export).
 export '../../../core/observability/network_failure.dart' show isNetworkFailure;
 import '../../../core/widgets/named_icon_button.dart';
+import '../../../core/widgets/spread_wrap.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
+import '../../admin/presentation/admin_chrome.dart' show AdminDialogControllers;
 
 // ── Palette ───────────────────────────────────────────────────────────────────
 class _C {
@@ -77,7 +82,10 @@ Widget _chipMulti(String label, List<String> options, List<String> selected,
     const SizedBox(height: 8),
     Wrap(spacing: 8, runSpacing: 6, children: options.map((o) {
       final active = selected.contains(o);
-      return GestureDetector(
+      // M26 · W1 · EA-I4-08: what is chosen is said, not only drawn (several
+      // may be: no mutually exclusive group).
+      return MergeSemantics(child: Semantics(button: true, selected: active,
+        child: GestureDetector(
         onTap: () {
           if (active) {
             selected.remove(o);
@@ -93,7 +101,7 @@ Widget _chipMulti(String label, List<String> options, List<String> selected,
             borderRadius: BorderRadius.circular(20),
             border: Border.all(color: active ? _C.brand.withValues(alpha: 0.5) : _C.brd)),
           child: Text(o, style: TextStyle(color: active ? _C.primary : _C.mut, fontSize: 12))),
-      );
+      )));
     }).toList()),
   ]);
 }
@@ -226,6 +234,11 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
   // Media (bytes-based so it works on web + native)
   Uint8List? _imageBytes;
   String _imageExt = 'jpg';
+  /// M25 · PS-I4-16 (a): the upload of [_imageBytes] that succeeded, for that
+  /// exercise. "Save again" reuses it: every picked file was uploaded again
+  /// under a new name, and the one stored before was left orphaned in the
+  /// public bucket. A new pick (other bytes) or another exercise uploads anew.
+  _Uploaded? _imageUploaded;
   final List<_VideoEntry> _videoEntries = [];
   // Read through a provider so a test can hand in picked files; the picker,
   // its options and what it returns are unchanged.
@@ -298,6 +311,7 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
       }
       _imageBytes = null;
       _imageExt = 'jpg';
+      _imageUploaded = null;
       _videoEntries.clear();
     });
   }
@@ -634,7 +648,9 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
     final owner = _owner;
     final ok = await showDialog<bool>(
       context: context,
-      builder: (dctx) => _OwnedRoute(owner: owner, child: AlertDialog(
+      // M25 · I4A-10: [ctrl] is disposed with the dialog's own subtree, after
+      // its closing animation (H-14's helper); it leaked one per dialog.
+      builder: (dctx) => AdminDialogControllers(controllers: [ctrl], child: _OwnedRoute(owner: owner, child: AlertDialog(
         backgroundColor: const Color(0xFF1C1B1C),
         title: const Text('Paste exercise JSON',
           style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16)),
@@ -655,7 +671,7 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
           TextButton(onPressed: () => _popRoute(dctx, true),
             child: const Text('Import', style: TextStyle(color: _C.primary, fontWeight: FontWeight.w700))),
         ],
-      )),
+      ))),
     );
     if (ok != true || !mounted || !_still(form)) return;
     try {
@@ -771,7 +787,12 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
     final (file, bytes) = picked;
     setState(() {
       _imageBytes = bytes;
-      _imageExt = _extOf(file.name, 'jpg');
+      // M25 · PS-I4-17: never the raw end of the name (`a.jpg#2`): a name
+      // whose end is not a plain extension takes the shared photo rule (name,
+      // then type, else jpg). FIX6 · M25-FIN-01 (and W45b, REVIEW_W4 F1): a
+      // plain extension (.bmp, .avif, .heif, .gif, …) keeps its own name, as
+      // before, until PS-X2-F3 is decided.
+      _imageExt = pickedPhotoExtKeepingPlain(file);
     });
   }
 
@@ -825,6 +846,23 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
       return;
     }
     setState(() => _saving = true);
+    // M26 · W1 · M26-TRI-04: taken before the first wait, with the coach the
+    // form is for. The library refresh below follows the account
+    // (refreshForAccount): after A -> B -> A this screen is gone, and the
+    // refresh, made only while it was mounted, was skipped for A's new
+    // generation.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final owner = _owner;
+    void reread() => refreshForAccount(
+        container, owner, (live) => refreshExerciseLists(live.invalidate));
+    // M26 · FOLLOW2 · W1-N2: a check that stops the save AFTER the row is
+    // saved reads the library again too. A switch that had gone back to this
+    // coach by then left their new screens on the lists read before the row.
+    bool stoppedAfterSave(String what) {
+      if (!_accountChanged('_save', form, what)) return false;
+      reread();
+      return true;
+    }
 
     final svc = ref.read(customExerciseSvcProvider);
     // We need an ID to upload media, so create first with text data
@@ -883,8 +921,12 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
     if (!editingExisting) {
       id = await ref.read(myExercisesNotifierProvider.notifier).create(fields: fields);
       // (Null: the service recorded why.)
-      if (id == null && !_still(form)) return _followAccount();
-      if (id != null && _accountChanged('_save', form, 'Exercise details')) return;
+      if (id == null && !_still(form)) {
+        // M26 · FOLLOW3: the row may be made all the same (the answer lost).
+        reread();
+        return _followAccount();
+      }
+      if (id != null && stoppedAfterSave('Exercise details')) return;
       if (id != null) {
         // B1 · the row exists now: from here on this screen edits it. A later
         // Save (after a media/relations failure) updates THIS row instead of
@@ -907,7 +949,10 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
       if (_visibility == 'global') upd['submission_status'] = 'approved';
       final editing = _editingId!;
       final ok = await svc.updateExercise(editing, upd);
-      if (!ok && !_still(form)) return _followAccount();
+      if (!ok && !_still(form)) {
+        reread(); // as after the create
+        return _followAccount();
+      }
       id = ok ? editing : null;
     }
 
@@ -915,6 +960,9 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
     // (draft → under_review); a human still approves it there.
     var reviewSubmitFailed = false;
     Object? reviewSubmitError;
+    // M23 · H-10: whether reviewExercise already recorded its failure, taken
+    // when it returns — a later step's failure replaces recordedError.
+    var reviewSubmitRecorded = false;
     if (id != null &&
         shouldSubmitForReview(
           role: role,
@@ -924,12 +972,13 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
           contentStatus: _editingContentStatus,
           instructions: _listFrom(_instructionCtrls),
         )) {
-      if (_accountChanged('_save', form, 'Submitting for review')) return;
+      if (stoppedAfterSave('Submitting for review')) return;
       if (await svc.reviewExercise(id, 'under_review')) {
         if (_still(form)) _editingContentStatus = 'under_review';
       } else {
         reviewSubmitFailed = true;
         reviewSubmitError = svc.lastError;
+        reviewSubmitRecorded = identical(svc.lastError, svc.recordedError);
       }
     }
 
@@ -959,10 +1008,17 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
       // an immutable server copy when the server offers one; otherwise the
       // upload's own URL is kept, as before.
       final bindMedia = mediaOnly || _visibility == 'global';
-      if (_accountChanged('_save', form, 'Exercise media')) return;
+      if (stoppedAfterSave('Exercise media')) return;
       if (_imageBytes != null) {
+        final bytes = _imageBytes!;
         svc.lastError = null;
-        imageUrl = await svc.uploadImage(_imageBytes!, _imageExt, id);
+        imageUrl = _imageUploaded?.of(bytes, id);
+        if (imageUrl == null) {
+          imageUrl = await svc.uploadImage(bytes, _imageExt, id);
+          if (imageUrl != null && _still(form)) {
+            _imageUploaded = _Uploaded(bytes, id, imageUrl);
+          }
+        }
         if (imageUrl == null) {
           mediaStepFailed('uploadImage', "the image couldn't be uploaded");
         } else if (bindMedia) {
@@ -971,11 +1027,18 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
       }
       final uploadedVariants = List<VideoVariant>.from(variants);
       for (int i = 0; i < _videoEntries.length; i++) {
-        if (_accountChanged('_save', form, 'Exercise media')) return;
+        if (stoppedAfterSave('Exercise media')) return;
         final entry = _videoEntries[i];
         if (entry.bytes != null) {
+          final bytes = entry.bytes!;
           svc.lastError = null;
-          final url = await svc.uploadVideo(entry.bytes!, entry.ext, id, entry.label);
+          var url = entry.uploaded?.of(bytes, id);
+          if (url == null) {
+            url = await svc.uploadVideo(bytes, entry.ext, id, entry.label);
+            if (url != null && _still(form)) {
+              entry.uploaded = _Uploaded(bytes, id, url);
+            }
+          }
           if (url != null) {
             final shown = bindMedia
                 ? (await svc.bindExerciseMedia(id, url) ?? url)
@@ -988,7 +1051,7 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
         }
       }
 
-      if (_accountChanged('_save', form, 'Exercise media')) return;
+      if (stoppedAfterSave('Exercise media')) return;
       if (mediaOnly) {
         // Coach attaching media to an admin/platform exercise (privileged RPC).
         svc.lastError = null;
@@ -1005,7 +1068,7 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
             mediaStepFailed('saveImageUrl', "the image couldn't be attached");
           }
         }
-        if (_accountChanged('_save', form, 'Exercise videos')) return;
+        if (stoppedAfterSave('Exercise videos')) return;
         if (uploadedVariants.length != variants.length || editingExisting) {
           if (!await svc.updateExercise(id, {
             'video_variants': uploadedVariants.map((v) => v.toJson()).toList(),
@@ -1013,13 +1076,14 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
             mediaStepFailed('saveVideoVariants', "the videos couldn't be attached");
           }
         }
-        if (_accountChanged('_save', form, 'Exercise muscles and equipment')) return;
+        if (stoppedAfterSave('Exercise muscles and equipment')) return;
         svc.lastError = null;
         if (!await svc.syncRelations(id, _relationsJson())) {
           mediaStepFailed('syncRelations',
               "the muscle and equipment details couldn't be saved");
         }
       }
+      reread();
       if (!_still(form)) return _followAccount(); // saved, by the last coach
       _savedId = id;
     }
@@ -1029,8 +1093,10 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
     setState(() => _saving = false);
     if (!mounted) return;
     if (id != null) {
-      refreshExerciseLists(ref.invalidate);
-      if (reviewSubmitFailed && reviewSubmitError != null) {
+      // (The library lists were refreshed when the row was saved, above.)
+      // M23 · H-10: reviewExercise now records its own failure; once only.
+      if (reviewSubmitFailed && reviewSubmitError != null &&
+          !reviewSubmitRecorded) {
         reportError('CreateExerciseScreen.submitForReview', reviewSubmitError);
       }
       if (mediaFailures.isNotEmpty) {
@@ -1179,7 +1245,13 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
               onPressed: () {
                 _popRoute(dctx);
                 if (_accountChanged('_showSuccess', form, 'Submitting an exercise')) return;
+                // M26 · W1 · M26-TRI-04: as in `_save`.
+                final container = ProviderScope.containerOf(context, listen: false);
                 ref.read(myExercisesNotifierProvider.notifier).submitForGlobal(savedId).then((ok) {
+                  if (ok) {
+                    refreshForAccount(container, owner,
+                        (live) => refreshExerciseLists(live.invalidate));
+                  }
                   if (!mounted || !_still(form)) return;
                   // The result was ignored: a submission that failed still said
                   // "Published to the Global Library!".
@@ -1188,7 +1260,6 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
                         content: Text("Couldn't submit to the Global Library — try again.")));
                     return;
                   }
-                  refreshExerciseLists(ref.invalidate);
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(content: Text('Published to the Global Library!')));
                   context.pop();
@@ -1229,12 +1300,19 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
                 onTap: () => context.pop(),
                 child: const Icon(Icons.arrow_back_ios_new_rounded, color: _C.primary, size: 20)),
               const SizedBox(width: 14),
-              Expanded(child: Text(_editingId != null ? 'Edit Exercise' : 'Create Exercise',
-                style: const TextStyle(color: _C.wht, fontSize: 20, fontWeight: FontWeight.w700))),
-              if (locked) const SizedBox() else GestureDetector(
+              // M17 · UX-37: Import JSON and Save go under the title when the
+              // three do not fit (at the right of it, as before, when they do).
+              Expanded(child: SpreadWrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+              Text(_editingId != null ? 'Edit Exercise' : 'Create Exercise',
+                style: const TextStyle(color: _C.wht, fontSize: 20, fontWeight: FontWeight.w700)),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+              if (!locked) GestureDetector(
                 onTap: () => _importJson(form),
                 child: Container(
-                  margin: const EdgeInsets.only(right: 8),
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
                     color: _C.primary.withValues(alpha: 0.12),
@@ -1243,7 +1321,7 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
                   child: const Row(mainAxisSize: MainAxisSize.min, children: [
                     Icon(Icons.data_object_rounded, color: _C.primary, size: 16),
                     SizedBox(width: 5),
-                    Text('Import JSON', style: TextStyle(color: _C.primary, fontSize: 12, fontWeight: FontWeight.w700)),
+                    Flexible(child: Text('Import JSON', style: TextStyle(color: _C.primary, fontSize: 12, fontWeight: FontWeight.w700))),
                   ]))),
               // P0-FL-50a · announced as disabled (and given no tap) while a
               // save runs or the edit prefill hasn't loaded.
@@ -1266,6 +1344,9 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
                         : const Text('Save', style: TextStyle(color: _C.wht, fontSize: 13, fontWeight: FontWeight.w700)))),
                 ),
               ),
+              ]),
+                ],
+              )),
             ]),
             const SizedBox(height: 12),
             TabBar(
@@ -1594,7 +1675,10 @@ class _SettingsTabState extends State<_SettingsTab> {
           'team'    => (Icons.group_outlined,         'Team',         'Shared with your active clients.'),
           _         => (Icons.language_rounded,       'Submit Global','Submitted for platform-wide approval.'),
         };
-        return GestureDetector(
+        // M26 · W1 · EA-I4-08: the visibility chosen is said, not only drawn.
+        return MergeSemantics(child: Semantics(
+          button: true, selected: active, inMutuallyExclusiveGroup: true,
+          child: GestureDetector(
           onTap: () => setState(() => s._visibility = v),
           child: Container(
             margin: const EdgeInsets.only(bottom: 10),
@@ -1612,7 +1696,7 @@ class _SettingsTabState extends State<_SettingsTab> {
                 Text(desc, style: TextStyle(color: _C.mut.withValues(alpha: 0.6), fontSize: 11)),
               ])),
               if (active) const Icon(Icons.check_circle_rounded, color: _C.brand, size: 20),
-            ])));
+            ])))));
       }),
       const SizedBox(height: 24),
       const Text('TAGS', style: TextStyle(color: _C.mut, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.5)),
@@ -1644,6 +1728,22 @@ class _VideoEntry {
   final urlCtrl = TextEditingController();
   Uint8List? bytes;
   String ext = 'mp4';
+  /// M25 · PS-I4-16 (a): the upload of [bytes] that succeeded (see
+  /// `_imageUploaded`).
+  _Uploaded? uploaded;
+}
+
+/// M25 · PS-I4-16 (a): a picked file's upload that succeeded: these [bytes]
+/// (the pick itself, by identity), for exercise [id], at [url].
+class _Uploaded {
+  final Uint8List bytes;
+  final String id;
+  final String url;
+  const _Uploaded(this.bytes, this.id, this.url);
+
+  /// [url] when [picked] is this upload's pick, for exercise [exerciseId].
+  String? of(Uint8List picked, String exerciseId) =>
+      identical(picked, bytes) && exerciseId == id ? url : null;
 }
 
 Widget _field(String? hint, TextEditingController ctrl, {int maxLines = 1, bool required = false}) {
@@ -1676,6 +1776,10 @@ Widget _row(String label, List<String> options, String value, ValueChanged<Strin
         child: DropdownButton<String>(
           value: value,
           isExpanded: true,
+          // M17 · UX-52: 48 dp at least, and taller at large text (the
+          // default itemHeight held the chosen item to 48 and cut it off
+          // from 2x).
+          itemHeight: null,
           dropdownColor: _C.card,
           style: const TextStyle(color: _C.wht, fontSize: 14),
           items: options.map((o) => DropdownMenuItem(value: o, child: Text(o))).toList(),

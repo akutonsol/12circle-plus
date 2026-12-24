@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/theme/app_theme.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show Supabase;
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../shared/theme/app_background.dart';
 import '../../auth/domain/auth_provider.dart';
@@ -11,6 +12,7 @@ import '../../workout/presentation/widgets/section_load_failure.dart'
 import '../data/models/action_item.dart';
 import '../domain/action_item_provider.dart';
 import '../../../core/widgets/back_leading.dart';
+import '../../../core/widgets/line_width.dart';
 
 /// Client-facing "Action Center" — the tasks the coach (or AI) assigned.
 class ActionCenterScreen extends ConsumerWidget {
@@ -76,15 +78,15 @@ class ActionCenterScreen extends ConsumerWidget {
                     completed: completed.length, total: items.length, rate: rate),
                 if (overdue.isNotEmpty) ...[
                   const _SectionLabel('⚠️  Overdue', AppColors.error),
-                  ...overdue.map((i) => _ActionTile(item: i)),
+                  ...overdue.map((i) => _ActionTile(key: ValueKey(i.id), item: i)),
                 ],
                 if (active.isNotEmpty) ...[
                   const _SectionLabel('To Do', AppColors.purple),
-                  ...active.map((i) => _ActionTile(item: i)),
+                  ...active.map((i) => _ActionTile(key: ValueKey(i.id), item: i)),
                 ],
                 if (completed.isNotEmpty) ...[
                   const _SectionLabel('Completed', AppColors.success),
-                  ...completed.map((i) => _ActionTile(item: i)),
+                  ...completed.map((i) => _ActionTile(key: ValueKey(i.id), item: i)),
                 ],
               ],
             ),
@@ -103,6 +105,30 @@ class _ProgressHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // UX-62: the indicator is drawn at its 36 dp minimum (the Stack loosens
+    // the 56 dp box), so about 30 dp is inside its 6 dp stroke. At large text
+    // the figure ran out of the ring: when it does not fit inside, it goes
+    // under the ring, as Insights' score does (UX-27). At 1x it stays inside,
+    // as before (post-review R6 F2: a 1.3x cut-off still let it overlap).
+    const style = TextStyle(
+        color: AppColors.white, fontSize: 13, fontWeight: FontWeight.bold);
+    final label = '${(rate * 100).round()}%';
+    final inside = MediaQuery.textScalerOf(context).scale(10) <= 10 ||
+        lineWidth(context, label, style) <= 30;
+    final figure = Text(label, style: style);
+    final ring = SizedBox(
+      width: 56,
+      height: 56,
+      child: Stack(alignment: Alignment.center, children: [
+        CircularProgressIndicator(
+          value: rate,
+          strokeWidth: 6,
+          backgroundColor: AppColors.surfaceDarkElevated,
+          valueColor: const AlwaysStoppedAnimation(AppColors.purple),
+        ),
+        if (inside) figure,
+      ]),
+    );
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(18),
@@ -115,23 +141,14 @@ class _ProgressHeader extends StatelessWidget {
         border: Border.all(color: AppColors.purple.withValues(alpha: 0.3)),
       ),
       child: Row(children: [
-        SizedBox(
-          width: 56,
-          height: 56,
-          child: Stack(alignment: Alignment.center, children: [
-            CircularProgressIndicator(
-              value: rate,
-              strokeWidth: 6,
-              backgroundColor: AppColors.surfaceDarkElevated,
-              valueColor: const AlwaysStoppedAnimation(AppColors.purple),
-            ),
-            Text('${(rate * 100).round()}%',
-                style: const TextStyle(
-                    color: AppColors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold)),
+        if (inside)
+          ring
+        else
+          Column(mainAxisSize: MainAxisSize.min, children: [
+            ring,
+            const SizedBox(height: 6),
+            figure,
           ]),
-        ),
         const SizedBox(width: 16),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -167,12 +184,24 @@ class _SectionLabel extends StatelessWidget {
       );
 }
 
-class _ActionTile extends ConsumerWidget {
+class _ActionTile extends ConsumerStatefulWidget {
   final ActionItem item;
-  const _ActionTile({required this.item});
+  // review_final FL-6: keyed by item id where it is built, so a busy State
+  // stays with its item when the list is re-read and reordered.
+  const _ActionTile({super.key, required this.item});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_ActionTile> createState() => _ActionTileState();
+}
+
+class _ActionTileState extends ConsumerState<_ActionTile> {
+  ActionItem get item => widget.item;
+
+  /// M18 BK-7: this item's write is on the wire; a tap now sends nothing.
+  bool _busy = false;
+
+  @override
+  Widget build(BuildContext context) {
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(14),
@@ -218,7 +247,19 @@ class _ActionTile extends ConsumerWidget {
                     fontSize: 11)),
           ]),
         ),
-        GestureDetector(
+        // M18 BK-7: a bare GestureDetector gave a screen reader no name, no
+        // role and no checked state. Named from this screen's own words ("mark
+        // that action item done" / "reopen that action item").
+        Semantics(
+          container: true,
+          button: true,
+          checked: item.isCompleted,
+          label: item.isCompleted
+              ? 'Reopen ${item.title}'
+              : 'Mark ${item.title} done',
+          onTap: () => _toggle(context, ref),
+          excludeSemantics: true,
+          child: GestureDetector(
           onTap: () => _toggle(context, ref),
           child: Container(
             width: 32,
@@ -239,11 +280,22 @@ class _ActionTile extends ConsumerWidget {
                 : null,
           ),
         ),
+        ),
       ]),
     );
   }
 
   Future<void> _toggle(BuildContext context, WidgetRef ref) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await _save(context, ref);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _save(BuildContext context, WidgetRef ref) async {
     final auth = Supabase.instance.client.auth;
     final svc = ref.read(actionItemServiceProvider);
     final messenger = ScaffoldMessenger.of(context);
@@ -276,9 +328,11 @@ class _ActionTile extends ConsumerWidget {
     }
     // Another member's by now: theirs to read, and nothing to say to them.
     if (auth.currentUser?.id != owner) return;
-    // (A no-op on a container disposed meanwhile: the same member signed out
-    // and in again. Its messenger is gone too.)
-    container.invalidate(myActionItemsProvider);
+    // The same member signed out and in again meanwhile: this container is
+    // disposed (and its messenger gone); M25 · FIX5: their generation's
+    // container now is the one read again.
+    refreshForAccount(
+        container, owner, (c) => c.invalidate(myActionItemsProvider));
     if (failed != null && messenger.mounted) {
       messenger.showSnackBar(SnackBar(content: Text(failed)));
     }

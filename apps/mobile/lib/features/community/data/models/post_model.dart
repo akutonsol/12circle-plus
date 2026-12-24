@@ -40,6 +40,11 @@ class CommunityPost {
   final List<PostReaction> reactions;
   final List<PostComment> comments;
   final DateTime createdAt;
+
+  /// M25 · PS-I4-19: `created_at` exactly as the server sent it (null for a
+  /// post built here). The feed's "Load more" cursor; a web DateTime keeps
+  /// milliseconds only, so one rebuilt from [createdAt] could skip a post.
+  final String? createdAtRaw;
   final String? groupId;
   final String? groupName;
   bool isLiked;
@@ -61,6 +66,7 @@ class CommunityPost {
     required this.reactions,
     required this.comments,
     required this.createdAt,
+    this.createdAtRaw,
     this.groupId,
     this.groupName,
     this.isLiked = false,
@@ -75,7 +81,8 @@ class CommunityPost {
         id: id, userId: userId, userName: userName, userRole: userRole,
         userAvatar: userAvatar, content: content, type: type,
         imageUrls: imageUrls, reactions: reactions, comments: comments,
-        createdAt: createdAt, groupId: groupId, groupName: groupName,
+        createdAt: createdAt, createdAtRaw: createdAtRaw,
+        groupId: groupId, groupName: groupName,
         isLiked: isLiked, moderationState: moderationState,
       );
 

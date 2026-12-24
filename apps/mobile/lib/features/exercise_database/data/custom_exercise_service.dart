@@ -2,6 +2,11 @@ import 'dart:typed_data';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
+import '../../../core/observability/write_refused.dart';
+import '../../../core/utils/photo_file_type.dart'
+    show isPlainExt, photoMimeKeepingPlain;
+import '../../../core/utils/read_all_rows.dart';
+import '../../../core/utils/storage_path_segment.dart' show isUrlStableSegment;
 import 'models/exercise_detail_model.dart';
 import '../../workout/data/models/video_variant_model.dart';
 import '../../workout/domain/exercise_identity.dart' show isLibraryId;
@@ -24,10 +29,18 @@ class CustomExerciseService {
   Object? recordedError;
 
   /// Leaves [e] in [lastError] and records it, once.
-  void _failed(String origin, Object e, [StackTrace? st]) {
+  void _failed(String origin, Object e,
+      [StackTrace? st, Map<String, Object?>? context]) {
     lastError = recordedError = e;
-    reportError('CustomExerciseService.$origin', e, st);
+    reportError('CustomExerciseService.$origin', e, st, context);
   }
+
+  /// M24 · X2b (REVIEW_I4_X2 F1) · the recording the last [setCoachVoice] is
+  /// KNOWN not to have written: no row answered, nothing was sent, or the
+  /// database refused it ([writeRefused]). Null after any other outcome --
+  /// a write whose answer never came, or came as a failure that says nothing
+  /// about the write, may have stored it.
+  String? _voiceKnownUnsaved;
 
   /// P0-FL-59d · true when [owner] is no longer the signed-in account: that is
   /// recorded and the caller sends nothing.
@@ -374,7 +387,7 @@ class CustomExerciseService {
       final data = res.data;
       if (data is Map && data['updated'] is int) return data['updated'] as int;
       return 0;
-    } catch (e) { lastError = e; return null; }
+    } catch (e, st) { _failed('enrichExerciseVideos', e, st); return null; } // M24 · M23-EX-YT
   }
 
   /// Bulk AI content enrichment for the GLOBAL `exercises` table (instructions,
@@ -412,9 +425,15 @@ class CustomExerciseService {
       if (v is Map) return v.isNotEmpty;
       return true;
     }
-    final rows = await _db.from('exercises').select(
-        '${fields.join(',')},video_variants,video_assets,muscle_group,equipment');
-    final list = (rows as List).cast<Map<String, dynamic>>();
+    // M25 · PS-I4-13: every exercise, a page at a time. One read stopped at
+    // PostgREST's 1000 rows without an error, and the total and each field's
+    // count were then of an arbitrary 1000. `id` is selected and ordered last,
+    // as readAllRows needs.
+    final list = await readAllRows(() => _db
+        .from('exercises')
+        .select('id,${fields.join(',')},'
+            'video_variants,video_assets,muscle_group,equipment')
+        .order('id', ascending: true));
     final filled = <String, int>{for (final f in fields) f: 0};
     filled['video'] = 0;
     filled['ai_ready'] = 0;
@@ -440,9 +459,21 @@ class CustomExerciseService {
     } catch (e) { lastError = e; return null; }
   }
 
+  /// M19 · AW-12: PostgREST or Postgres saying a column, table or function
+  /// is not there (42703, 42P01, 42883; PGRST204, PGRST205, PGRST202) — the
+  /// one failure of a pipeline read that means "not migrated".
+  static bool schemaAbsent(Object? e) =>
+      e is PostgrestException &&
+      const {'42703', '42P01', '42883', 'PGRST202', 'PGRST204', 'PGRST205'}
+          .contains(e.code);
+
   /// Exercises awaiting an editor (AI drafts + revisions), newest AI first.
-  /// Returns null if the pipeline columns don't exist yet (migration 083).
+  /// Returns null if the pipeline columns don't exist yet (migration 083) —
+  /// and, M19 · AW-12, for any other failure, which is recorded; [lastError]
+  /// tells them apart ([schemaAbsent]). It was null for any failure, read as
+  /// "not migrated".
   Future<List<Map<String, dynamic>>?> reviewQueue({int limit = 50}) async {
+    lastError = null;
     try {
       final rows = await _db.from('exercises').select(
               'id,name,muscle_group,equipment,difficulty,instructions,coaching_cues,'
@@ -452,7 +483,11 @@ class CustomExerciseService {
           .order('ai_confidence', ascending: true)
           .limit(limit);
       return (rows as List).cast<Map<String, dynamic>>();
-    } catch (e) { lastError = e; return null; }
+    } catch (e, st) {
+      if (schemaAbsent(e)) { lastError = e; return null; }
+      _failed('reviewQueue', e, st);
+      return null;
+    }
   }
 
   /// Move an exercise through the editorial lifecycle (approve/publish/revise…).
@@ -461,7 +496,7 @@ class CustomExerciseService {
     try {
       await _db.rpc('review_exercise_content', params: {'p_id': id, 'p_status': status});
       return true;
-    } catch (e) { lastError = e; return false; }
+    } catch (e, st) { _failed('reviewExercise', e, st); return false; } // M23 · H-10
   }
 
   /// Library-wide certification counts (how many exercises each module can
@@ -554,13 +589,20 @@ class CustomExerciseService {
   }
 
   // ── Per-attribute knowledge review ────────────────────────────────────────
-  /// Profiles awaiting attribute-level review (lowest confidence first). Null if 091 absent.
+  /// Profiles awaiting attribute-level review (lowest confidence first). Null if 091 absent
+  /// — and, M19 · AW-12, for any other failure (recorded), as [reviewQueue].
   Future<List<Map<String, dynamic>>?> intelligenceReviewQueue({int limit = 50}) async {
+    lastError = null;
     try {
       final res = await _db.rpc('intelligence_review_queue', params: {'p_limit': limit});
       if (res is List) return res.cast<Map<String, dynamic>>();
+      throw StateError('intelligence_review_queue answered ${res.runtimeType}, '
+          'not a list');
+    } catch (e, st) {
+      if (schemaAbsent(e)) { lastError = e; return null; }
+      _failed('intelligenceReviewQueue', e, st);
       return null;
-    } catch (e) { lastError = e; return null; }
+    }
   }
 
   /// Merged per-attribute state (confidence + review status) for one profile.
@@ -581,7 +623,7 @@ class CustomExerciseService {
         if (note != null) 'p_note': note,
       });
       return true;
-    } catch (e) { lastError = e; return false; }
+    } catch (e, st) { _failed('reviewAttribute', e, st); return false; } // M23 · H-10
   }
 
   /// Finalize a profile — derives status from its attribute reviews. Returns new status.
@@ -597,7 +639,7 @@ class CustomExerciseService {
     try {
       await _db.rpc('review_intelligence', params: {'p_id': id, 'p_status': status});
       return true;
-    } catch (e) { lastError = e; return false; }
+    } catch (e, st) { _failed('reviewIntelligence', e, st); return false; } // M23 · H-10
   }
 
   /// Deterministic MIE decision: rank exercises for a programming context, best
@@ -683,10 +725,12 @@ class CustomExerciseService {
     Object? firstError;
     Future<int?> cnt(String key, String table, [Map<String, String> eq = const {}]) async {
       try {
-        var q = _db.from(table).select('id');
+        // M23 · H-06: the exact count from the server (Content-Range), as
+        // qa_suites.dart; the length of a capped list could never exceed
+        // one response's rows.
+        var q = _db.from(table).count(CountOption.exact);
         eq.forEach((k, v) => q = q.eq(k, v));
-        final r = await q.limit(10000);
-        return (r as List).length;
+        return await q;
       } catch (e, st) {
         reportError('CustomExerciseService.platformObservability.$key', e, st);
         failed.add(key);
@@ -714,11 +758,31 @@ class CustomExerciseService {
     out['communications_total']= await cnt('communications_total', 'communications');
     out['avg_adherence']       = await avgOf('avg_adherence', 'weekly_feedback', 'completion_pct');
     out['avg_goal_confidence'] = await avgOf('avg_goal_confidence', 'predictions', 'confidence');
+    out['analytics']           = await decisionAnalytics();
+    // M18 · AW-12: these two answer null both when the RPC answers nothing
+    // and when the read FAILED (recorded in lastError). A failure is listed
+    // in `failed`, like the counts above, so it is said and not drawn as 0.
+    // M19 · FL-8: an absent migration means the RPC does not exist, which
+    // throws; it was counted as a failure too ("Couldn't load 2 figures" on a
+    // database without 084/087). The error code now tells the two apart
+    // ([schemaAbsent], M19 AW-12): an absent function is unknown, not failed.
+    Future<Map<String, dynamic>?> summary(
+        String key, Future<Map<String, dynamic>?> Function() read) async {
+      lastError = null;
+      final v = await read();
+      final e = lastError;
+      if (v == null && e != null && !schemaAbsent(e)) {
+        reportError('CustomExerciseService.platformObservability.$key', e,
+            StackTrace.current);
+        failed.add(key);
+        firstError ??= e;
+      }
+      return v;
+    }
+    out['certification']       = await summary('certification', certificationSummary);
+    out['intelligence']        = await summary('intelligence', intelligenceStats);
     out[observabilityFailedKey] = failed;
     out[observabilityErrorKey] = firstError;
-    out['analytics']           = await decisionAnalytics();
-    out['certification']       = await certificationSummary();
-    out['intelligence']        = await intelligenceStats();
     return out;
   }
 
@@ -964,10 +1028,38 @@ class CustomExerciseService {
     return null;
   }
 
+  /// M25 · TIDY3 (FIX4b note 2, REVIEW_FIX4b R-3): a single sign goes to
+  /// `'$url/object/sign/coach-media/$path'` through `Uri.parse`, which decodes
+  /// `%2e` to `.`, turns `\` into `/` and removes dot segments. So a stored
+  /// `voice/%2e%2e/<x>`, `voice/..\<x>`, or a legacy URL naming
+  /// `coach-media/%2e%2e/...` or a non-voice object signed another object.
+  /// Whichever branch of [coachVoiceSigningPath] it came from, the path signed
+  /// is now `voice/…` with every segment URL-stable ([isUrlStableSegment];
+  /// M26 · W3 · M25-FIN-04: the shared rule, core/utils/
+  /// storage_path_segment.dart, with this path shape kept here), which a URL
+  /// parse leaves exactly as it is: the object signed is the path checked. The
+  /// app's writer (`voice/<uid>/<exerciseId>-<ms>.<ext>`, [uploadCoachVoice])
+  /// and its legacy public URL still pass. Anything else is not signed, as a
+  /// value that is not a coach-media reference. [coachVoiceSigningPath]
+  /// itself is unchanged: its delete callers send the path in a request
+  /// body, which no URL parse touches.
+  static bool _signsAsChecked(String path) {
+    final s = path.split('/');
+    return s.length > 1 && s.first == 'voice' && s.every(isUrlStableSegment);
+  }
+
   Future<String?> signedCoachVoiceUrl(String stored) async {
     final path = coachVoiceSigningPath(stored);
     lastError = null; // never report an earlier call's error
     if (path == null) return null;
+    if (!_signsAsChecked(path)) {
+      // M26 · W3 · REVIEW_TIDY3 T-3: a refused coach-media path is recorded
+      // (as the client page's refused photo is), never the path; the
+      // answer is unchanged (null, no lastError).
+      reportError('CustomExerciseService.signedCoachVoiceUrl.refused',
+          StateError('a stored voice value is not a plain voice path'));
+      return null;
+    }
     try {
       return await _db.storage.from('coach-media').createSignedUrl(path, 3600);
     } catch (e, st) {
@@ -981,15 +1073,26 @@ class CustomExerciseService {
   /// P0-FL-59d · for anyone but [expectedUid] — the coach whose recording was
   /// uploaded — nothing is sent. False (with [lastError] set and the failure
   /// recorded) when signed out or no row was written, too.
+  ///
+  /// M24 · PS-I4-05 (b) · [replaces] is the voice note the overlay named
+  /// before this one. Once the row names the new recording, the old one is
+  /// removed (`_dropCoachVoice`): it was left in the public bucket, listable
+  /// by any signed-in member, with nothing pointing at it -- what SEC-VOICE-1's
+  /// deletion arm removes for a cleared note. Only after the row is written,
+  /// so a failed save keeps the note there is. A failed removal is recorded;
+  /// the answer is unchanged.
   Future<bool> setCoachVoice(String exerciseId, String url, int durationMs, DateTime? expiresAt,
-      {String? expectedUid}) async {
+      {String? expectedUid, String? replaces}) async {
     lastError = null; // never report an earlier call's error
+    _voiceKnownUnsaved = null;
     try {
       final uid = _db.auth.currentUser?.id;
       if (expectedUid != null && _accountChanged('setCoachVoice', expectedUid)) {
+        _voiceKnownUnsaved = url; // nothing was sent
         return false;
       }
       if (uid == null) {
+        _voiceKnownUnsaved = url;
         _failed('setCoachVoice', 'No voice note was sent');
         return false;
       }
@@ -1000,13 +1103,78 @@ class CustomExerciseService {
         'updated_at': DateTime.now().toUtc().toIso8601String(),
       }, onConflict: 'coach_id,exercise_id').select('exercise_id');
       if ((res as List).isEmpty) {
+        _voiceKnownUnsaved = url;
         _failed('setCoachVoice', 'No voice note was sent');
         return false;
       }
+      final old = coachVoiceSigningPath(replaces);
+      if (old != null && old != coachVoiceSigningPath(url)) {
+        await _dropCoachVoice(old, uid, 'CustomExerciseService.setCoachVoice.cleanup');
+      }
       return true;
     } catch (e, st) {
-      _failed('setCoachVoice', e, st);
+      if (writeRefused(e)) {
+        _voiceKnownUnsaved = url;
+        _failed('setCoachVoice', e, st);
+      } else {
+        // X2b · the row may name [url] now: the recording is kept, and this
+        // one record of the failure says which (so the leftover can be found).
+        _failed('setCoachVoice', e, st,
+            {'kept_unconfirmed': coachVoiceSigningPath(url) ?? url});
+      }
       return false;
+    }
+  }
+
+  /// M24 · PS-I4-05 (a) · a recording [uploadCoachVoice] stored for
+  /// [expectedUid] whose overlay row was never written ([setCoachVoice] false).
+  /// No row names it, so it is removed: left, it stayed in the public bucket
+  /// and every retry added another. A failed removal is recorded, never said
+  /// and never put in [lastError] -- the caller says why the note was not sent.
+  ///
+  /// X2b (REVIEW_I4_X2 F1) · only when [setCoachVoice] KNOWS it did not write
+  /// it (no row, nothing sent, or refused: [writeRefused]), as the avatar
+  /// (SA-7) and transformation uploads remove theirs. After any other failure
+  /// the row may name it, and removing it would leave every client a note that
+  /// cannot play: it is kept, and [setCoachVoice]'s record names it.
+  Future<void> discardUnsavedCoachVoice(String path, {required String? expectedUid}) async {
+    final uid = expectedUid ?? _uid;
+    final p = coachVoiceSigningPath(path);
+    if (uid == null || p == null) return;
+    if (p != coachVoiceSigningPath(_voiceKnownUnsaved)) return;
+    await _dropCoachVoice(p, uid, 'CustomExerciseService.discardUnsavedCoachVoice');
+  }
+
+  /// M24 · PS-I4-05 · removes [path], a recording of coach [uid]'s that no row
+  /// names any more, the way `clearCoachVoice` removes a cleared one: `remove`
+  /// does not throw for an object it may not delete, so an empty answer is
+  /// checked (`_coachMediaExists`) -- gone is fine, still there is a failure.
+  ///
+  /// Only [uid]'s own `voice/<uid>/<name>`: coach-media's delete policy is the
+  /// uploader's (199), and a value this code did not write is never a target.
+  /// Nothing is asked once someone else is signed in. Never throws: a failure
+  /// is recorded under [origin] (with the path, so the leftover can be found)
+  /// and the caller's outcome is unchanged.
+  Future<void> _dropCoachVoice(String path, String uid, String origin) async {
+    final own = 'voice/$uid/';
+    if (!path.startsWith(own) || path.substring(own.length).contains('/')) return;
+    void requireUploader() {
+      if (_uid != uid) {
+        throw StateError('voice note $path could not be removed: its coach is '
+            'no longer signed in');
+      }
+    }
+
+    try {
+      requireUploader();
+      final removed = await _db.storage.from('coach-media').remove([path]);
+      if (removed.isNotEmpty) return;
+      requireUploader();
+      if (await _coachMediaExists(path)) {
+        throw StateError('voice note $path is still in storage after remove');
+      }
+    } catch (e, st) {
+      reportError(origin, e, st);
     }
   }
 
@@ -1098,10 +1266,17 @@ class CustomExerciseService {
         // object: it answers with the objects it removed. None means already
         // absent (a retry after a lost reply: carry on) or still there — and
         // then the note is not deleted.
-        if (removed.isEmpty && await _coachMediaExists(path)) {
-          lastError = 'No voice note was removed';
-          reportError('CustomExerciseService.clearCoachVoice', lastError!);
-          return false;
+        if (removed.isEmpty) {
+          // M25 · X-6 · P0-FL-59d: the remove is a wait in which someone else
+          // can sign in (or nobody). The list is asked for by the coach who
+          // started, or not at all, with the outcome of the check before the
+          // update below.
+          if (_accountChanged('clearCoachVoice', uid)) return false;
+          if (await _coachMediaExists(path)) {
+            lastError = 'No voice note was removed';
+            reportError('CustomExerciseService.clearCoachVoice', lastError!);
+            return false;
+          }
         }
       }
 
@@ -1207,17 +1382,66 @@ class CustomExerciseService {
   /// P0-FL-50a · false (with [lastError] set and the failure recorded) when
   /// the delete failed OR removed nothing — an RLS-filtered delete answers
   /// with no error and no row, which was reported as deleted.
+  ///
+  /// M24 · PS-I4-05 (c) · the coach's own voice note on the exercise is
+  /// removed with it. `coach_exercise_media` goes `on delete cascade` (097),
+  /// taking the only record of the recording's path, and the recording stayed
+  /// in the public bucket for good. Its path is read first and the object
+  /// removed once the delete succeeded (coach-media's delete policy does not
+  /// need the row), so a delete that fails keeps the exercise AND its note. A
+  /// failed lookup or removal is recorded; the delete's answer is unchanged.
+  ///
+  /// X2b (REVIEW_I4_X2 F7) · a failed lookup is recorded once the delete's
+  /// outcome is known, and not when the delete failed for the same reason
+  /// (both got no answer): one failed delete, one record.
   Future<bool> deleteExercise(String id) async {
     lastError = null; // never report an earlier call's error
+    const cleanup = 'CustomExerciseService.deleteExercise.cleanup';
+    final uid = _uid;
+    String? voice;
+    (Object, StackTrace)? lookupFailed;
+    void recordLookup({Object? deleteFailed}) {
+      final f = lookupFailed;
+      if (f == null) return;
+      if (deleteFailed != null && isNetworkFailure(f.$1) && isNetworkFailure(deleteFailed)) {
+        return; // the same failure: the delete's record is the one
+      }
+      reportError(cleanup, f.$1, f.$2);
+    }
+
+    // M25 · S1-R1 · nobody signed in: nothing is sent (the DELETE went out
+    // with the anon key), as every sibling's null arm (setCoachVoice et al.).
+    if (uid == null) {
+      lastError = 'No exercise was deleted';
+      reportError('CustomExerciseService.deleteExercise', lastError!);
+      return false;
+    }
+    try {
+      final row = await _db.from('coach_exercise_media')
+          .select('voice_url')
+          .eq('coach_id', uid)
+          .eq('exercise_id', id)
+          .maybeSingle();
+      voice = coachVoiceSigningPath(row?['voice_url'] as String?);
+    } catch (e, st) {
+      lookupFailed = (e, st);
+    }
+    // M25 · C-4 · P0-FL-59d · the lookup is a wait in which someone else
+    // can sign in (or nobody): the delete goes out as [uid] or not at all.
+    if (_accountChanged('deleteExercise', uid)) return false;
     try {
       final res = await _db.from('custom_exercises').delete().eq('id', id).select('id');
       if ((res as List).isEmpty) {
+        recordLookup(deleteFailed: 'No exercise was deleted');
         lastError = 'No exercise was deleted';
         reportError('CustomExerciseService.deleteExercise', lastError!);
         return false;
       }
+      recordLookup();
+      if (voice != null) await _dropCoachVoice(voice, uid, cleanup);
       return true;
     } catch (e, st) {
+      recordLookup(deleteFailed: e);
       lastError = e;
       reportError('CustomExerciseService.deleteExercise', e, st);
       return false;
@@ -1356,20 +1580,47 @@ class CustomExerciseService {
       await _db.storage.from('exercise-media').uploadBinary(
         path,
         bytes,
-        fileOptions: FileOptions(upsert: false, contentType: 'image/$ext'),
+        // M25 · PS-I4-17: a known kind's real type (`image/$ext` sent a .jpg
+        // as `image/jpg`, which is not a type). The screen picks [ext] with
+        // `pickedPhotoExtKeepingPlain`. FIX6 · M25-FIN-01 (and W45b, REVIEW_W4
+        // F1): any other plain extension (.bmp, .avif, .heif, .gif, …) is sent
+        // as `image/<ext>`, as before, until PS-X2-F3 is decided.
+        fileOptions: FileOptions(
+            upsert: false, contentType: photoMimeKeepingPlain(ext)),
       );
       return _db.storage.from('exercise-media').getPublicUrl(path);
     } catch (e) { lastError = e; return null; }
   }
 
+  /// M25 · PS-I4-17: the known video kinds, each with its real type
+  /// (`video/$ext` sent a .mov as `video/mov`; QuickTime is
+  /// `video/quicktime`). FIX6 · M25-FIN-01: any other PLAIN extension (.avi,
+  /// .mkv, .3gp, …) goes up as before, under its own extension and as
+  /// `video/<ext>`, until the allow-list question (PS-X2-F3) is decided (W4
+  /// had made each an mp4). Only an extension that is not plain (`mp4#2`), or
+  /// none, goes up as mp4, the triage's default: the start put `mp42` in the
+  /// key and sent `video/mp4#2`.
+  static const _videoTypes = {
+    'mp4': 'video/mp4',
+    'mov': 'video/quicktime',
+    'webm': 'video/webm',
+    'm4v': 'video/x-m4v',
+  };
+
   Future<String?> uploadVideo(Uint8List bytes, String ext, String exerciseId, String label) async {
     try {
-      final path = exerciseMediaPath(exerciseId, 'video_$label', ext,
+      final e = ext.toLowerCase();
+      // M26 · W3 (REVIEW_FIX6 F2): `-` and `_` are plain too (.my_mov), as
+      // the M25 start kept them; FIX6 had made them mp4. M27 · B5 · D-16:
+      // the photo uploads' own definition of plain, not a second spelling.
+      final kind = isPlainExt(e) ? e : 'mp4';
+      final path = exerciseMediaPath(exerciseId, 'video_$label', kind,
           DateTime.now().millisecondsSinceEpoch);
       await _db.storage.from('exercise-media').uploadBinary(
         path,
         bytes,
-        fileOptions: FileOptions(upsert: false, contentType: 'video/$ext'),
+        fileOptions: FileOptions(
+            upsert: false, contentType: _videoTypes[kind] ?? 'video/$kind'),
       );
       return _db.storage.from('exercise-media').getPublicUrl(path);
     } catch (e) { lastError = e; return null; }

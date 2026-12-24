@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/utils/decimal_input.dart' show dollarText;
 import '../../../shared/theme/app_background.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../data/payment_service.dart' show ownerGone;
@@ -141,7 +142,8 @@ class CoachPaymentsScreen extends ConsumerWidget {
       Icon(on ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
           color: on ? _mint : _muted, size: 18),
       const SizedBox(width: 10),
-      Text(label, style: TextStyle(color: on ? _white : _muted, fontSize: 14)),
+      // M17 · UX-34: wraps beside its icon.
+      Expanded(child: Text(label, style: TextStyle(color: on ? _white : _muted, fontSize: 14))),
     ]),
   );
 }
@@ -233,7 +235,10 @@ class _RevenueSection extends ConsumerWidget {
     final balance = ref.watch(ownedBalanceProvider);
     final m = revenue.value;
     final bal = balance.value;
-    String d(num? v) => v == null ? '—' : '\$${v.toStringAsFixed(0)}';
+    // M23 · B-13: to the cent (MNY-2); `toStringAsFixed(0)` showed $49.50 as "$50".
+    // To the cent first: these are sums of cents / 100 as doubles, and a
+    // whole-dollar total can arrive as 3042.9999999999995 (M23 review N-1).
+    String d(num? v) => v == null ? '—' : dollarText((v * 100).round() / 100);
     final pending = bal == null ? null : ((bal['pending'] as num?)?.toDouble() ?? 0) / 100.0;
     final completed = bal == null ? null : ((bal['paid'] as num?)?.toDouble() ?? 0) / 100.0;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

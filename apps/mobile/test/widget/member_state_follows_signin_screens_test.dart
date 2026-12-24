@@ -116,7 +116,7 @@ void main() {
     await pumpUntil(tester, () => activeCard().evaluate().isNotEmpty,
         what: "A's challenges");
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('1 active challenges'), findsOneWidget);
+    expect(find.text('1 active challenge'), findsOneWidget);
   }
 
   group('Challenges', () {
@@ -137,7 +137,7 @@ void main() {
       await pumpUntil(tester, () => activeCard().evaluate().isNotEmpty,
           what: "B's challenges");
       await tester.pump(const Duration(seconds: 1));
-      expect(find.text('1 active challenges'), findsOneWidget);
+      expect(find.text('1 active challenge'), findsOneWidget);
       expect(c.read(challengeNotifierProvider).where((x) => x.isJoined).single.id,
           'ch-2');
       await unmount(tester);
@@ -201,7 +201,7 @@ void main() {
       await pumpUntil(tester, () => activeCard().evaluate().isNotEmpty,
           what: "A's challenges");
       expect(find.bySemanticsLabel('Loading challenges'), findsNothing);
-      expect(find.text('1 active challenges'), findsOneWidget);
+      expect(find.text('1 active challenge'), findsOneWidget);
       expect(find.text('Active (2)'), findsOneWidget);
       await unmount(tester);
     });
@@ -222,7 +222,7 @@ void main() {
           what: 'the re-read');
       expect(find.bySemanticsLabel('Loading challenges'), findsNothing);
       expect(activeCard(), findsOneWidget);
-      expect(find.text('1 active challenges'), findsOneWidget);
+      expect(find.text('1 active challenge'), findsOneWidget);
       hold.complete();
       await unmount(tester);
     });

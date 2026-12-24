@@ -67,7 +67,10 @@ Challenge _challenge(String id, String title, {bool joined = false}) => Challeng
       type: ChallengeType.steps,
       status: ChallengeStatus.active,
       startDate: DateTime.now().subtract(const Duration(days: 1)),
-      endDate: DateTime.now().add(const Duration(days: 10, hours: 1)),
+      // Noon, ten calendar days on: days left counts calendar days (M23
+      // F-10), so "now + 10 days 1 hour" would read 11 after 23:00.
+      endDate: DateTime(DateTime.now().year, DateTime.now().month,
+          DateTime.now().day + 10, 12),
       targetValue: 100,
       unit: 'steps',
       myProgress: 40,
@@ -212,6 +215,8 @@ void main() {
           await _show(tester, width: w.toDouble(), scale: s);
           expect(seen, isEmpty, reason: seen.join('\n\n'));
           expectTextNotShrunk(tester, _screen, s);
+          // M17 · UX-51: and no text cut off by a fixed-size box.
+          expectNoTextClipped(tester, _screen);
           _expectWhole(tester, '100%', 48, s);
           _expectWhole(tester, 'Maximiliana-Josephine', 20, s);
           _expectWhole(tester, 'Log food', 11, s);
@@ -233,6 +238,8 @@ void main() {
           await _show(tester, width: w.toDouble(), scale: s);
           expect(seen, isEmpty, reason: seen.join('\n\n'));
           expectTextNotShrunk(tester, _screen, s);
+          // M17 · UX-51: and no text cut off by a fixed-size box.
+          expectNoTextClipped(tester, _screen);
           expect(find.text('Browse'), findsNWidgets(2), reason: 'premise');
           _expectWhole(tester, 'No active challenges', 13, s);
           _expectWhole(tester, 'No communities joined yet', 13, s);
@@ -247,6 +254,8 @@ void main() {
           expect(find.text('Open Gym Saturday'), findsOneWidget, reason: 'premise');
           expect(seen, isEmpty, reason: seen.join('\n\n'));
           expectTextNotShrunk(tester, find.byType(BottomSheet), s);
+          // M17 · UX-51: and no text cut off by a fixed-size box.
+          expectNoTextClipped(tester, find.byType(BottomSheet));
           _expectWhole(tester, 'Today & beyond', 11, s);
           await _unmount(tester);
         });

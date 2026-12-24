@@ -16,6 +16,10 @@ class WorkoutSessionRecord {
   final DateTime? completedAt;
   final int elapsedSeconds;
 
+  /// Rest overrun banked so far (migration 053), saved with [elapsedSeconds]
+  /// so a resume continues it rather than starting it at 0 (WR-3).
+  final int idleSeconds;
+
   /// Full workout definition as selected, so a resume can rebuild it without
   /// looking the workout up by title. Null for pre-migration rows.
   final Map<String, dynamic>? workoutSnapshot;
@@ -43,6 +47,7 @@ class WorkoutSessionRecord {
     required this.startedAt,
     this.completedAt,
     this.elapsedSeconds = 0,
+    this.idleSeconds = 0,
     this.workoutSnapshot,
     this.warmupAcknowledgedAt,
     this.currentExerciseId = '',
@@ -65,6 +70,7 @@ class WorkoutSessionRecord {
             DateTime.fromMillisecondsSinceEpoch(0),
         completedAt: DateTime.tryParse(row['completed_at']?.toString() ?? ''),
         elapsedSeconds: (row['elapsed_seconds'] as num?)?.toInt() ?? 0,
+        idleSeconds: (row['idle_seconds'] as num?)?.toInt() ?? 0,
         workoutSnapshot: row['workout_snapshot'] is Map
             ? Map<String, dynamic>.from(row['workout_snapshot'] as Map)
             : null,
@@ -83,6 +89,7 @@ class WorkoutSessionRecord {
         'started_at': startedAt.toIso8601String(),
         'completed_at': completedAt?.toIso8601String(),
         'elapsed_seconds': elapsedSeconds,
+        'idle_seconds': idleSeconds,
         'workout_snapshot': workoutSnapshot,
         'warmup_acknowledged_at': warmupAcknowledgedAt?.toIso8601String(),
         'current_exercise_id': currentExerciseId,
@@ -123,7 +130,10 @@ abstract class WorkoutSessionStore {
     required int caloriesBurned,
   });
 
-  Future<void> saveElapsed(String sessionId, int elapsedSeconds);
+  /// Saves the workout clock, and with it the rest overrun banked so far
+  /// when [idleSeconds] is given (WR-3): one write, so the two cannot drift.
+  Future<void> saveElapsed(String sessionId, int elapsedSeconds,
+      {int? idleSeconds});
 
   /// Records that the client answered the warm-up prompt for [sessionId].
   /// Idempotent: acknowledging an already-acknowledged session keeps the
@@ -269,12 +279,20 @@ class SupabaseWorkoutSessionStore implements WorkoutSessionStore {
   }
 
   @override
-  Future<void> saveElapsed(String sessionId, int elapsedSeconds) async {
+  Future<void> saveElapsed(String sessionId, int elapsedSeconds,
+      {int? idleSeconds}) async {
     _requireOwner([sessionId], 'saving the workout clock');
     await _db
         .from('workout_sessions')
-        .update({'elapsed_seconds': elapsedSeconds})
-        .eq('id', sessionId);
+        .update({
+          'elapsed_seconds': elapsedSeconds,
+          if (idleSeconds != null) 'idle_seconds': idleSeconds,
+        })
+        .eq('id', sessionId)
+        // Only while it runs (WR-3 review P3-2): a checkpoint that arrives
+        // after Finish must not put an older idle total over the completed
+        // one. The clock of a finished session is not saved either.
+        .eq('status', WorkoutSessionStatus.inProgress);
   }
 
   @override

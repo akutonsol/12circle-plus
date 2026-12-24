@@ -11,6 +11,14 @@ import '../data/exercise_database_service.dart';
 import '../data/custom_exercise_service.dart';
 import '../data/models/exercise_detail_model.dart';
 import '../domain/library_merge.dart';
+import '../../../core/widgets/chip_strip.dart' show textLineSize;
+import '../../../core/widgets/spread_wrap.dart';
+import '../../../core/utils/count_label.dart';
+
+/// The exercise card's button label (Mission 17 · UX-49: also measured, to
+/// choose the grid's columns).
+const _kViewDetails = TextStyle(color: Colors.white, fontSize: 9,
+    fontWeight: FontWeight.w700, letterSpacing: 1.5);
 
 class _C {
   static const bg                   = Color(0xFF0E0E0F);
@@ -76,7 +84,7 @@ class _ExerciseDatabaseScreenState extends ConsumerState<ExerciseDatabaseScreen>
     messenger.showSnackBar(SnackBar(
       content: Text(failedBatch
           ? 'Video enrichment failed — check YOUTUBE_API_KEY / deploy.'
-          : 'Video enrichment done — $total exercises now have an in-app video.'),
+          : 'Video enrichment done — ${countLabel(total, 'exercise')} now ${total == 1 ? 'has' : 'have'} an in-app video.'),
       backgroundColor: failedBatch ? const Color(0xFFFFB4AB) : _C.primaryContainer));
   }
 
@@ -139,10 +147,12 @@ class _ExerciseDatabaseScreenState extends ConsumerState<ExerciseDatabaseScreen>
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
-                const Text('Exercise Database',
-                  style: TextStyle(color: _C.onSurface, fontSize: 24,
-                    fontWeight: FontWeight.w800, letterSpacing: -0.5)),
-                const Spacer(),
+                // M17 · UX-20: the title wraps (unbounded beside its icons,
+                // it overflowed from 1.3x — at 1x in the test font).
+                const Expanded(
+                  child: Text('Exercise Database',
+                    style: TextStyle(color: _C.onSurface, fontSize: 24,
+                      fontWeight: FontWeight.w800, letterSpacing: -0.5))),
                 // Coach/admin: bulk-resolve in-app videos for the whole catalog.
                 if (isStaff)
                   Padding(
@@ -171,7 +181,8 @@ class _ExerciseDatabaseScreenState extends ConsumerState<ExerciseDatabaseScreen>
 
               // Search
               Container(
-                height: 46,
+                // Mission 17 · UX-50: a fixed size cut the text off at large text; it grows with it.
+                constraints: const BoxConstraints(minHeight: 46),
                 decoration: BoxDecoration(
                   color: _C.surfaceContainerHigh.withValues(alpha: 0.5),
                   borderRadius: BorderRadius.circular(12),
@@ -236,10 +247,14 @@ class _ExerciseDatabaseScreenState extends ConsumerState<ExerciseDatabaseScreen>
               const SizedBox(height: 8),
 
               // Result count + clear filters
-              Row(children: [
+              // M17 · UX-20: Clear filters goes under the count when both do
+              // not fit (a Row: it overflowed at 3x).
+              SpreadWrap(
+                spacing: 12,
+                runSpacing: 4,
+                children: [
                 Text('${filtered.length} exercise${filtered.length == 1 ? '' : 's'}',
                   style: TextStyle(color: _C.onSurfaceVar.withValues(alpha: 0.55), fontSize: 11)),
-                const Spacer(),
                 if (_hasActiveFilter)
                   GestureDetector(
                     onTap: _clearFilters,
@@ -273,10 +288,17 @@ class _ExerciseDatabaseScreenState extends ConsumerState<ExerciseDatabaseScreen>
                           child: const Text('Clear filters', style: TextStyle(color: _C.primary))),
                       ]
                     ]))
-                : GridView.builder(
+                // Mission 17 · UX-49: two columns while a card's button label
+                // fits on one line in a card that wide (as Coach Tools, UX-8);
+                // otherwise one, so the card has room for its words.
+                : LayoutBuilder(builder: (gridCtx, box) {
+                    final card = (box.maxWidth - 40 - 12) / 2;
+                    final twoFit = textLineSize(gridCtx, 'VIEW DETAILS', _kViewDetails).width
+                        <= card - 20 - 12;
+                    return GridView.builder(
                     padding: const EdgeInsets.fromLTRB(20, 0, 20, 120),
-                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 2, crossAxisSpacing: 12,
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: twoFit ? 2 : 1, crossAxisSpacing: 12,
                       mainAxisSpacing: 12, childAspectRatio: 0.60),
                     itemCount: filtered.length,
                     itemBuilder: (_, i) => _ExerciseCard(
@@ -284,7 +306,8 @@ class _ExerciseDatabaseScreenState extends ConsumerState<ExerciseDatabaseScreen>
                       onTap: () {
                         ref.read(selectedExerciseDetailProvider.notifier).state = filtered[i];
                         context.push('/exercise-detail');
-                      }))),
+                      }));
+                  })),
         ]),
 
         // Coach: create a new exercise (with form video, instructions, etc.).
@@ -343,9 +366,18 @@ class _DropdownFilter extends StatelessWidget {
   bool get _active => value != 'All';
 
   @override
-  Widget build(BuildContext context) => AnimatedContainer(
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
+    // Mission 17 · UX-50: a fixed 40 dp cut the choice off once it wrapped
+    // (3x on 320 dp). The filter stays compact (dense, 40 dp) while its choice
+    // fits on one line beside the arrow; otherwise it grows with its words.
+    final oneLine = textLineSize(context, value,
+            const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)).width
+        <= box.maxWidth - 2 - 20 - 16;
+    return AnimatedContainer(
     duration: const Duration(milliseconds: 200),
-    height: 40,
+    // No alignment (final review R1-F1): the dropdown then fills the chip, so
+    // it opens from anywhere on it, as when the chip was a fixed 40 dp.
+    constraints: const BoxConstraints(minHeight: 40),
     decoration: BoxDecoration(
       color: _active
           ? activeColor.withValues(alpha: 0.12)
@@ -360,6 +392,8 @@ class _DropdownFilter extends StatelessWidget {
       child: DropdownButton<String>(
         value: value,
         isExpanded: true,
+        isDense: oneLine,
+        itemHeight: null,
         dropdownColor: _C.surfaceContainerHigh,
         style: TextStyle(color: _active ? activeColor : _C.onSurface, fontSize: 11,
           fontWeight: _active ? FontWeight.w700 : FontWeight.w400),
@@ -371,6 +405,7 @@ class _DropdownFilter extends StatelessWidget {
             fontSize: 11,
             fontWeight: o == value ? FontWeight.w700 : FontWeight.w400)))).toList(),
         onChanged: onChanged)));
+  });
 }
 
 // ── Image helper ──────────────────────────────────────────────────────────────
@@ -420,16 +455,22 @@ class _ExerciseCard extends StatelessWidget {
                   stops: [0.5, 1.0],
                   begin: Alignment.topCenter, end: Alignment.bottomCenter))),
               // Top badges
+              // M17 · UX-20: the badges wrap (a Row: they overflowed the
+              // card from 2x); MINE stays at the right while it fits.
               Positioned(top: 8, left: 8, right: 8,
-                child: Row(children: [
-                  _Badge(
-                    label: exercise.difficulty.substring(0, 3).toUpperCase(),
-                    color: levelColor),
-                  const SizedBox(width: 4),
-                  _Badge(
-                    label: exercise.category.substring(0, 3).toUpperCase(),
-                    color: _C.tertiary),
-                  const Spacer(),
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: [
+                  Wrap(spacing: 4, runSpacing: 4, children: [
+                    _Badge(
+                      label: exercise.difficulty.substring(0, 3).toUpperCase(),
+                      color: levelColor),
+                    _Badge(
+                      label: exercise.category.substring(0, 3).toUpperCase(),
+                      color: _C.tertiary),
+                  ]),
                   if (isCustom)
                     _Badge(label: 'MINE', color: _C.primaryContainer),
                 ])),
@@ -456,8 +497,12 @@ class _ExerciseCard extends StatelessWidget {
           const SizedBox(height: 8),
           Padding(
             padding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
+            // Mission 17 · UX-49: a fixed 32 cut the label off once it wrapped
+            // (from 1.3x); it is at least 32 and grows with its label (the
+            // card's image gives up the room).
             child: Container(
-              height: 32,
+              constraints: const BoxConstraints(minHeight: 32),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
               decoration: BoxDecoration(
                 gradient: const LinearGradient(
                   colors: [Color(0xFF842BD2), Color(0xFFB76DFF)],
@@ -465,8 +510,8 @@ class _ExerciseCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(8)),
               alignment: Alignment.center,
               child: const Text('VIEW DETAILS',
-                style: TextStyle(color: Colors.white, fontSize: 9,
-                  fontWeight: FontWeight.w700, letterSpacing: 1.5)))),
+                textAlign: TextAlign.center,
+                style: _kViewDetails))),
         ])));
   }
 

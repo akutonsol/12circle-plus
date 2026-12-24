@@ -251,11 +251,21 @@ class GroceryListNotifier extends StateNotifier<AiText>
   @override
   AiText get _nothing => const AiText.idle();
 
+  /// M18 · AW-8: the meal plan the held list was built from. A list built
+  /// from another plan is not this plan's list (see [groceryOutcome]).
+  String? get builtFrom => _builtFrom;
+  String? _builtFrom;
+
   /// The list on screen, if there is a readable one to keep.
   String? get _readable {
     final kept = state.content;
     return kept == null || parseGroceryList(kept).isEmpty ? null : kept;
   }
+
+  /// The held list, if readable AND built from [mealPlan] — a failed build
+  /// for a different plan must not keep the old plan's list as this one's.
+  String? _keptFor(String mealPlan) =>
+      _builtFrom == mealPlan ? _readable : null;
 
   Future<void> generateGroceryList(String mealPlan) async {
     if (_refuse('build a grocery list')) return;
@@ -268,7 +278,7 @@ class GroceryListNotifier extends StateNotifier<AiText>
         // that can be read.
         final unreadable = StateError('the grocery list could not be read');
         reportError('aiNutrition.groceryList.build', unreadable);
-        final kept = _readable;
+        final kept = _keptFor(mealPlan);
         if (kept != null) {
           _rebuildError = unreadable;
           state = AiText.ready(kept);
@@ -276,11 +286,12 @@ class GroceryListNotifier extends StateNotifier<AiText>
         }
       }
       _rebuildError = null;
+      _builtFrom = mealPlan;
       state = AiText.ready(list);
     } catch (e, st) {
       reportError('aiNutrition.groceryList.build', _causeOf(e), st);
       if (_tooLate()) return;
-      final kept = _readable;
+      final kept = _keptFor(mealPlan);
       if (kept == null) {
         state = const AiText.failed();
       } else {

@@ -84,7 +84,8 @@ void main() {
     await tester.enterText(fields.at(1), 'Member');
     await tester.enterText(fields.at(2), 'new@member.test');
     await tester.enterText(fields.at(3), 'longenough1');
-    await tester.tap(find.text('Terms of Service'));
+    // J1: the box and "I agree to the" tick it; "Terms of Service" opens the terms.
+    await tester.tap(find.text('I agree to the '));
     await tester.pump();
     await tester.ensureVisible(find.text('Create Account'));
     await tester.tap(find.text('Create Account'));

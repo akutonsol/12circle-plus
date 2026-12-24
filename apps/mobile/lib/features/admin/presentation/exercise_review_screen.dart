@@ -1,7 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
+import '../../../core/identity/landed_writes.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid;
 import '../../exercise_database/data/custom_exercise_service.dart';
 import '../../exercise_database/data/models/exercise_detail_model.dart';
+import '../../exercise_database/domain/custom_exercise_provider.dart'
+    show globalApprovedExercisesProvider;
 import '../../workout/presentation/widgets/section_load_failure.dart';
+import '../../../core/utils/count_label.dart';
 
 const _bg    = Color(0xFF0B0712);
 const _card  = Color(0xFF171026);
@@ -29,10 +38,24 @@ class _ExerciseReviewScreenState extends State<ExerciseReviewScreen> {
   Object? _failedWith;
   bool _retrying = false;
 
+  /// M27 · D-02: a moderation made by another copy of this screen re-reads
+  /// this queue when it lands (that copy may be gone: closed, or an account
+  /// switch A -> B -> A).
+  late final StreamSubscription<void> _landed;
+
   @override
   void initState() {
     super.initState();
     _future = _read();
+    _landed = onLanded(LandedData.exerciseReview, () {
+      if (mounted) _reload();
+    }, self: this);
+  }
+
+  @override
+  void dispose() {
+    _landed.cancel();
+    super.dispose();
   }
 
   Future<List<ExerciseDetail>> _read() {
@@ -59,9 +82,22 @@ class _ExerciseReviewScreenState extends State<ExerciseReviewScreen> {
 
   Future<void> _moderate(ExerciseDetail ex, bool approve) async {
     setState(() => _busy.add(ex.id));
+    final owner = signedInUid();
+    // M27 · B4 · D-03: taken before the write's await (P0-FL-59d).
+    final container = ProviderScope.containerOf(context, listen: false);
     final ok = approve
         ? await _svc.approveGlobalExercise(ex.id)
         : await _svc.rejectGlobalExercise(ex.id);
+    // M27 · D-02: other copies of the queue re-read; this one does below.
+    if (ok) sayLanded(LandedData.exerciseReview, owner, from: this);
+    // M27 · B4 · D-03: the published library (Exercise Database, the workout
+    // exercise library) gains the approved exercise: read again for the
+    // account that approved it, in its generation now (A -> B -> A
+    // included), whether or not this screen is still there.
+    if (ok && approve) {
+      refreshForAccount(container, owner,
+          (live) => live.invalidate(globalApprovedExercisesProvider));
+    }
     if (!mounted) return;
     setState(() => _busy.remove(ex.id));
     // P0-FL-50a · the service has recorded the failure (a 0-row update
@@ -162,7 +198,7 @@ class _ExerciseReviewScreenState extends State<ExerciseReviewScreen> {
         Row(children: [
           if (hasVideo) _chip(Icons.videocam_rounded, 'Video'),
           if (hasImage) _chip(Icons.image_rounded, 'Image'),
-          if (ex.instructions.isNotEmpty) _chip(Icons.list_alt_rounded, '${ex.instructions.length} steps'),
+          if (ex.instructions.isNotEmpty) _chip(Icons.list_alt_rounded, countLabel(ex.instructions.length, 'step')),
         ]),
         const SizedBox(height: 14),
         Row(children: [

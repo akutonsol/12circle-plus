@@ -8,7 +8,10 @@ import '../domain/payment_provider.dart';
 import '../../coach/domain/coach_provider.dart';
 import '../../coach/data/coach_relationship_service.dart';
 import '../../dashboard/domain/still_reading.dart' show boundTo, stillSignedIn;
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/utils/decimal_input.dart';
+import '../../../core/utils/finite_number.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import 'checkout_launcher.dart'
     show OwnedDialog, outcomeOwnerGone, recordOutcomeNotShown, showOwnedSnackBar;
@@ -60,11 +63,35 @@ class _ManageSubscriptionScreenState
 
   static int _tierRank(String? kind) => kind == 'ai_guided' ? 2 : kind == 'self_guided' ? 1 : 0;
 
+  /// M18 · MC-5 · the accounts whose Switch to Free is running. Its Cancel is
+  /// not live until it has answered, as Stop (J12, [_stopping]): a second
+  /// confirmation sent every cancellation again and said the outcome twice.
+  final Set<String?> _switching = {};
+
+  Future<void> _confirmCancelPlan(
+      BuildContext context, WidgetRef ref, String? owner,
+      List<Map<String, dynamic>> memberships) async {
+    if (_switching.contains(owner)) return;
+    setState(() => _switching.add(owner));
+    try {
+      await _cancelPlan(context, ref, owner, memberships);
+    } finally {
+      if (mounted) {
+        setState(() => _switching.remove(owner));
+      } else {
+        _switching.remove(owner);
+      }
+    }
+  }
+
   /// Cancels the platform membership (all active membership rows) → Free.
   Future<void> _cancelPlan(
       BuildContext context, WidgetRef ref, String? owner,
       List<Map<String, dynamic>> memberships) async {
     final messenger = ScaffoldMessenger.of(context);
+    // M26 · W2 · M25-SEC-04 (R3): taken before the first await; the re-reads
+    // below follow [owner] (refreshForAccount).
+    final container = ProviderScope.containerOf(context, listen: false);
     // P0-FL-60a: these are this account's rows; nothing is cancelled, and
     // nothing said, once it is gone. [owner] is who the row was drawn for.
     bool gone() =>
@@ -111,16 +138,49 @@ class _ManageSubscriptionScreenState
     showOwnedSnackBar(messenger, owner,
         SnackBar(content: Text(switchToFreeMessage(outcomes))),
         origin: 'ManageSubscriptionScreen.switchToFree', flow: 'switch to Free');
-    if (!mounted) return;
-    ref.invalidate(clientPlanProvider);
-    ref.invalidate(membershipTierProvider);
-    ref.invalidate(mySubscriptionsProvider);
+    // M26 · W2 · M25-SEC-04 (R3): in [owner]'s generation NOW, screen open or
+    // not. `if (!mounted)` skipped them after A -> B -> A (this screen went
+    // with the switch), and A's new generation kept the plan it had read
+    // before the cancellation landed. Nothing for another account.
+    refreshForAccount(container, owner, (live) {
+      live.invalidate(clientPlanProvider);
+      live.invalidate(membershipTierProvider);
+      live.invalidate(mySubscriptionsProvider);
+    });
   }
+
+  /// J12 · the coaching being ended, by member and coach. Its Stop is not live
+  /// until the end has answered: it used to be, and a second confirmation sent
+  /// a second end that reported "No active coaching" after the first had
+  /// worked (or, for a paid coach, cancelled the subscription twice).
+  final Set<String> _stopping = {};
+  static String _stopKey(String? owner, Map<String, dynamic> rel) =>
+      '$owner|${rel['coach_id']}';
 
   Future<void> _confirmStopCoach(
       BuildContext context, WidgetRef ref, String? owner,
       Map<String, dynamic> rel) async {
+    final key = _stopKey(owner, rel);
+    if (_stopping.contains(key)) return;
+    setState(() => _stopping.add(key));
+    try {
+      await _stopCoach(context, ref, owner, rel);
+    } finally {
+      if (mounted) {
+        setState(() => _stopping.remove(key));
+      } else {
+        _stopping.remove(key);
+      }
+    }
+  }
+
+  Future<void> _stopCoach(
+      BuildContext context, WidgetRef ref, String? owner,
+      Map<String, dynamic> rel) async {
     final messenger = ScaffoldMessenger.of(context);
+    // M26 · W2 · M25-SEC-04 (R3): taken before the first await; the re-reads
+    // below follow [owner] (refreshForAccount).
+    final container = ProviderScope.containerOf(context, listen: false);
     final coach = rel['coach'] as Map<String, dynamic>? ?? {};
     final coachName =
         '${coach['first_name'] ?? ''} ${coach['last_name'] ?? ''}'.trim();
@@ -179,11 +239,7 @@ class _ManageSubscriptionScreenState
       // something did happen, and its outcome is recorded once as not shown
       // (P0-RM-1, C15-63b-03); otherwise the service's record is the one.
       if (e.sent) recordOutcomeNotShown(outcomeOrigin, 'stop coaching');
-      if (stillSignedIn(owner) && mounted) {
-        ref.invalidate(myCoachesProvider);
-        ref.invalidate(mySubscriptionsProvider);
-        ref.invalidate(clientPlanProvider);
-      }
+      if (stillSignedIn(owner) && mounted) _refreshCoaching(ref.invalidate);
       return;
     } catch (e, st) {
       reportError('ManageSubscriptionScreen.stopCoach', e, st);
@@ -203,10 +259,25 @@ class _ManageSubscriptionScreenState
     if (outcomeOwnerGone(owner, outcomeOrigin, 'stop coaching')) return;
     showOwnedSnackBar(messenger, owner, SnackBar(content: Text(message)),
         origin: outcomeOrigin, flow: 'stop coaching');
-    if (!mounted) return;
-    ref.invalidate(myCoachesProvider);
-    ref.invalidate(mySubscriptionsProvider);
-    ref.invalidate(clientPlanProvider);
+    // M26 · W2 · M25-SEC-04 (R3): in [owner]'s generation NOW, screen open or
+    // not (`if (!mounted)` skipped them after A -> B -> A).
+    refreshForAccount(
+        container, owner, (live) => _refreshCoaching(live.invalidate));
+  }
+
+  /// Everything that shows who the member's coach is, read again after Stop.
+  /// assignedCoachProvider (Home's coach card, the coach-guided gates) and
+  /// clientRelationshipProvider were left out, so the ended coach stayed
+  /// "your coach" outside this screen (mission 15, coach–client D3). Ending a
+  /// coach from Profile or Settings refreshes both.
+  /// M26 · W2: given the invalidation to use (the screen's, or the
+  /// generation's NOW).
+  void _refreshCoaching(void Function(ProviderOrFamily) invalidate) {
+    invalidate(myCoachesProvider);
+    invalidate(mySubscriptionsProvider);
+    invalidate(clientPlanProvider);
+    invalidate(assignedCoachProvider);
+    invalidate(clientRelationshipProvider);
   }
 
   Future<void> _openPortal(String? owner) async {
@@ -333,7 +404,8 @@ class _ManageSubscriptionScreenState
                 children: [
                   const Icon(Icons.workspace_premium_rounded, color: _mint, size: 30),
                   const SizedBox(width: 14),
-                  Column(
+                  // J12 · 320 dp: the plan name gives way (it overflowed).
+                  Expanded(child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text('Current plan',
@@ -355,7 +427,7 @@ class _ManageSubscriptionScreenState
                         ),
                       ),
                     ],
-                  ),
+                  )),
                 ],
               ),
             ),
@@ -404,27 +476,46 @@ class _ManageSubscriptionScreenState
                     _tierRank(b['kind'] as String?) - _tierRank(a['kind'] as String?));
                 return _SubRow(
                   sub: memberships.first,
-                  onCancel: () => _cancelPlan(context, ref, account, memberships),
+                  onCancel: _switching.contains(account)
+                      ? null
+                      : () => _confirmCancelPlan(
+                          context, ref, account, memberships),
                 );
               },
             ),
             const SizedBox(height: 24),
 
             // Your coaches (multi-coach)
-            Row(
-              children: [
-                const Text('Your Coaches',
-                    style: TextStyle(
-                        color: _white, fontSize: 16, fontWeight: FontWeight.w800)),
-                const Spacer(),
-                TextButton.icon(
-                  onPressed: () => context.push('/coach-marketplace'),
-                  icon: const Icon(Icons.add, size: 16, color: _brand),
-                  label: const Text('Find a coach',
-                      style: TextStyle(color: _brand, fontSize: 13, fontWeight: FontWeight.w600)),
-                ),
-              ],
-            ),
+            // UX-61: "Find a coach" takes at most 60% of the row (its words
+            // wrap there at large text; it overflowed). The title still gives
+            // way first (J12); in the app's font the button is narrower at 1x.
+            LayoutBuilder(
+                builder: (context, row) => Row(
+                      children: [
+                        // J12 · 320 dp: the title gives way to "Find a coach".
+                        const Expanded(
+                          child: Text('Your Coaches',
+                              style: TextStyle(
+                                  color: _white,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800)),
+                        ),
+                        ConstrainedBox(
+                            constraints:
+                                BoxConstraints(maxWidth: row.maxWidth * 0.6),
+                            child: TextButton.icon(
+                              onPressed: () =>
+                                  context.push('/coach-marketplace'),
+                              icon: const Icon(Icons.add,
+                                  size: 16, color: _brand),
+                              label: const Text('Find a coach',
+                                  style: TextStyle(
+                                      color: _brand,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600)),
+                            )),
+                      ],
+                    )),
             const SizedBox(height: 8),
             _ownedWhen(
                   coachesAsync,
@@ -450,7 +541,9 @@ class _ManageSubscriptionScreenState
                           children: coaches
                               .map((c) => _CoachRow(
                                     rel: c,
-                                    onStop: () => _confirmStopCoach(context, ref, account, c),
+                                    onStop: _stopping.contains(_stopKey(account, c))
+                                        ? null
+                                        : () => _confirmStopCoach(context, ref, account, c),
                                   ))
                               .toList(),
                         ),
@@ -487,7 +580,8 @@ String renewsLabel(String? periodEnd) {
 
 class _SubRow extends StatelessWidget {
   final Map<String, dynamic> sub;
-  final VoidCallback onCancel;
+  /// Null while a Switch to Free is running (M18 · MC-5).
+  final VoidCallback? onCancel;
   const _SubRow({required this.sub, required this.onCancel});
 
   @override
@@ -560,7 +654,8 @@ class _SubRow extends StatelessWidget {
 
 class _CoachRow extends StatelessWidget {
   final Map<String, dynamic> rel;
-  final VoidCallback onStop;
+  /// Null while this coaching is being ended (J12).
+  final VoidCallback? onStop;
   const _CoachRow({required this.rel, required this.onStop});
 
   @override
@@ -568,8 +663,18 @@ class _CoachRow extends StatelessWidget {
     final coach = rel['coach'] as Map<String, dynamic>? ?? {};
     final name = '${coach['first_name'] ?? ''} ${coach['last_name'] ?? ''}'.trim();
     final specialty = (rel['specialty'] as String?) ?? 'general';
-    final price = (rel['monthly_price'] as num?)?.toDouble() ??
-        (coach['pricing_monthly'] as num?)?.toDouble();
+    // M24 · NUM-01: an unreadable price ('NaN', ±Infinity) is read as none
+    // (recorded). X3b · F2: the coach's rate stands in only for a MISSING
+    // relationship price — a set but unreadable one is no price. (M25 · X3b
+    // N4: create-checkout also keeps the set value, but refuses only "NaN"
+    // and "-Infinity" with "Coach has no price set"; "Infinity" is not
+    // refused there: owner item #31.)
+    final relPrice = rel['monthly_price'];
+    final price = relPrice != null
+        ? finiteNumberOrNull(relPrice,
+            'coach_client_relationships.monthly_price ${rel['id']}')
+        : finiteNumberOrNull(coach['pricing_monthly'],
+            'public_profiles.pricing_monthly ${rel['coach_id']}');
     final initial = name.isNotEmpty ? name[0].toUpperCase() : 'C';
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -597,7 +702,7 @@ class _CoachRow extends StatelessWidget {
                         color: _white, fontSize: 14, fontWeight: FontWeight.w700)),
                 Text(
                     '${specialty[0].toUpperCase()}${specialty.substring(1)}'
-                    '${price != null ? ' · \$${price.toStringAsFixed(0)}/mo' : ''}',
+                    '${price != null ? ' · ${dollarText(price)}/mo' : ''}',
                     style: const TextStyle(color: _muted, fontSize: 12)),
               ],
             ),
@@ -640,10 +745,13 @@ class _ActionButton extends StatelessWidget {
           children: [
             Icon(icon, color: _brand, size: 20),
             const SizedBox(width: 12),
-            Text(label,
-                style: const TextStyle(
-                    color: _white, fontSize: 14, fontWeight: FontWeight.w600)),
-            const Spacer(),
+            // J12 · 320 dp: a long label ("Manage billing & payment method")
+            // wraps instead of overflowing.
+            Expanded(
+              child: Text(label,
+                  style: const TextStyle(
+                      color: _white, fontSize: 14, fontWeight: FontWeight.w600)),
+            ),
             const Icon(Icons.chevron_right, color: _muted),
           ],
         ),

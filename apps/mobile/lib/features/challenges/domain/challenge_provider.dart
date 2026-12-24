@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../dashboard/domain/still_reading.dart' show heldFor, ownedRead;
@@ -32,7 +33,16 @@ final liveChallengesProvider = FutureProvider<List<Challenge>>((ref) async {
 
 class ChallengeNotifier extends StateNotifier<List<Challenge>> {
   final LiveChallengeService _svc;
-  ChallengeNotifier(super.state, this._svc);
+  ChallengeNotifier(super.state, this._svc,
+      {void Function()? landedAfterReplaced})
+      : _landedAfterReplaced = landedAfterReplaced ?? _noop;
+
+  /// M26 · FOLLOW3: a join answered after this list was replaced
+  /// (A -> B -> A). The one that replaced it may have read before the join
+  /// landed. Also after a failure: it may be stored all the same.
+  final void Function() _landedAfterReplaced;
+
+  static void _noop() {}
 
   /// Whether this member's list has been read. Until it has, an empty [state]
   /// is not "no challenges" (P0-FL-57a).
@@ -47,7 +57,17 @@ class ChallengeNotifier extends StateNotifier<List<Challenge>> {
   /// (connection or not). Null after a join that succeeded.
   Object? lastJoinError;
 
-  Future<bool> joinChallenge(String challengeId) async {
+  /// Challenges whose join is on the wire right now.
+  final _inFlight = <String>{};
+
+  /// True once joined, false when the join failed ([lastJoinError]).
+  ///
+  /// M18 · MC-3: null when the tap was ignored because this challenge's join
+  /// is still in flight, as a group join (P0-FL-10 L3, `GroupNotifier`): a
+  /// double tap sent two inserts and counted the member twice. The first
+  /// tap's result is the one the caller reports.
+  Future<bool?> joinChallenge(String challengeId) async {
+    if (!_inFlight.add(challengeId)) return null;
     try {
       await _svc.joinChallenge(challengeId);
       lastJoinError = null;
@@ -56,6 +76,9 @@ class ChallengeNotifier extends StateNotifier<List<Challenge>> {
       reportError('ChallengeNotifier.joinChallenge', e, st);
       lastJoinError = e;
       return false;
+    } finally {
+      _inFlight.remove(challengeId);
+      if (!mounted) _landedAfterReplaced();
     }
     // P0-FL-57a · the join was made, but another member has signed in since:
     // this list is gone and theirs is not marked joined.
@@ -99,7 +122,10 @@ class ChallengeNotifier extends StateNotifier<List<Challenge>> {
 final challengeNotifierProvider = StateNotifierProvider<ChallengeNotifier, List<Challenge>>((ref) {
   final uid = ref.watch(_signedInUid);
   final svc = ref.watch(liveChallengeServiceProvider);
-  final notifier = ChallengeNotifier([], svc);
+  final app = ref.container;
+  final notifier = ChallengeNotifier([], svc,
+      landedAfterReplaced: () => refreshForAccount(
+          app, uid, (live) => live.invalidate(liveChallengesProvider)));
   // Populate notifier from live DB data as soon as it loads -- this member's
   // rows only (P0-FL-59f): a list invalidated while the change of account is
   // still unflushed is AsyncData of the last member's.

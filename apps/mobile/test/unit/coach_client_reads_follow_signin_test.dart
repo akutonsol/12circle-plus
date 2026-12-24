@@ -50,6 +50,17 @@ void main() {
 
   setUp(() async {
     server.reset();
+    // Mission 15 (coach–client D6): the client is each coach's own, so each
+    // can read the profile. A profile nobody can read is now the page's error
+    // state, no longer an empty client record (m15_former_client_roster_and_
+    // page_test); every answer awaited here is a real one.
+    server
+      ..seed('user_profiles', memberA, [
+        {'id': _client, 'first_name': 'Alma'}
+      ])
+      ..seed('user_profiles', memberB, [
+        {'id': _client, 'first_name': 'Alma'}
+      ]);
     setFailureSink((_) {});
     await signInAs(memberA);
     c = ProviderContainer(overrides: [

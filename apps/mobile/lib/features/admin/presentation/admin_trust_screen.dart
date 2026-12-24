@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid;
 
 import '../domain/admin_metrics.dart';
 import '../domain/admin_provider.dart';
@@ -374,11 +376,14 @@ class _IncidentRow extends ConsumerWidget {
             ),
           ),
           if (canUpdate && !resolved && incident.id != null)
-            SizedBox(
-              height: AdminDims.sizeControl, // 44px, RESPONSIVE.md
+            ConstrainedBox(
+              // M24 · M17-ENG5: at least 44px (RESPONSIVE.md) and taller when large text
+              // needs it; a fixed 44 cut the label off. shrinkWrap keeps it 44 at 1x.
+              constraints: const BoxConstraints(minHeight: AdminDims.sizeControl),
               child: TextButton(
                 onPressed: () => _confirm(context, ref),
                 style: TextButton.styleFrom(
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   foregroundColor: AdminColors.colorBrandAccent,
                   minimumSize:
                       const Size(AdminDims.sizeControl, AdminDims.sizeControl),
@@ -396,10 +401,20 @@ class _IncidentRow extends ConsumerWidget {
   }
 
   Future<void> _confirm(BuildContext context, WidgetRef ref) async {
+    // M25 · I4A-04 (M19 SA-7 (b)): taken before the first wait. [ref] is this
+    // widget's; refreshing the incidents through it after the operator left threw, and
+    // an applied write was recorded as refused.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final owner = signedInUid();
     final controller = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      // M24 · H-14r: the note's controller goes with the dialog, once its field has
+      // finished animating out (AdminDialogControllers, M23 · H-14).
+      builder: (ctx) => AdminDialogControllers(controllers: [controller], child: AlertDialog(
+        // M24 · M17-ENG5: scrolls when it does not fit (a short phone, large text)
+        // instead of overflowing; unchanged when it fits (P0-FL-58, UX-6).
+        scrollable: true,
         backgroundColor: AdminColors.colorBgSurface,
         title: const Text('Record a resolution',
             style: TextStyle(
@@ -439,22 +454,29 @@ class _IncidentRow extends ConsumerWidget {
             child: const Text('Cancel',
                 style: TextStyle(color: AdminColors.colorTextMuted)),
           ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Record',
-                style: TextStyle(
-                    color: AdminColors.colorBrandAccent,
-                    fontWeight: FontWeight.w700)),
+          // M23 · H-14: disabled while the note is blank, as the moderation dialog's
+          // Hide is: an empty Record used to close the dialog and do nothing.
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: controller,
+            builder: (_, note, __) => TextButton(
+              onPressed: note.text.trim().isEmpty
+                  ? null
+                  : () => Navigator.of(ctx).pop(true),
+              child: const Text('Record',
+                  style: TextStyle(
+                      color: AdminColors.colorBrandAccent,
+                      fontWeight: FontWeight.w700)),
+            ),
           ),
         ],
-      ),
+      )),
     );
     if (ok != true) return;
+    // Read now; AdminDialogControllers disposes it once the field has gone.
     final text = controller.text.trim();
     if (text.isEmpty) return;
     try {
       await ref.read(adminTrustServiceProvider).resolveIncident(incident.id!, text);
-      ref.invalidate(adminIncidentsProvider);
     } catch (e, st) {
       // THE FAILURE IS SHOWN, AND THE DETAIL GOES TO THE SINK. The governed path
       // re-checks the capability itself and raises 42501; swallowing that into a silent
@@ -476,7 +498,14 @@ class _IncidentRow extends ConsumerWidget {
               style: TextStyle(color: AdminColors.colorStatusDangerText)),
         ));
       }
+      return;
     }
+    // Applied: the incidents are read again for the account that acted, open
+    // screen or not. An account change disposes this container and its tree.
+    // M25 · FIX5: back as the same account (A -> B -> A), its generation's
+    // container now.
+    refreshForAccount(
+        container, owner, (c) => c.invalidate(adminIncidentsProvider));
   }
 }
 
@@ -489,7 +518,9 @@ class _EventRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final when = event.occurredAt?.toIso8601String().replaceFirst('T', ' ');
+    // M18 · AW-11: the operator's own calendar and clock, not UTC's.
+    final when =
+        event.occurredAt?.toLocal().toIso8601String().replaceFirst('T', ' ');
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: AdminDims.space3),
       child: Column(
@@ -604,11 +635,14 @@ class _GuardianDisableAction extends ConsumerWidget {
           'approved matrix grants to the Trust lead alone.'),
       allowed: () => Align(
         alignment: Alignment.centerLeft,
-        child: SizedBox(
-          height: AdminDims.sizeControl, // 44px, RESPONSIVE.md
+        child: ConstrainedBox(
+          // M24 · M17-ENG5: at least 44px (RESPONSIVE.md) and taller when large text
+          // needs it; a fixed 44 cut the label off. shrinkWrap keeps it 44 at 1x.
+          constraints: const BoxConstraints(minHeight: AdminDims.sizeControl),
           child: TextButton(
             onPressed: () => _confirm(context, ref),
             style: TextButton.styleFrom(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               foregroundColor: AdminColors.colorStatusDangerText,
               minimumSize: const Size(AdminDims.sizeControl, AdminDims.sizeControl),
             ),
@@ -624,10 +658,19 @@ class _GuardianDisableAction extends ConsumerWidget {
   }
 
   Future<void> _confirm(BuildContext context, WidgetRef ref) async {
+    // M25 · I4A-04 (M19 SA-7 (b)): taken before the first wait. [ref] is this
+    // widget's; refreshing the Guardian state through it after the operator left threw, and
+    // an applied write was recorded as refused.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final owner = signedInUid();
     final reason = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      // M24 · H-14r: the reason's controller goes with the dialog (M23 · H-14).
+      builder: (ctx) => AdminDialogControllers(controllers: [reason], child: AlertDialog(
+        // M24 · M17-ENG5: scrolls when it does not fit (a short phone, large text)
+        // instead of overflowing; unchanged when it fits (P0-FL-58, UX-6).
+        scrollable: true,
         backgroundColor: AdminColors.colorBgSurface,
         title: const Text('Disable the AI Guardian?',
             style: TextStyle(
@@ -681,10 +724,11 @@ class _GuardianDisableAction extends ConsumerWidget {
                     fontWeight: FontWeight.w700)),
           ),
         ],
-      ),
+      )),
     );
     if (ok != true) return;
 
+    // Read now; AdminDialogControllers disposes it once the field has gone.
     final text = reason.text.trim();
     // 169 refuses a blank reason with 22023. Catching it here is not a duplicated rule but
     // a kinder one: the operator is told what is missing instead of being handed a
@@ -703,8 +747,6 @@ class _GuardianDisableAction extends ConsumerWidget {
 
     try {
       await ref.read(adminTrustServiceProvider).disableGuardian(text);
-      // READ THE STATE BACK; never assert it. See the class note on the A11 treatment.
-      ref.invalidate(adminGuardianStateProvider);
     } catch (e, st) {
       // The reason text is NOT put in the error payload — it is operator prose about a
       // safety incident, and an error sink is not a quieter place to copy it to.
@@ -718,6 +760,14 @@ class _GuardianDisableAction extends ConsumerWidget {
               style: TextStyle(color: AdminColors.colorStatusDangerText)),
         ));
       }
+      return;
     }
+    // READ THE STATE BACK; never assert it. See the class note on the A11 treatment.
+    // Applied: the state is read again for the account that acted, open
+    // screen or not. An account change disposes this container and its tree.
+    // M25 · FIX5: back as the same account (A -> B -> A), its generation's
+    // container now.
+    refreshForAccount(
+        container, owner, (c) => c.invalidate(adminGuardianStateProvider));
   }
 }

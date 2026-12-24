@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../../core/identity/landed_writes.dart';
 import '../../../../core/observability/app_failure.dart';
 import '../../../workout/presentation/widgets/section_load_failure.dart';
 
@@ -49,6 +50,11 @@ class _PodsScreenState extends State<PodsScreen> {
   /// while the app is hidden.
   StreamSubscription<AuthState>? _authSub;
 
+  /// M27 · D-02: a join made by another copy of this screen is read again
+  /// when it lands (that copy may be gone: closed, or an account switch
+  /// A -> B -> A). [_load]'s `again`: a read still on its way may predate it.
+  late final StreamSubscription<void> _landed;
+
   @override
   void initState() {
     super.initState();
@@ -57,11 +63,15 @@ class _PodsScreenState extends State<PodsScreen> {
         onError: (Object e, StackTrace st) =>
             reportError('PodsScreen.onAuthStateChange', e, st));
     _load();
+    _landed = onLanded(LandedData.pods, () {
+      if (mounted) _load(again: true);
+    }, self: this);
   }
 
   @override
   void dispose() {
     _authSub?.cancel();
+    _landed.cancel();
     super.dispose();
   }
 
@@ -144,6 +154,12 @@ class _PodsScreenState extends State<PodsScreen> {
     } catch (e, st) {
       reportError('PodsScreen.joinPod', e, st);
       error = e;
+    }
+    // M27 · D-02: read again below after a join or "already a member"; so
+    // do the other copies.
+    if (error == null ||
+        (error is PostgrestException && error.code == '23505')) {
+      sayLanded(LandedData.pods, owner, from: this);
     }
     if (!mounted) return;
     if (epoch != _epoch || !_still(owner)) return _accountChanged();
@@ -280,34 +296,61 @@ class _PodCard extends StatelessWidget {
         color: _card, borderRadius: BorderRadius.circular(16),
         border: Border.all(color: isJoined ? _tert.withValues(alpha: 0.4) : _brd)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Container(
-            width: 44, height: 44,
-            decoration: BoxDecoration(
-              color: _brand.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(12)),
-            child: const Icon(Icons.group_rounded, color: _brand, size: 24)),
-          const SizedBox(width: 12),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(pod['name'] as String? ?? 'Accountability Pod',
-              style: const TextStyle(color: _wht, fontSize: 15, fontWeight: FontWeight.w700)),
-            Text('Led by $coachName', style: const TextStyle(color: _mut, fontSize: 12)),
-          ])),
-          if (isJoined)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: _tert.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(8)),
-              child: const Text('Joined', style: TextStyle(color: _tert, fontSize: 11, fontWeight: FontWeight.w600))),
-        ]),
+        // UX-64: 'Joined' takes at most 40% of the row (it overflowed at 3x on
+        // 320 dp), as a plan card's 'Current' does (UX-61).
+        LayoutBuilder(
+            builder: (context, row) => Row(children: [
+                  Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                          color: _brand.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(12)),
+                      child: const Icon(Icons.group_rounded,
+                          color: _brand, size: 24)),
+                  const SizedBox(width: 12),
+                  Expanded(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                        Text(pod['name'] as String? ?? 'Accountability Pod',
+                            style: const TextStyle(
+                                color: _wht,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700)),
+                        Text('Led by $coachName',
+                            style: const TextStyle(color: _mut, fontSize: 12)),
+                      ])),
+                  if (isJoined)
+                    ConstrainedBox(
+                        constraints:
+                            BoxConstraints(maxWidth: row.maxWidth * 0.4),
+                        child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                                color: _tert.withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(8)),
+                            child: const Text('Joined',
+                                style: TextStyle(
+                                    color: _tert,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600)))),
+                ])),
         const SizedBox(height: 12),
         Text(pod['description'] as String? ?? 'Daily accountability and support group',
           style: const TextStyle(color: _mut, fontSize: 13)),
         const SizedBox(height: 12),
+        // Mission 16 · COM-8: the two tags wrap onto a second line rather than
+        // pushing Join off a narrow card (it overflowed).
         Row(children: [
-          _Tag(Icons.people_rounded, '$members/$maxMembers members'),
-          const SizedBox(width: 8),
-          _Tag(Icons.schedule_rounded, pod['meeting_frequency'] as String? ?? 'Daily check-ins'),
-          const Spacer(),
+          Expanded(
+            child: Wrap(spacing: 8, runSpacing: 6, children: [
+              _Tag(Icons.people_rounded, '$members/$maxMembers members'),
+              _Tag(Icons.schedule_rounded, pod['meeting_frequency'] as String? ?? 'Daily check-ins'),
+            ]),
+          ),
+          if (onJoin != null) const SizedBox(width: 8),
           if (onJoin != null)
             ElevatedButton(
               onPressed: busy ? null : onJoin,
@@ -331,10 +374,10 @@ class _Tag extends StatelessWidget {
   final String label;
   const _Tag(this.icon, this.label);
   @override
-  Widget build(BuildContext context) => Row(children: [
+  Widget build(BuildContext context) => Row(mainAxisSize: MainAxisSize.min, children: [
     Icon(icon, color: _mut, size: 13),
     const SizedBox(width: 4),
-    Text(label, style: const TextStyle(color: _mut, fontSize: 11)),
+    Flexible(child: Text(label, style: const TextStyle(color: _mut, fontSize: 11))),
   ]);
 }
 

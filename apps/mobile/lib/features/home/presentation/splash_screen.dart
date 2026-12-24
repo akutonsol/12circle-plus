@@ -109,7 +109,12 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
 
         // ── Content ──
         SafeArea(
-          child: Padding(
+          // M17 · UX-34: scrolls when the content is taller than the screen
+          // (large text); laid out as before, with its Spacer, when it fits.
+          child: LayoutBuilder(builder: (context, box) => SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: box.maxHeight),
+              child: IntrinsicHeight(child: Padding(
             padding: const EdgeInsets.fromLTRB(30, 14, 30, 34),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               // brand: spinning rings + 12 logo
@@ -155,7 +160,9 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                 ])),
               ))),
             ]),
-          ),
+          )),
+            ),
+          )),
         ),
 
         // ── Periodic diagonal light sweep ──
@@ -222,16 +229,21 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
       return GestureDetector(
         onTap: onTap,
         child: Container(
-          height: 56, width: double.infinity,
+          // M17 · UX-34: at least 56 dp, taller when the label wraps.
+          constraints: const BoxConstraints(minHeight: 56), width: double.infinity,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(18),
             gradient: const LinearGradient(colors: [_purpleLight, _purple],
               begin: Alignment.topLeft, end: Alignment.bottomRight),
             boxShadow: [BoxShadow(color: const Color(0xFFD36BFF).withValues(alpha: 0.3 + 0.4 * glow),
               blurRadius: 30 + 16 * glow, offset: const Offset(0, 12))]),
-          child: ClipRRect(borderRadius: BorderRadius.circular(18), child: Stack(children: [
-            const Center(child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Text('Get Started', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800)),
+          // The Stack centres the label and is as tall as it (a Center would
+          // fill all the height the button may take).
+          child: ClipRRect(borderRadius: BorderRadius.circular(18), child: Stack(alignment: Alignment.center, children: [
+            const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Flexible(child: Text('Get Started', textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800))),
               SizedBox(width: 9),
               Icon(Icons.arrow_forward_rounded, color: Colors.white, size: 20),
             ])),

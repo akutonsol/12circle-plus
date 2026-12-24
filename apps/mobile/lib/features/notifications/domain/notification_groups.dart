@@ -64,8 +64,11 @@ enum NotificationGroup {
 NotificationGroup groupFor(DateTime createdAt, {DateTime? now}) {
   final n = (now ?? DateTime.now()).toLocal();
   final c = createdAt.toLocal();
-  final today = DateTime(n.year, n.month, n.day);
-  final d = DateTime(c.year, c.month, c.day);
+  // M18 · SA-2: calendar days, counted on UTC dates. Between two LOCAL
+  // midnights `inDays` is 0 the day after the clocks go forward (23 hours),
+  // which listed yesterday under "Today" (the BK-6 class).
+  final today = DateTime.utc(n.year, n.month, n.day);
+  final d = DateTime.utc(c.year, c.month, c.day);
   final days = today.difference(d).inDays;
   if (days <= 0) return NotificationGroup.today;
   if (days < 7) return NotificationGroup.earlierThisWeek;

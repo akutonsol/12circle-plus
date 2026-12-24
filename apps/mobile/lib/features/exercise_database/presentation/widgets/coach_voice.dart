@@ -17,6 +17,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show AuthState, Supabase;
 import '../../../../core/observability/app_failure.dart';
+import '../../../../core/utils/count_label.dart';
 import '../../../../core/observability/network_failure.dart';
 import '../../../workout/presentation/widgets/section_load_failure.dart';
 import '../../data/custom_exercise_service.dart';
@@ -72,9 +73,15 @@ const _bars = [0.3, 0.6, 0.9, 0.5, 0.8, 1.0, 0.4, 0.7, 0.55, 0.85, 0.35, 0.65,
 class CoachVoiceRecorder extends StatefulWidget {
   final String exerciseId;
   final DateTime? Function() resolveExpiry;
+  /// Called once the note is saved while its coach is still signed in,
+  /// mounted or not: the caller says it landed (M27 · D-02, REVIEW_B3b F7).
   final VoidCallback onRecorded;
+  /// M24 · PS-I4-05 (b) · the voice note the overlay names now, if any: once a
+  /// new one is saved over it, its recording is removed (`setCoachVoice`).
+  final String? replaces;
   const CoachVoiceRecorder({super.key,
-    required this.exerciseId, required this.resolveExpiry, required this.onRecorded});
+    required this.exerciseId, required this.resolveExpiry, required this.onRecorded,
+    this.replaces});
   @override
   State<CoachVoiceRecorder> createState() => _CoachVoiceRecorderState();
 }
@@ -271,7 +278,7 @@ class _CoachVoiceRecorderState extends State<CoachVoiceRecorder> {
       } else {
         final saved = await _svc.setCoachVoice(
             widget.exerciseId, url, durationMs, widget.resolveExpiry(),
-            expectedUid: owner);
+            expectedUid: owner, replaces: widget.replaces);
         if (_signedInUid != owner) return;
         if (saved) {
           // The bar only goes back to rest: said once, to assistive tech.
@@ -280,8 +287,12 @@ class _CoachVoiceRecorderState extends State<CoachVoiceRecorder> {
                 View.of(context), 'Voice note sent', Directionality.of(context)));
           }
           widget.onRecorded();
-        } else if (!_saidOffline(_svc.lastError)) {
-          _say(voiceUploadFailedMessage);
+        } else {
+          if (!_saidOffline(_svc.lastError)) _say(voiceUploadFailedMessage);
+          // M24 · PS-I4-05 (a) · uploaded, and no row names it: removed.
+          // (Recorded if it cannot be.) X2b: only when the save is known not
+          // to have written it; otherwise the row may name it, and it is kept.
+          await _svc.discardUnsavedCoachVoice(url, expectedUid: owner);
         }
       }
     } catch (e, st) {
@@ -557,7 +568,7 @@ class _CoachVoicePlayerState extends State<CoachVoicePlayer> {
       enabled: !_busy,
       liveRegion: _used,
       label: '$name: ${_playing ? 'pause' : 'play'}'
-          '${_total == Duration.zero ? '' : ', ${_total.inSeconds} seconds'}',
+          '${_total == Duration.zero ? '' : ', ${countLabel(_total.inSeconds, 'second')}'}',
       value: _playing ? 'Playing' : _busy ? 'Loading' : _paused ? 'Paused' : null,
       onTap: _busy ? null : _toggle,
       excludeSemantics: true,

@@ -11,7 +11,10 @@ import '../../features/coach/domain/coach_ecosystem_provider.dart'
         myAssignedProgramProvider,
         myHabitsProvider,
         myNutritionPlanProvider,
+        sentInvitesProvider,
         todaysWorkoutProvider;
+import '../../features/dashboard/domain/coach_triage_provider.dart'
+    show coachTriageSignalsProvider;
 import '../../features/coach/domain/coach_provider.dart'
     show
         assignedCoachProvider,
@@ -25,6 +28,7 @@ import '../../features/nutrition/domain/nutrition_provider.dart'
     show nutritionGoalsProvider;
 import '../../features/workout/domain/workout_provider.dart' show assignedWorkoutsProvider;
 import '../identity/account_scope.dart' show isMixedSession, signedInUid;
+import '../observability/app_failure.dart';
 import 'browser_push.dart';
 
 /// Re-reads what a new notification says has changed.
@@ -55,6 +59,9 @@ void refreshForNotification(
       invalidate(liveHabitNotifierProvider);
     case 'weekly_checkins':
       invalidate(coachSubmittedCheckinsProvider);
+      // Mission 15 (check-ins, round 2): and "Needs you today", which names
+      // the clients waiting for a review.
+      invalidate(coachTriageSignalsProvider);
     case 'checkin':
       invalidate(checkinHistoryProvider);
     // `request_approved` / `request_declined` go only to the client, from
@@ -69,6 +76,13 @@ void refreshForNotification(
     case 'request_declined':
       invalidate(pendingCoachProvider);
       invalidate(clientRelationshipProvider);
+    // Mission 15 (coach–client D4): accept_coach_invite (218) tells both
+    // parties. The coach's SENT INVITES then reads "Accepted", not the
+    // "Pending" it kept until a restart; the coach's roster already follows
+    // coach_client_relationships live. The invitee redeemed in the app, which
+    // re-reads their coach as it does so.
+    case 'invite_accepted':
+      invalidate(sentInvitesProvider);
   }
 }
 
@@ -80,6 +94,23 @@ void refreshForNotification(
 /// Notifications screen shows (`fetchNotifications`' default).
 const kNotificationPage = 50;
 
+/// M23 · D-11 · what the watcher has seen, for one account: the ids it has
+/// acted on (or primed with), and whether its first read has primed them.
+///
+/// Kept in the account's provider container (one per account generation,
+/// `AccountScope`), not in the watcher's State. AppShell mounts the watcher,
+/// and `/payment-success` and `/intake` are outside the shell: coming back
+/// mounted a new watcher, which primed again and took whatever had arrived
+/// meanwhile for history, so nothing it said had changed was re-read.
+class _SeenNotifications {
+  String? uid;
+  final ids = <String>{};
+  bool primed = false;
+}
+
+final _seenNotificationsProvider =
+    Provider<_SeenNotifications>((ref) => _SeenNotifications());
+
 class NotificationWatcher extends ConsumerStatefulWidget {
   final Widget child;
   const NotificationWatcher({super.key, required this.child});
@@ -89,8 +120,16 @@ class NotificationWatcher extends ConsumerStatefulWidget {
 }
 
 class _NotificationWatcherState extends ConsumerState<NotificationWatcher> {
-  final Set<String> _seen = {};
-  bool _primed = false;
+  /// The signed-in account's ([_SeenNotifications]): it outlives this State.
+  late final _SeenNotifications _seen = ref.read(_seenNotificationsProvider);
+
+  /// The account's first read has primed [_seen]: what is not in it is new.
+  bool get _primed => _seen.primed;
+
+  /// This watcher has read the notifications once. Until then, what is new to
+  /// the account arrived while no watcher was mounted: it is re-read for, but
+  /// raises no browser notification (D-11).
+  bool _caughtUp = false;
   StreamSubscription? _sub;
   StreamSubscription<AuthState>? _auth;
   String? _uid;
@@ -124,8 +163,15 @@ class _NotificationWatcherState extends ConsumerState<NotificationWatcher> {
     _retryDelay = _firstRetry;
     _sub?.cancel();
     _sub = null;
-    _seen.clear();
-    _primed = false;
+    _caughtUp = false;
+    // Another account (or nobody): what the last one saw is not this one's.
+    // The same account, in a new watcher, keeps it (D-11).
+    if (_seen.uid != uid) {
+      _seen
+        ..uid = uid
+        ..ids.clear()
+        ..primed = false;
+    }
     if (uid != null) _listen(uid);
   }
 
@@ -146,11 +192,11 @@ class _NotificationWatcherState extends ConsumerState<NotificationWatcher> {
         _retryDelay = _firstRetry;
         for (final r in rows) {
           final id = r['id']?.toString();
-          if (id == null || _seen.contains(id)) continue;
-          _seen.add(id);
+          if (id == null || _seen.ids.contains(id)) continue;
+          _seen.ids.add(id);
           if (_primed) {
             refreshForNotification(r['type'] as String?, ref.invalidate);
-            if (r['read'] == false) {
+            if (_caughtUp && r['read'] == false) {
               showBrowserNotification(
                 r['title'] as String? ?? '12 Circle',
                 r['body'] as String? ?? '',
@@ -158,9 +204,17 @@ class _NotificationWatcherState extends ConsumerState<NotificationWatcher> {
             }
           }
         }
-        _primed = true;
-      }, onError: (_) {}, onDone: () => _listenAgainLater(uid));
-    } catch (_) {}
+        _seen.primed = true;
+        _caughtUp = true;
+        // M18 · MC-6: a failing read or channel was dropped without a trace
+        // (the notifications list's stream records it). Recorded; listening
+        // again is unchanged (onDone).
+      }, onError: (Object e, StackTrace st) =>
+          reportError('NotificationWatcher.stream', e, st),
+          onDone: () => _listenAgainLater(uid));
+    } catch (e, st) {
+      reportError('NotificationWatcher.stream', e, st);
+    }
   }
 
   /// The stream ends for good when one of its reads fails — supabase's stream
@@ -168,7 +222,7 @@ class _NotificationWatcherState extends ConsumerState<NotificationWatcher> {
   /// reconnect — and `uid == _uid` kept [_subscribe] from ever opening another.
   /// One offline moment left this tab with no notifications and none of the
   /// refreshes above until it was reloaded. Listen again, backing off while it
-  /// keeps failing. [_seen] and [_primed] are kept, so whatever arrived while
+  /// keeps failing. [_seen] and [_caughtUp] are kept, so whatever arrived while
   /// it was down is new and is acted on.
   void _listenAgainLater(String uid) {
     if (!mounted || _uid != uid) return;

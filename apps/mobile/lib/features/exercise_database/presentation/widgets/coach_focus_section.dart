@@ -8,12 +8,15 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show AuthState, Supabase;
+import '../../../../core/identity/landed_writes.dart';
 import '../../../../core/observability/app_failure.dart';
+import '../../../../core/utils/finite_number.dart';
 import '../../data/custom_exercise_service.dart';
 import '../../../auth/domain/auth_provider.dart';
 import '../../../payments/presentation/paywall_gate.dart' show confirmedRoleRead;
 import '../../../workout/presentation/widgets/section_load_failure.dart';
 import '../../../workout/presentation/widgets/youtube_embed.dart';
+import '../../../admin/presentation/admin_chrome.dart' show AdminDialogControllers;
 import 'coach_voice.dart';
 
 const _panel  = Color(0xFF141019);
@@ -201,8 +204,29 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
 
   final _signIns = _SignIns();
 
+  /// M27 · D-02: another copy's coaching for this exercise landed (saved, its
+  /// voice note recorded or removed): read it again.
+  late final StreamSubscription<void> _landed;
+
+  /// M27 · D-02: each open editor's listener for cue packs another copy saved;
+  /// cancelled with its sheet, or here when the section goes first.
+  final _packListeners = <StreamSubscription<void>>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _landed = onLanded(LandedData.coachFocus, () {
+      if (mounted) _load();
+    }, self: this);
+  }
+
   @override
   void dispose() {
+    _landed.cancel();
+    for (final l in _packListeners) {
+      l.cancel();
+    }
+    _packListeners.clear();
     _signIns.dispose();
     super.dispose();
   }
@@ -385,7 +409,10 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
           const SizedBox(height: 12),
           CoachVoicePlayer(
             url: m['voice_url'].toString(),
-            durationMs: (m['voice_duration_ms'] as num?)?.toInt(),
+            // M26 · W1 · M26-TRI-01: not `as num?` (a string threw in build).
+            durationMs: finiteNumberOrNull(
+                    m['voice_duration_ms'], 'coach_exercise_media.voice_duration_ms')
+                ?.toInt(),
             coachName: editable ? null : coachName),
         ],
         if (focus.isNotEmpty) ...[
@@ -451,8 +478,37 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
     var packs = const <Map<String, dynamic>>[];
     Object? packsError;
     var packsRetrying = false;
-    Future<void> loadPacks() => read(_svc.getCoachingPacks,
-        (p) { packs = p; packsError = null; }, (e) => packsError = e);
+    // M27 · D-02: numbers each read of the packs; only the newest is applied
+    // (one another copy's pack save started can overlap the editor's own).
+    var packsReads = 0;
+    // M27 · REVIEW_B3 F2: the newest read of the packs; a caller goes on once
+    // it has settled, not when its own read (superseded, not applied) has.
+    Future<void>? packsOut;
+    Future<void> loadPacks() async {
+      final n = ++packsReads;
+      var out = packsOut = read(_svc.getCoachingPacks, (p) {
+        if (n != packsReads) return;
+        packs = p; packsError = null;
+      }, (e) { if (n == packsReads) packsError = e; });
+      while (true) {
+        await out;
+        if (identical(out, packsOut)) return;
+        out = packsOut!;
+      }
+    }
+    // M27 · D-02: draws the open sheet again (set once it is built).
+    void Function()? redrawSheet;
+    // M27 · D-02: a cue pack saved by another copy's editor is read again
+    // (from before the first read: one landing during it is not missed).
+    final packsLanded = onLanded(LandedData.coachPacks, () async {
+      await loadPacks();
+      redrawSheet?.call();
+    }, self: signIns);
+    _packListeners.add(packsLanded);
+    void stopPacks() {
+      _packListeners.remove(packsLanded);
+      packsLanded.cancel();
+    }
     await loadPacks();
     // P0-FL-53a · a failed re-read of the overlay inside the sheet (after a
     // voice note was cleared or recorded) is said in place of the voice note
@@ -473,7 +529,13 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
     String? voiceClearError;
     var expiry = 'never';
     var saving = false;
-    if (!mounted || !mine()) return signIns.dispose();
+    if (!mounted || !mine()) {
+      // M25 · W45b · A4 (REVIEW_W4 F4): the sheet that disposes them is not
+      // built on this path, and none of them is attached to a field yet.
+      for (final c in [focusCtl, noteCtl, videoCtl, packNameCtl]) { c.dispose(); }
+      stopPacks();
+      return signIns.dispose();
+    }
     DateTime? expiryDate() => switch (expiry) {
       'today' => DateTime.now().add(const Duration(hours: 18)),
       'week' => DateTime.now().add(const Duration(days: 7)),
@@ -483,7 +545,13 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
       context: context, isScrollControlled: true, backgroundColor: _panel,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       // The sheet and the pack-name dialog over it go with their coach, silently.
-      builder: (ctx) => _OwnedRoute(owner: owner, child: StatefulBuilder(builder: (ctx, setSheet) {
+      // M25 · I4A-10: the sheet's controllers (the pack name too, kept across
+      // its dialogs) are disposed with the sheet's own subtree, after its
+      // closing animation (H-14's helper); they leaked with every opening.
+      builder: (ctx) => AdminDialogControllers(
+          controllers: [focusCtl, noteCtl, videoCtl, packNameCtl],
+          child: _OwnedRoute(owner: owner, child: StatefulBuilder(builder: (ctx, setSheet) {
+        redrawSheet = () { if (ctx.mounted) setSheet(() {}); };
         Future<void> saveAsPack() async {
           if (savingPack) return;
           final nameCtl = packNameCtl;
@@ -505,6 +573,9 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
           if (name != null && name.isNotEmpty && cues.isNotEmpty) {
             setSheet(() { savingPack = true; packSaveError = null; });
             final ok = await _svc.createCoachingPack(name, cues, expectedUid: owner);
+            // M27 · D-02: every other open editor lists it; this one reads its
+            // packs again below.
+            if (ok) sayLanded(LandedData.coachPacks, owner, from: signIns);
             if (!mine()) return;
             if (!ok) {
               savingPack = false;
@@ -512,7 +583,9 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
               if (ctx.mounted) setSheet(() {});
               return;
             }
-            packNameCtl.clear();
+            // M25 · FIX4 · M25-A11Y-05: the sheet may have been closed during
+            // the save, and its controllers with it (I4A-10).
+            if (ctx.mounted) packNameCtl.clear();
             await loadPacks();
             savingPack = false;
             if (ctx.mounted) setSheet(() {});
@@ -646,13 +719,20 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
                 child: Row(children: [
                   Expanded(child: CoachVoicePlayer(
                     url: sheetOverlay!['voice_url'].toString(),
-                    durationMs: (sheetOverlay?['voice_duration_ms'] as num?)?.toInt())),
+                    durationMs: finiteNumberOrNull(sheetOverlay?['voice_duration_ms'],
+                            'coach_exercise_media.voice_duration_ms')
+                        ?.toInt())),
                   IconButton(tooltip: 'Remove your voice note',
                     icon: const Icon(Icons.delete_outline_rounded, color: _muted, size: 20),
                     onPressed: () async {
                       voiceClearError = null;
                       final cleared = await _svc.clearCoachVoice(widget.exerciseId,
                           expectedUid: owner);
+                      // M27 · D-02: other copies read it again; this section
+                      // does below. REVIEW_B3 F3: whatever the answer, as this
+                      // section does (a removal whose answer was lost may have
+                      // cleared the row).
+                      sayLanded(LandedData.coachFocus, owner, from: this);
                       if (!mine()) return _forget(owner);
                       if (!cleared) {
                         voiceClearError = couldntMessage('remove your voice note', _svc.lastError);
@@ -683,10 +763,16 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
             ConstrainedBox(constraints: const BoxConstraints(minHeight: 44), child: CoachVoiceRecorder(
               exerciseId: widget.exerciseId,
               resolveExpiry: expiryDate,
+              // M24 · PS-I4-05 (b) · the note a new one replaces.
+              replaces: sheetOverlay?['voice_url']?.toString(),
               onRecorded: () async {
                 // P0-FL-53a r3 · a new note replaces the one that couldn't be
                 // removed, so that message no longer describes what is there.
                 voiceClearError = null;
+                // M27 · D-02 (#267, CoachVoiceRecorder._stop): called once the
+                // note is saved, mounted or not; other copies read it again,
+                // this section does below.
+                sayLanded(LandedData.coachFocus, owner, from: this);
                 await rereadSheet();
                 if (!mine()) return _forget(owner);
                 _load(); if (ctx.mounted) setSheet(() {});
@@ -708,6 +794,9 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
                     focus: focus,
                     videoRef: videoCtl.text.trim().isEmpty ? null : videoCtl.text.trim(),
                     expectedUid: owner);
+                // M27 · D-02: other copies read it again; this section does
+                // below.
+                if (ok) sayLanded(LandedData.coachFocus, owner, from: this);
                 if (!mine()) return _forget(owner);
                 if (!ok) {
                   // Keep the sheet and what was typed; say it (recorded).
@@ -723,7 +812,10 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
                   style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)))),
           ]),
         ));
-      })),
-    ).whenComplete(signIns.dispose);
+      }))),
+    ).whenComplete(() {
+      stopPacks();
+      signIns.dispose();
+    });
   }
 }

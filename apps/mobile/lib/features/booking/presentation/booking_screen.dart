@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/data/row_id.dart';
+import '../../../core/identity/landed_writes.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
 import '../../scoring/data/score_engine.dart';
+import '../../../core/utils/count_label.dart';
 
 /// Whether a failed booking failed because the slot is no longer free: the
 /// database refuses a slot that already holds a live call with 23505 (the
@@ -70,6 +72,11 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
   int _loadSeq = 0;
   StreamSubscription<AuthState>? _authSub;
 
+  /// M27 · D-02: a booking or cancel made by another copy of this screen is
+  /// read again when it lands (that copy may be gone: closed, or an account
+  /// switch A -> B -> A).
+  late final StreamSubscription<void> _landed;
+
   /// The open "Cancel session?" dialog; it goes with the member it asks.
   BuildContext? _confirmCtx;
 
@@ -82,11 +89,13 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
     _authSub = _db.auth.onAuthStateChange.listen((_) => _followAccount(),
         onError: (Object e, StackTrace s) =>
             reportError('BookingScreen.onAuthStateChange', e, s));
+    _landed = onLanded(LandedData.booking, () { if (mounted) _load(); }, self: this);
   }
 
   @override
   void dispose() {
     _authSub?.cancel();
+    _landed.cancel();
     super.dispose();
   }
 
@@ -287,7 +296,11 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
     setState(() {
       _slots  = List<Map<String, dynamic>>.from(slotsData as List);
       _booked = List<Map<String, dynamic>>.from(bookedData as List);
-      _state  = _slots.isEmpty ? _BookingState.noSlots : _BookingState.ready;
+      // M18 BK-2: "No Slots" is an answer about the coach's availability. A
+      // member's own booked call is not part of it, and is shown (with its
+      // Cancel) by the ready state, which also says "0 open" itself.
+      _state  = _slots.isEmpty && _booked.isEmpty
+          ? _BookingState.noSlots : _BookingState.ready;
     });
   }
 
@@ -392,6 +405,8 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
       if ((rows as List).isEmpty) {
         reportError('BookingScreen._cancelBooking',
             StateError('coaching_calls update matched no row'));
+        // M27 · D-02: other copies read again; this one does below.
+        sayLanded(LandedData.booking, owner, from: this);
         if (!mounted || !_stillOwner(owner, 'cancel session')) return;
         setState(() => _cancelling.remove(id));
         messenger.showSnackBar(_failureSnack(
@@ -408,6 +423,9 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
           _failureSnack("Couldn't cancel this session — ${_nextStep(e)}"));
       return;
     }
+    // M27 · D-02: the cancel is saved; other copies read again. This one
+    // does at the end (or, after a switch, by following the account).
+    sayLanded(LandedData.booking, owner, from: this);
     // Best-effort, and reported: the cancel above is saved, and a failed
     // notification thrown from here read as a failed cancel (N3).
     if (!_stillOwner(owner, 'cancel notification')) return;
@@ -457,6 +475,8 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
       });
     } catch (e, st) {
       if (slotWasTaken(e)) {
+        // M27 · D-02: other copies read again; this one does below.
+        sayLanded(LandedData.booking, uid, from: this);
         if (!mounted || !_stillOwner(uid, 'booking')) return;
         _showSnack('That time was just taken — pick another.', Colors.redAccent);
         _load();                       // the list still offers it; show what is free
@@ -481,6 +501,10 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
     // way a filtered UPDATE can. RLS WITH CHECK and every BEFORE INSERT
     // trigger on coaching_calls (187, 195) either return the row or raise
     // (P0-FL-46, item 4).
+
+    // M27 · D-02: the booking is made; other copies read again. This one
+    // does at the end (or, after a switch, by following the account).
+    sayLanded(LandedData.booking, uid, from: this);
 
     // Notify the coach about the new booking.
     // Best-effort, and reported: the booking above is saved, and a failed
@@ -538,6 +562,8 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
               _state != _BookingState.signedOut &&
               _state != _BookingState.noCoach)
             IconButton(
+              // M17 · UX-41: an IconButton with no tooltip had no name.
+              tooltip: 'Refresh',
               icon: const Icon(Icons.refresh_rounded, color: _mut, size: 20),
               onPressed: _load),
         ]),
@@ -619,7 +645,9 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
           final c = _coaches[i];
           final selected = c['id'] == _coachId;
           final avatar = c['avatar'] as String?;
-          return GestureDetector(
+          // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+          // of several); its name stays the drawn text.
+          return MergeSemantics(child: Semantics(button: true, selected: selected, inMutuallyExclusiveGroup: true, child: GestureDetector(
             onTap: () => _selectCoach(c['id'] as String, owner),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -640,7 +668,7 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
                 const SizedBox(width: 4),
               ]),
             ),
-          );
+          )));
         },
       )),
     ]),
@@ -1017,30 +1045,47 @@ class _CoachHeader extends StatelessWidget {
       color: _card,
       borderRadius: BorderRadius.circular(16),
       border: Border.all(color: _brand.withValues(alpha: 0.25))),
-    child: Row(children: [
-      CircleAvatar(
-        radius: 24,
-        backgroundColor: _brand.withValues(alpha: 0.15),
-        backgroundImage: avatarUrl != null ? NetworkImage(avatarUrl!) : null,
-        child: avatarUrl == null
-            ? const Icon(Icons.person_rounded, color: _brand, size: 24)
-            : null),
-      const SizedBox(width: 14),
-      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(name,
-          style: const TextStyle(color: _wht, fontSize: 16, fontWeight: FontWeight.w700)),
-        const Text('Your assigned coach',
-          style: TextStyle(color: _mut, fontSize: 12)),
-      ])),
-      Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: _tert.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(8)),
-        child: const Text('Active', style: TextStyle(color: _tert, fontSize: 11,
-          fontWeight: FontWeight.w600))),
-    ]),
-  );
+        // UX-63: 'Active' takes at most 40% of the row (it overflowed at 3x on
+        // 320 dp), as a plan card's 'Current' does (UX-61); at 1x it is narrower.
+        child: LayoutBuilder(
+            builder: (context, row) => Row(children: [
+                  CircleAvatar(
+                      radius: 24,
+                      backgroundColor: _brand.withValues(alpha: 0.15),
+                      backgroundImage:
+                          avatarUrl != null ? NetworkImage(avatarUrl!) : null,
+                      child: avatarUrl == null
+                          ? const Icon(Icons.person_rounded,
+                              color: _brand, size: 24)
+                          : null),
+                  const SizedBox(width: 14),
+                  Expanded(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                        Text(name,
+                            style: const TextStyle(
+                                color: _wht,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700)),
+                        const Text('Your assigned coach',
+                            style: TextStyle(color: _mut, fontSize: 12)),
+                      ])),
+                  ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: row.maxWidth * 0.4),
+                      child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                              color: _tert.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(8)),
+                          child: const Text('Active',
+                              style: TextStyle(
+                                  color: _tert,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600)))),
+                ])),
+      );
 }
 
 // ── Booked Call Card ──────────────────────────────────────────────────────────
@@ -1168,7 +1213,7 @@ class _SlotCardState extends State<_SlotCard> {
       Text(_typeLabel(type),
         style: const TextStyle(color: _wht, fontSize: 14, fontWeight: FontWeight.w600)),
       const SizedBox(height: 2),
-      Text('$mins minutes · Video call',
+      Text('${countLabel(mins, 'minute')} · Video call',
         style: const TextStyle(color: _mut, fontSize: 12)),
     ]));
 

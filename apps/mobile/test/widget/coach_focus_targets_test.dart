@@ -111,6 +111,8 @@ void main() {
           await openEditor(tester);
           expect(seen, isEmpty, reason: seen.join('\n\n'));
           expectTextNotShrunk(tester, sheet, s);
+          // M17 · UX-51: and no text cut off by a fixed-size box.
+          expectNoTextClipped(tester, sheet);
           for (final (t, size) in [(_longPack, 12.0), ('This week', 11.0),
               ('＋ Save these as a pack', 12.0)]) {
             expect(renderedFontSize(tester, find.text(t)), closeTo(size * s, 0.01), reason: t);

@@ -1,13 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
+import '../../../core/utils/decimal_input.dart';
+import '../../../core/utils/finite_number.dart';
+import '../../../core/utils/photo_file_type.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../coach/presentation/coach_business_screen.dart';
 import 'widgets/profile_load_failed_notice.dart';
+import '../../../core/widgets/spread_wrap.dart';
+import '../../../core/utils/count_label.dart';
 
 const _bg    = Color(0xFF0E0E0F);
 const _surf  = Color(0xFF201F20);
@@ -45,7 +52,11 @@ Map<String, dynamic> buildPersonalInfoPayload({
   double? number(String v, String label) {
     final t = v.trim();
     if (t.isEmpty) return null;
-    final n = double.tryParse(t);
+    // Mission 17 (RM-1): read as every other measured value is
+    // (decimal_input.dart). A comma decimal ("72,5") is 72.5; "6a2", "1,200"
+    // and "-72" are refused, never guessed. The field no longer rewrites what
+    // is typed, so "72,5" is not turned into 725 on the way here.
+    final n = parseDecimalInput(t);
     // Never coerce unreadable input to 0 — that writes a false measurement.
     if (n == null) throw FormatException('Enter a valid number for $label.');
     return n;
@@ -165,12 +176,18 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
     _fnCtrl.text     = p['first_name'] as String? ?? '';
     _lnCtrl.text     = p['last_name']  as String? ?? '';
     _phoneCtrl.text  = p['phone']      as String? ?? '';
-    final h = (p['height_cm']      as num?)?.toDouble();
-    final w = (p['weight_kg']      as num?)?.toDouble();
-    final g = (p['weight_goal_kg'] as num?)?.toDouble();
-    if (h != null) _heightCtrl.text = h.toStringAsFixed(0);
-    if (w != null) _weightCtrl.text = w.toStringAsFixed(1);
-    if (g != null) _goalCtrl.text   = g.toStringAsFixed(1);
+    // M23 · M22-N1: NaN/±Infinity (sent as strings) threw here and the form
+    // never loaded. Read as missing: the field stays empty. Opening writes
+    // nothing; a later Save writes what the form shows, as for a null.
+    final h = finiteNumberOrNull(p['height_cm'], 'user_profiles.height_cm');
+    final w = finiteNumberOrNull(p['weight_kg'], 'user_profiles.weight_kg');
+    final g =
+        finiteNumberOrNull(p['weight_goal_kg'], 'user_profiles.weight_goal_kg');
+    // M17 · RM-4: as stored, to the two decimals the fields read. Rounded to
+    // whole cm and one decimal of kg, the next Save wrote the rounded values.
+    if (h != null) _heightCtrl.text = decimalFieldText(h);
+    if (w != null) _weightCtrl.text = decimalFieldText(w, minDecimals: 1);
+    if (g != null) _goalCtrl.text   = decimalFieldText(g, minDecimals: 1);
     _fitnessGoal      = p['fitness_goal']          as String?;
     _activityLevel    = p['activity_level']         as String?;
     _trainingDays     = (p['training_days_per_week'] as num?)?.toInt() ?? 3;
@@ -238,6 +255,9 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
     final auth = Supabase.instance.client.auth;
     final uid = auth.currentUser?.id;
     bool sameMember() => auth.currentUser?.id == uid;
+    // M19 · SA-7 (b): taken now; `ref` is refused once the member has left
+    // the screen, and the photo may be stored after that.
+    final container = ProviderScope.containerOf(context, listen: false);
     _pickingAvatar = true;
     final XFile? file;
     try {
@@ -263,6 +283,7 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
     // Null is the person cancelling: nothing changes and nothing is said.
     if (file == null || !mounted) return;
     setState(() => _loadingAvatar = true);
+    String? uploaded; // SA-7: a new photo object not linked (yet)
     try {
       if (uid == null) throw Exception('Not logged in');
       final Uint8List bytes;
@@ -275,36 +296,71 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
       }
       // Another member signed in meanwhile: never this photo on their profile.
       if (!sameMember()) throw StateError('the member changed during a pick');
-      final ext   = (file.name.contains('.') ? file.name.split('.').last : 'jpg').toLowerCase();
-      final path  = '$uid/avatar.$ext';
+      // M25 · PS-I4-17: the raw end of the name went into the key (`a.jpg#2`
+      // cut the stored URL at the #), and a .jpg went up as `image/jpg`,
+      // which is not a type. Now a name whose end is not a plain extension
+      // takes the shared photo rule (M17 · CN-7, M24 · PS-I4-02), and a known
+      // kind its real type. FIX6 · M25-FIN-01 (and W45b, REVIEW_W4 F1): any
+      // other plain extension (.bmp, .avif, .heif, .gif, …) keeps its own
+      // name and `image/<ext>`, as before, until PS-X2-F3 is decided.
+      final ext   = pickedPhotoExtKeepingPlain(file);
+      // M18 · SA-7: a new object for each photo. Uploaded over the one fixed
+      // object (`avatar.<ext>`, upsert), a photo whose link below then failed
+      // had already replaced the one the profile points at: "Couldn't update
+      // your photo", and the new photo shown everywhere, the old one gone.
+      // One not linked is removed again (below), as the chat photo send does.
+      final path  = '$uid/avatar-${DateTime.now().millisecondsSinceEpoch}.$ext';
       await Supabase.instance.client.storage
           .from('avatars')
           .uploadBinary(path, bytes,
-              fileOptions: FileOptions(contentType: 'image/$ext', upsert: true));
+              fileOptions: FileOptions(contentType: photoMimeKeepingPlain(ext)));
+      uploaded = path;
       // And again after the upload: the link below is written as whoever is
       // signed in NOW, who may not be this member any more.
       if (!sameMember()) throw StateError('the member changed during an upload');
-      // Same path is reused (upsert), so the public URL never changes — append
-      // a cache-buster so the new image actually shows instead of the cached one.
+      // A cache-buster, as before (the path is new each time since SA-7).
       final base = Supabase.instance.client.storage.from('avatars').getPublicUrl(path);
       final url = '$base?t=${DateTime.now().millisecondsSinceEpoch}';
       // P0-FL-39: the photo is changed only when the profile now points at
       // it. A 0-row update (RLS filters silently, and answers exactly like a
       // saved one unless the row is asked back) leaves the old photo stored,
       // so the old photo stays on screen and the failure is said.
-      final rows = await Supabase.instance.client
-          .from('user_profiles')
-          .update({'avatar_url': url})
-          .eq('id', uid)
-          .select('id');
-      if ((rows as List).isEmpty) {
+      final List rows;
+      try {
+        rows = await Supabase.instance.client
+            .from('user_profiles')
+            .update({'avatar_url': url})
+            .eq('id', uid)
+            .select('id');
+      } catch (_) {
+        // SA-7 (review F1): a link whose answer never came may still have
+        // been stored, so the profile may point at this photo now. Only a
+        // link known not to be stored (0 rows, below) removes it.
+        uploaded = null;
+        rethrow;
+      }
+      if (rows.isEmpty) {
         throw StateError('user_profiles avatar update matched no row');
       }
-      ref.invalidate(currentUserProfileProvider);
+      uploaded = null; // linked: it is the profile's photo now
+      // M25 · FIX5: read again for [uid] only, in their generation's
+      // container now (A -> B -> A: not this one, disposed).
+      refreshForAccount(
+          container, uid, (c) => c.invalidate(currentUserProfileProvider));
       if (mounted && sameMember()) setState(() => _avatarUrl = url);
     } catch (e, st) {
       reportError('PersonalInfoScreen._pickAndUploadAvatar', e, st);
       if (mounted && sameMember()) _sayFailure("Couldn't update your photo", e);
+      // SA-7: the photo nobody points at goes again — by its own member only
+      // (Storage lets nobody else into that folder).
+      final orphan = uploaded;
+      if (orphan != null && sameMember()) {
+        try {
+          await Supabase.instance.client.storage.from('avatars').remove([orphan]);
+        } catch (e, st) {
+          reportError('PersonalInfoScreen._pickAndUploadAvatar.cleanup', e, st);
+        }
+      }
     } finally {
       if (mounted) setState(() => _loadingAvatar = false);
     }
@@ -366,6 +422,8 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
 
       // P0-FL-39: "updated successfully" only when the server says the row
       // changed; a 0-row update answers like a saved one unless asked back.
+      // M19 · SA-7 (b): taken before the wait, as for the photo.
+      final container = ProviderScope.containerOf(context, listen: false);
       final rows = await Supabase.instance.client
           .from('user_profiles')
           .update(payload)
@@ -374,12 +432,14 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
       if ((rows as List).isEmpty) {
         throw StateError('user_profiles update matched no row');
       }
-      ref.invalidate(currentUserProfileProvider);
+      // M25 · FIX5: as for the photo.
+      refreshForAccount(
+          container, uid, (c) => c.invalidate(currentUserProfileProvider));
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Profile updated successfully'),
           backgroundColor: _tert, behavior: SnackBarBehavior.floating));
-        Navigator.of(context).pop();
+        Navigator.of(context).canPop() ? Navigator.of(context).pop() : context.go('/settings');
       }
     } catch (e, st) {
       reportError('PersonalInfoScreen._save', e, st);
@@ -451,22 +511,34 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
           decoration: const BoxDecoration(
             color: Color(0x99201F20),
             border: Border(bottom: BorderSide(color: Color(0x1A4B444F)))),
-          child: SizedBox(height: 56, child: Row(children: [
+          // M17 · UX-51: at least 56 high, and taller when the title wraps at
+          // large text (a fixed 56 cut a wrapped title off).
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 56),
+            child: Row(children: [
             IconButton(
               icon: const Icon(Icons.arrow_back_ios_new, color: _pri, size: 20),
               tooltip: 'Back',
-              onPressed: () => Navigator.of(context).pop()),
+              onPressed: () => Navigator.of(context).canPop() ? Navigator.of(context).pop() : context.go('/settings')),
             const Expanded(child: Center(child: Text('PERSONAL INFO',
               style: TextStyle(color: _pri, fontSize: 16,
                 fontWeight: FontWeight.w800, letterSpacing: 2)))),
-            GestureDetector(
+            // M18 · SA-4: a button with its enabled state, as the bottom Save
+            // (it read as plain text, never dimmed while locked).
+            Semantics(
+              button: true,
+              enabled: canSave,
+              child: GestureDetector(
               onTap: canSave ? _save : null,
               child: _saving
+                // M18 · review S12-10: named while saving (it read as an
+                // unnamed "button, dimmed").
                 ? const SizedBox(width: 20, height: 20,
-                    child: CircularProgressIndicator(color: _pri, strokeWidth: 2))
+                    child: CircularProgressIndicator(color: _pri, strokeWidth: 2,
+                      semanticsLabel: 'Saving'))
                 : Text('Save',
                     style: TextStyle(color: locked ? _outV : _pri, fontSize: 15,
-                      fontWeight: FontWeight.w700))),
+                      fontWeight: FontWeight.w700)))),
           ])),
         ),
 
@@ -490,8 +562,10 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
                   SizedBox(width: 14, height: 14,
                     child: CircularProgressIndicator(color: _pri, strokeWidth: 2)),
                   SizedBox(width: 10),
-                  Text('Loading your details…',
-                    style: TextStyle(color: _out, fontSize: 12)),
+                  // M17 · UX-19: wraps (unbounded, it overflowed).
+                  Flexible(
+                    child: Text('Loading your details…',
+                      style: TextStyle(color: _out, fontSize: 12))),
                 ])),
               const SizedBox(height: 24),
             ],
@@ -507,7 +581,15 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
 
             // ── Avatar ──
-            Center(child: GestureDetector(
+            // M18 · CH-7: a button named with the screen's own caption (a bare
+            // GestureDetector was read as an image, or not at all); the caption
+            // below is then not read a second time.
+            Center(child: Semantics(
+              button: true,
+              label: 'Tap to change photo',
+              onTap: _pickAndUploadAvatar,
+              excludeSemantics: true,
+              child: GestureDetector(
               onTap: _pickAndUploadAvatar,
               child: Stack(clipBehavior: Clip.none, children: [
                 Container(
@@ -534,10 +616,10 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
                       border: Border.all(color: _bg, width: 2)),
                     child: const Icon(Icons.camera_alt, color: Colors.white, size: 14))),
               ]),
-            )),
+            ))),
             const SizedBox(height: 8),
-            const Center(child: Text('Tap to change photo',
-              style: TextStyle(color: _out, fontSize: 12))),
+            const Center(child: ExcludeSemantics(child: Text('Tap to change photo',
+              style: TextStyle(color: _out, fontSize: 12)))),
             const SizedBox(height: 32),
 
             // ── Personal Details ──
@@ -588,13 +670,13 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
               _sectionLabel('BODY METRICS'),
               const SizedBox(height: 12),
               _card(Column(children: [
-                _field('Height (cm)', _heightCtrl, keyboard: TextInputType.number,
+                _field('Height (cm)', _heightCtrl, keyboard: decimalKeyboard,
                   hint: 'e.g. 175'),
                 _divider(),
-                _field('Current Weight (kg)', _weightCtrl, keyboard: TextInputType.number,
+                _field('Current Weight (kg)', _weightCtrl, keyboard: decimalKeyboard,
                   hint: 'e.g. 80.5'),
                 _divider(),
-                _field('Goal Weight (kg)', _goalCtrl, keyboard: TextInputType.number,
+                _field('Goal Weight (kg)', _goalCtrl, keyboard: decimalKeyboard,
                   hint: 'e.g. 75.0'),
               ])),
               const SizedBox(height: 24),
@@ -638,7 +720,10 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
               child: Opacity(
                 opacity: locked ? 0.4 : 1,
                 child: Container(
-                height: 54,
+                // M17 · UX-51: at least 54 high, and taller when the label
+                // wraps at large text (a fixed 54 cut it off from 2x).
+                constraints: const BoxConstraints(minHeight: 54),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(999),
                   gradient: const LinearGradient(
@@ -653,6 +738,7 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
                   ? const SizedBox(width: 20, height: 20,
                       child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                   : const Text('Save Changes',
+                      textAlign: TextAlign.center,
                       style: TextStyle(color: Colors.white, fontSize: 16,
                         fontWeight: FontWeight.w700, letterSpacing: 0.3)))))),
           ]),
@@ -687,51 +773,83 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
       child: Row(children: [
         SizedBox(width: 140,
           child: Text(label, style: const TextStyle(color: _onSV, fontSize: 14))),
-        Expanded(child: TextField(
+        // M17 · UX-55: named by the label beside it — by its hint alone,
+        // a typed value was announced with no name.
+        Expanded(child: MergeSemantics(child: Semantics(label: label, child: TextField(
           controller: ctrl,
           // Locked until the profile is read (P0-FL-16) — disabled, not only
           // behind the pointer absorber, so focus/keyboard cannot reach it.
           enabled: !_isLocked(),
           keyboardType: keyboard,
-          inputFormatters: keyboard == TextInputType.number
-            ? [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))]
-            : null,
           style: const TextStyle(color: _onS, fontSize: 14),
           textAlign: TextAlign.right,
           decoration: InputDecoration(
             border: InputBorder.none,
             hintText: hint ?? (required ? 'Required' : 'Optional'),
             hintStyle: const TextStyle(color: _outV, fontSize: 13)),
-        )),
+        )))),
       ]));
+
+  /// A label and its value: beside it while the label keeps room for its
+  /// longest word, else under it, at the right (M17 · UX-19: beside it,
+  /// unbounded, a value overflowed from 1.3x — and at 1x on 320 dp — or
+  /// broke its label mid-word).
+  Widget _valueRow(Widget label, String labelText, String value,
+      TextStyle valueStyle, {bool chevron = true}) =>
+    LayoutBuilder(builder: (context, box) {
+      final scaler = MediaQuery.textScalerOf(context);
+      final valueWidth = _lineWidth(value, valueStyle, scaler) + (chevron ? 6 + 18 : 0);
+      final longestWord = labelText.split(' ')
+          .map((w) => _lineWidth(w, _labelStyle, scaler))
+          .fold<double>(0, (a, b) => a > b ? a : b);
+      final chevronIcon = [
+        if (chevron) ...[
+          const SizedBox(width: 6),
+          const Icon(Icons.chevron_right, color: _outV, size: 18),
+        ],
+      ];
+      if (longestWord + valueWidth > box.maxWidth) {
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          label,
+          const SizedBox(height: 4),
+          Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+            Flexible(child: Text(value, textAlign: TextAlign.end, style: valueStyle)),
+            ...chevronIcon,
+          ]),
+        ]);
+      }
+      // As before: the value at the right, the label taking the rest.
+      return Row(children: [
+        Expanded(child: label),
+        Text(value, style: valueStyle),
+        ...chevronIcon,
+      ]);
+    });
 
   Widget _dropRow(String label, List<String> values, List<String> labels,
       String? current, ValueChanged<String?> onChanged) =>
-    GestureDetector(
+    // M19 · SA-3: the row opens a picker; it is a button.
+    MergeSemantics(child: Semantics(button: true, child: GestureDetector(
       onTap: () => _showPicker(label, values, labels, current, onChanged),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-        child: Row(children: [
-          Expanded(child: Text(label,
-            style: const TextStyle(color: _onSV, fontSize: 14))),
-          Text(current != null
+        child: _valueRow(
+          Text(label, style: _labelStyle),
+          label,
+          current != null
             ? (values.contains(current)
                 ? labels[values.indexOf(current)]
                 : current)
             : 'Not set',
-            style: TextStyle(
-              color: current != null ? _onS : _outV, fontSize: 14)),
-          const SizedBox(width: 6),
-          const Icon(Icons.chevron_right, color: _outV, size: 18),
-        ])));
+          TextStyle(color: current != null ? _onS : _outV, fontSize: 14))))));
 
   Widget _activityRow() =>
-    GestureDetector(
+    MergeSemantics(child: Semantics(button: true, child: GestureDetector(
       onTap: () => _showActivityPicker(),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-        child: Row(children: [
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        child: _valueRow(
+          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Text('Activity Level',
               style: TextStyle(color: _onSV, fontSize: 14)),
             if (_activityLevel != null) ...[
@@ -741,27 +859,25 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
                     orElse: () => (_activityLevel!, _activityLevel!, '')).$3,
                 style: const TextStyle(color: _out, fontSize: 11)),
             ],
-          ])),
-          Text(_activityLevel != null
+          ]),
+          'Activity Level',
+          _activityLevel != null
             ? _activityOptions
                 .firstWhere((o) => o.$1 == _activityLevel,
                     orElse: () => (_activityLevel!, _activityLevel!, '')).$2
             : 'Not set',
-            style: TextStyle(
-              color: _activityLevel != null ? _onS : _outV, fontSize: 14)),
-          const SizedBox(width: 6),
-          const Icon(Icons.chevron_right, color: _outV, size: 18),
-        ])));
+          TextStyle(color: _activityLevel != null ? _onS : _outV, fontSize: 14))))));
 
   Widget _trainingDaysRow() => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(children: [
-        const Expanded(child: Text('Training Days / Week',
-          style: TextStyle(color: _onSV, fontSize: 14))),
-        Text('$_trainingDays days',
-          style: const TextStyle(color: _onS, fontSize: 14, fontWeight: FontWeight.w600)),
-      ]),
+      _valueRow(
+        const Text('Training Days / Week',
+          style: TextStyle(color: _onSV, fontSize: 14)),
+        'Training Days / Week',
+        countLabel(_trainingDays, 'day'),
+        const TextStyle(color: _onS, fontSize: 14, fontWeight: FontWeight.w600),
+        chevron: false),
       const SizedBox(height: 8),
       SliderTheme(
         data: SliderThemeData(
@@ -774,20 +890,36 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
         child: Slider(
           value: _trainingDays.toDouble(),
           min: 1, max: 7, divisions: 6,
+          // M26 · W4 · EA-I4-09: says the count the row above draws
+          // (`countLabel`, "4 days"), not a percentage of the track.
+          semanticFormatterCallback: (v) => countLabel(v.round(), 'day'),
           onChanged: (v) => setState(() => _trainingDays = v.round()))),
-      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: List.generate(7, (i) => Text('${i + 1}',
+      // M17 · UX-19: seven equal cells, each number centred (spaced to the
+      // row's ends, unbounded, they overflowed from 2x).
+      Row(
+        children: List.generate(7, (i) => Expanded(child: Text('${i + 1}',
+          textAlign: TextAlign.center,
           style: TextStyle(
             color: i + 1 == _trainingDays ? _pri : _outV,
-            fontSize: 10, fontWeight: FontWeight.w600)))),
+            fontSize: 10, fontWeight: FontWeight.w600))))),
     ]));
 
   Widget _genderRow() => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-    child: Row(children: [
-      const Expanded(child: Text('Gender',
-        style: TextStyle(color: _onSV, fontSize: 14))),
-      GestureDetector(
+    // M17 · UX-19: the chips go under "Gender", and each other, when they
+    // do not fit (a Row: they overflowed from 1.3x).
+    child: SpreadWrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 12,
+      runSpacing: 8,
+      children: [
+      const Text('Gender',
+        style: TextStyle(color: _onSV, fontSize: 14)),
+      Wrap(spacing: 8, runSpacing: 8, children: [
+      // M18 · SA-3: a button that says whether it is chosen (shown by
+      // colour only).
+      MergeSemantics(child: Semantics(button: true, selected: _gender == 'Male',
+        child: GestureDetector(
         onTap: () => setState(() => _gender = _gender == 'Male' ? null : 'Male'),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
@@ -800,9 +932,11 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
           child: Text('Male',
             style: TextStyle(
               color: _gender == 'Male' ? _pri : _outV, fontSize: 13,
-              fontWeight: FontWeight.w600)))),
-      const SizedBox(width: 8),
-      GestureDetector(
+              fontWeight: FontWeight.w600)))))),
+      // M18 · SA-3: a button that says whether it is chosen (shown by
+      // colour only).
+      MergeSemantics(child: Semantics(button: true, selected: _gender == 'Female',
+        child: GestureDetector(
         onTap: () => setState(() => _gender = _gender == 'Female' ? null : 'Female'),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
@@ -815,14 +949,15 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
           child: Text('Female',
             style: TextStyle(
               color: _gender == 'Female' ? _pri : _outV, fontSize: 13,
-              fontWeight: FontWeight.w600)))),
+              fontWeight: FontWeight.w600)))))),
+      ]),
     ]));
 
   Widget _dobRow() {
     final label = _dob == null
         ? 'Not set'
         : '${_dob!.day.toString().padLeft(2,'0')}/${_dob!.month.toString().padLeft(2,'0')}/${_dob!.year}';
-    return GestureDetector(
+    return MergeSemantics(child: Semantics(button: true, child: GestureDetector(
       onTap: () async {
         final picked = await showDatePicker(
           context: context,
@@ -841,15 +976,12 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
       },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-        child: Row(children: [
-          const Expanded(child: Text('Date of Birth',
-            style: TextStyle(color: _onSV, fontSize: 14))),
-          Text(label,
-            style: TextStyle(
-              color: _dob != null ? _onS : _outV, fontSize: 14)),
-          const SizedBox(width: 6),
-          const Icon(Icons.chevron_right, color: _outV, size: 18),
-        ])));
+        child: _valueRow(
+          const Text('Date of Birth',
+            style: TextStyle(color: _onSV, fontSize: 14)),
+          'Date of Birth',
+          label,
+          TextStyle(color: _dob != null ? _onS : _outV, fontSize: 14))))));
   }
 
   void _showPicker(String title, List<String> values, List<String> labels,
@@ -871,7 +1003,15 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
           Text(title, style: const TextStyle(
             color: _onS, fontSize: 18, fontWeight: FontWeight.w700)),
           const SizedBox(height: 16),
-          ...List.generate(values.length, (i) => GestureDetector(
+          // M20 · F-1: the options scroll inside the sheet. In a plain
+          // Column the last ones fell below the sheet's height (9/16 of
+          // the screen) on a phone and could not be chosen.
+          Flexible(child: SingleChildScrollView(child: Column(children: [
+          // M19 · SA-3: each option is a button; the chosen one says so
+          // (it was shown by colour and a check icon only).
+          ...List.generate(values.length, (i) => MergeSemantics(
+            child: Semantics(button: true, selected: current == values[i],
+            child: GestureDetector(
             onTap: () { onChanged(values[i]); Navigator.pop(context); },
             child: Container(
               margin: const EdgeInsets.only(bottom: 8),
@@ -890,7 +1030,8 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
                     fontSize: 15, fontWeight: FontWeight.w500))),
                 if (current == values[i])
                   const Icon(Icons.check_circle, color: _pri, size: 18),
-              ])))),
+              ])))))),
+          ]))),
         ])));
   }
 
@@ -912,7 +1053,14 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
           const Text('Activity Level', style: TextStyle(
             color: _onS, fontSize: 18, fontWeight: FontWeight.w700)),
           const SizedBox(height: 16),
-          ..._activityOptions.map((o) => GestureDetector(
+          // M20 · F-1: the options scroll inside the sheet, as in
+          // [_showPicker].
+          Flexible(child: SingleChildScrollView(child: Column(children: [
+          // M19 · SA-3: as in [_showPicker]; the option and its description
+          // are one announcement.
+          ..._activityOptions.map((o) => MergeSemantics(
+            child: Semantics(button: true, selected: _activityLevel == o.$1,
+            child: GestureDetector(
             onTap: () {
               setState(() => _activityLevel = o.$1);
               Navigator.pop(context);
@@ -938,7 +1086,23 @@ class _PersonalInfoScreenState extends ConsumerState<PersonalInfoScreen> {
                 ])),
                 if (_activityLevel == o.$1)
                   const Icon(Icons.check_circle, color: _pri, size: 18),
-              ])))),
+              ])))))),
+          ]))),
         ])));
   }
+}
+
+const _labelStyle = TextStyle(color: _onSV, fontSize: 14);
+
+/// One line of [text], as laid out at the screen's text size.
+double _lineWidth(String text, TextStyle style, TextScaler scaler) {
+  final p = TextPainter(
+    text: TextSpan(text: text, style: style),
+    textDirection: TextDirection.ltr,
+    textScaler: scaler,
+    maxLines: 1)
+    ..layout();
+  final w = p.width;
+  p.dispose();
+  return w;
 }

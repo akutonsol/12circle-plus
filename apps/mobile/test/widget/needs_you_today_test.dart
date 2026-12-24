@@ -127,6 +127,24 @@ void main() {
     expect(find.text('All 24 clients'), findsOneWidget);
   });
 
+  // Mission 17 · post-review (as R2-F2 on Home): the roster link's target
+  // filled the row, so a tap anywhere beside "All 24 clients →" opened it.
+  testWidgets('the roster link is pressed only on itself, 44 dp tall',
+      (tester) async {
+    await _pump(tester, [_c('a', 'Amara Osei', week: 14)], total: 24);
+    final words = find.text('All 24 clients');
+    expect(words, findsOneWidget, reason: 'premise');
+    final target = tester.getRect(
+        find.ancestor(of: words, matching: find.byType(GestureDetector)).first);
+    final arrow = tester.getRect(find.descendant(
+        of: find.ancestor(of: words, matching: find.byType(Row)).first,
+        matching: find.byIcon(Icons.arrow_forward)));
+    expect(target.right, lessThanOrEqualTo(arrow.right + 0.5),
+        reason: 'THE defect: the target ran ${target.right - arrow.right} dp '
+            'past its arrow');
+    expect(target.height, greaterThanOrEqualTo(44), reason: 'still 44 dp');
+  });
+
   testWidgets('a coach with no clients is offered no roster', (tester) async {
     await _pump(tester, const [], total: 0);
     expect(find.textContaining('All '), findsNothing);

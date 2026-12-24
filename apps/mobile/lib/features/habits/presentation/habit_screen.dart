@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show AuthState, Supabase;
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import '../../../core/theme/app_theme.dart';
@@ -14,7 +15,11 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import '../../../features/coach/data/coach_program_service.dart';
 import '../data/habit_reminder_service.dart';
 import 'widgets/habit_card.dart';
+import '../../workout/presentation/widgets/section_load_failure.dart'
+    show couldntMessage;
+import '../../../core/widgets/chip_strip.dart';
 import '../../../core/widgets/named_icon_button.dart';
+import '../../../core/widgets/spread_wrap.dart';
 import 'package:go_router/go_router.dart';
 
 // ── colour helpers ────────────────────────────────────────────────────────────
@@ -45,6 +50,7 @@ class _HabitScreenState extends ConsumerState<HabitScreen> {
     // P0-FL-59e · the member opening it, not whoever is signed in by the time
     // it is first built.
     final owner = Supabase.instance.client.auth.currentUser?.id;
+    final container = ProviderScope.containerOf(context, listen: false);
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -53,7 +59,20 @@ class _HabitScreenState extends ConsumerState<HabitScreen> {
           borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
       builder: (_) => _AddHabitSheet(
         owner: owner,
-        onAdded: () => ref.read(liveHabitNotifierProvider.notifier).reload(),
+        onAdded: () {
+          if (mounted) {
+            ref.read(liveHabitNotifierProvider.notifier).reload();
+            return;
+          }
+          // M26 · FOLLOW3 · REVIEW_FOLLOW1 F3: this page went while the habit
+          // was saved (A -> B -> A): its `ref` threw, a saved habit was logged
+          // as a failed save, and the new list was not read again.
+          refreshForAccount(container, owner, rereadLiveHabits);
+        },
+        // M26 · FIXR4 · REVIEW_FOLLOW3 F2: read in place, so a failed read (the
+        // save just failed: offline) keeps the list already shown.
+        onAddUnconfirmed: () =>
+            refreshForAccount(container, owner, rereadLiveHabits),
       ),
     );
   }
@@ -119,7 +138,20 @@ class _HabitScreenState extends ConsumerState<HabitScreen> {
                   onAdd: _showAddSheet,
                   onTestNotif: () async {
                     final messenger = ScaffoldMessenger.of(context);
-                    await HabitReminderService().sendTestNow();
+                    try {
+                      await HabitReminderService().sendTestNow();
+                    } catch (e, st) {
+                      // M23 · D-07: the throw escaped this handler and
+                      // nothing was said.
+                      reportError('HabitScreen.testNotification', e, st);
+                      if (!mounted) return;
+                      messenger.showSnackBar(SnackBar(
+                        content: Text(
+                            couldntMessage('send a test notification', e)),
+                        duration: const Duration(seconds: 4),
+                      ));
+                      return;
+                    }
                     if (!mounted) return;
                     messenger.showSnackBar(SnackBar(
                       content: Text(kIsWeb
@@ -232,6 +264,30 @@ class _HeroHeader extends StatelessWidget {
     final dayNames = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
     final dayStr = '${dayNames[now.weekday - 1]}, ${_monthName(now.month)} ${now.day}';
 
+    final inside = MediaQuery.textScalerOf(context).scale(10) <= 13;
+    final details =
+        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          // motivational quote
+          Text(allDone ? 'All done! Amazing work today 🔥' : quote,
+              style: TextStyle(
+                color: allDone ? AppColors.success : AppColors.textSecondary,
+                fontSize: 13,
+                fontStyle: allDone ? FontStyle.normal : FontStyle.italic,
+              )),
+          const SizedBox(height: 14),
+          // 3 mini-stats
+          Row(children: [
+            _MiniStat(label: 'Adherence', value: '${adherence.toInt()}%',
+                color: AppColors.purple),
+            const SizedBox(width: 10),
+            _MiniStat(label: 'Streak', value: '🔥 $totalStreak',
+                color: const Color(0xFFF97316)),
+            const SizedBox(width: 10),
+            _MiniStat(label: 'Today', value: '$completedCount/$totalCount',
+                color: AppColors.accentBlue),
+          ]),
+    ]);
+
     return Container(
       padding: EdgeInsets.fromLTRB(20, top + 16, 20, 24),
       decoration: const BoxDecoration(
@@ -240,96 +296,100 @@ class _HeroHeader extends StatelessWidget {
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         // top row
-        Row(children: [
-          // FIT-058 declares `Back`. The screen had no back control at all —
-          // it is reached by a push from the directory, so the only way out
-          // was the system gesture.
-          NamedIconButton(
-            label: 'Back',
-            onTap: () => context.canPop() ? context.pop() : context.go('/home'),
-            child: const Icon(Icons.arrow_back,
-                color: AppColors.white, size: 20),
-          ),
-          const SizedBox(width: 4),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('HABITS',
-                  style: const TextStyle(color: AppColors.purple, fontSize: 11,
-                      fontWeight: FontWeight.w800, letterSpacing: 2.5)),
-              const SizedBox(height: 2),
-              Text(dayStr,
-                  style: const TextStyle(color: AppColors.white, fontSize: 18,
-                      fontWeight: FontWeight.w700)),
-            ]),
-          ),
-          // test notif subtle button
-          GestureDetector(
-            onTap: onTestNotif,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              decoration: BoxDecoration(
-                color: AppColors.bgDark,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.surfaceDarkElevated)),
-              child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                Icon(Icons.notifications_outlined, color: AppColors.textTertiary, size: 13),
-                SizedBox(width: 4),
-                Text('Test', style: TextStyle(color: AppColors.textTertiary, fontSize: 11)),
-              ]),
-            ),
-          ),
-          const SizedBox(width: 8),
-          GestureDetector(
-            onTap: onAdd,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                color: AppColors.purple,
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: AppStyles.purpleGlow,
+        // M17 · UX-28: the Test and Add buttons go under the title when
+        // the two do not fit on one line.
+        SpreadWrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              // FIT-058 declares `Back`. The screen had no back control at all —
+              // it is reached by a push from the directory, so the only way out
+              // was the system gesture.
+              NamedIconButton(
+                label: 'Back',
+                onTap: () => context.canPop() ? context.pop() : context.go('/home'),
+                child: const Icon(Icons.arrow_back,
+                    color: AppColors.white, size: 20),
               ),
-              child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                Icon(Icons.add, color: AppColors.white, size: 16),
-                SizedBox(width: 4),
-                Text('Add', style: TextStyle(color: AppColors.white,
-                    fontSize: 13, fontWeight: FontWeight.w600)),
-              ]),
-            ),
-          ),
-        ]).fadeSlideIn(),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('HABITS',
+                      style: const TextStyle(color: AppColors.purple, fontSize: 11,
+                          fontWeight: FontWeight.w800, letterSpacing: 2.5)),
+                  const SizedBox(height: 2),
+                  Text(dayStr,
+                      style: const TextStyle(color: AppColors.white, fontSize: 18,
+                          fontWeight: FontWeight.w700)),
+                ]),
+              ),
+            ]),
+            // The two buttons wrap too (3x on 320–360 dp).
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              // test notif subtle button
+              GestureDetector(
+                onTap: onTestNotif,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: AppColors.bgDark,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AppColors.surfaceDarkElevated)),
+                  child: const Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.notifications_outlined, color: AppColors.textTertiary, size: 13),
+                    SizedBox(width: 4),
+                    Text('Test', style: TextStyle(color: AppColors.textTertiary, fontSize: 11)),
+                  ]),
+                ),
+              ),
+              GestureDetector(
+                onTap: onAdd,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: AppColors.purple,
+                    borderRadius: BorderRadius.circular(20),
+                    boxShadow: AppStyles.purpleGlow,
+                  ),
+                  child: const Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.add, color: AppColors.white, size: 16),
+                    SizedBox(width: 4),
+                    Text('Add', style: TextStyle(color: AppColors.white,
+                        fontSize: 13, fontWeight: FontWeight.w600)),
+                  ]),
+                ),
+              ),
+            ]),
+          ],
+        ).fadeSlideIn(),
 
         const SizedBox(height: 20),
 
         // progress + stats row
-        Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-          // circular dial
-          _DialProgress(progress: completionPct, allDone: allDone,
-              completed: completedCount, total: totalCount),
-          const SizedBox(width: 20),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              // motivational quote
-              Text(allDone ? 'All done! Amazing work today 🔥' : quote,
-                  style: TextStyle(
-                    color: allDone ? AppColors.success : AppColors.textSecondary,
-                    fontSize: 13,
-                    fontStyle: allDone ? FontStyle.normal : FontStyle.italic,
-                  )),
-              const SizedBox(height: 14),
-              // 3 mini-stats
-              Row(children: [
-                _MiniStat(label: 'Adherence', value: '${adherence.toInt()}%',
-                    color: AppColors.purple),
-                const SizedBox(width: 10),
-                _MiniStat(label: 'Streak', value: '🔥 $totalStreak',
-                    color: const Color(0xFFF97316)),
-                const SizedBox(width: 10),
-                _MiniStat(label: 'Today', value: '$completedCount/$totalCount',
-                    color: AppColors.accentBlue),
-              ]),
-            ]),
-          ),
-        ]).fadeSlideIn(delay: 100.ms),
+        // M17 · UX-28: above 1.3x the dial's figures no longer fit inside
+        // its 80 dp: they go under the dial, and the stats under both (as
+        // Insights' score does).
+        if (inside)
+          Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+            // circular dial
+            _DialProgress(progress: completionPct, allDone: allDone,
+                completed: completedCount, total: totalCount),
+            const SizedBox(width: 20),
+            Expanded(child: details),
+          ]).fadeSlideIn(delay: 100.ms)
+        else
+          Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Center(
+              child: _DialProgress(progress: completionPct, allDone: allDone,
+                  completed: completedCount, total: totalCount,
+                  showFigures: false),
+            ),
+            const SizedBox(height: 8),
+            _DialFigures(allDone: allDone, completed: completedCount,
+                total: totalCount),
+            const SizedBox(height: 14),
+            details,
+          ]).fadeSlideIn(delay: 100.ms),
       ]),
     );
   }
@@ -345,8 +405,9 @@ class _DialProgress extends StatelessWidget {
   final bool allDone;
   final int completed;
   final int total;
+  final bool showFigures;
   const _DialProgress({required this.progress, required this.allDone,
-      required this.completed, required this.total});
+      required this.completed, required this.total, this.showFigures = true});
 
   @override
   Widget build(BuildContext context) {
@@ -356,14 +417,30 @@ class _DialProgress extends StatelessWidget {
       child: Stack(alignment: Alignment.center, children: [
         CustomPaint(size: const Size(80, 80),
             painter: _ArcPainter(progress: progress, color: color)),
-        Column(mainAxisSize: MainAxisSize.min, children: [
-          Text('$completed',
-              style: TextStyle(color: color, fontSize: 22, fontWeight: FontWeight.w800)),
-          Text('of $total',
-              style: const TextStyle(color: AppColors.textTertiary, fontSize: 10)),
-        ]),
+        if (showFigures)
+          _DialFigures(allDone: allDone, completed: completed, total: total),
       ]),
     );
+  }
+}
+
+/// Today's count and "of N": inside the dial, or under it above 1.3x.
+class _DialFigures extends StatelessWidget {
+  final bool allDone;
+  final int completed;
+  final int total;
+  const _DialFigures(
+      {required this.allDone, required this.completed, required this.total});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = allDone ? AppColors.success : AppColors.purple;
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      Text('$completed',
+          style: TextStyle(color: color, fontSize: 22, fontWeight: FontWeight.w800)),
+      Text('of $total',
+          style: const TextStyle(color: AppColors.textTertiary, fontSize: 10)),
+    ]);
   }
 }
 
@@ -435,8 +512,9 @@ class _CategoryChips extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 34,
+    // Mission 17 · UX-48: a fixed height cut the chips' words off at large text.
+    return ChipStrip(
+      base: 34, style: const TextStyle(fontSize: 12), padding: 14,
       child: ListView(
         scrollDirection: Axis.horizontal,
         children: grouped.entries.map((e) {
@@ -510,27 +588,33 @@ class _CategoryHeader extends StatelessWidget {
         child: Icon(_icons[category] ?? Icons.star_outline, color: color, size: 15),
       ),
       const SizedBox(width: 10),
-      Text(category.label.toUpperCase(),
-          style: const TextStyle(color: AppColors.textTertiary, fontSize: 11,
-              fontWeight: FontWeight.w800, letterSpacing: 1.5)),
-      const SizedBox(width: 8),
-      if (allDone)
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          decoration: BoxDecoration(
-            color: AppColors.success.withValues(alpha: 0.12),
-            borderRadius: BorderRadius.circular(8)),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            const Icon(Icons.check_circle_outline, color: AppColors.success, size: 11),
-            const SizedBox(width: 4),
-            const Text('All done', style: TextStyle(color: AppColors.success, fontSize: 10,
-                fontWeight: FontWeight.w600)),
-          ]),
-        )
-      else
-        Text('$done/$total',
-            style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w600)),
-      const Spacer(),
+      // M17 · UX-28: the name wraps when it does not fit beside its count.
+      Expanded(
+        child: Row(children: [
+          Flexible(
+            child: Text(category.label.toUpperCase(),
+                style: const TextStyle(color: AppColors.textTertiary, fontSize: 11,
+                    fontWeight: FontWeight.w800, letterSpacing: 1.5)),
+          ),
+          const SizedBox(width: 8),
+          if (allDone)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: AppColors.success.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(8)),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.check_circle_outline, color: AppColors.success, size: 11),
+                const SizedBox(width: 4),
+                const Text('All done', style: TextStyle(color: AppColors.success, fontSize: 10,
+                    fontWeight: FontWeight.w600)),
+              ]),
+            )
+          else
+            Text('$done/$total',
+                style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w600)),
+        ]),
+      ),
       Container(width: 40, height: 1, color: AppColors.surfaceDarkElevated),
     ]);
   }
@@ -585,9 +669,16 @@ class _EmptyState extends StatelessWidget {
 class _AddHabitSheet extends StatefulWidget {
   final VoidCallback onAdded;
 
+  /// The save failed with this sheet already gone: it may be stored all the
+  /// same.
+  final VoidCallback onAddUnconfirmed;
+
   /// The member who opened it: the habit is theirs. It closes with them.
   final String? owner;
-  const _AddHabitSheet({required this.owner, required this.onAdded});
+  const _AddHabitSheet(
+      {required this.owner,
+      required this.onAdded,
+      required this.onAddUnconfirmed});
 
   @override
   State<_AddHabitSheet> createState() => _AddHabitSheetState();
@@ -670,6 +761,9 @@ class _AddHabitSheetState extends State<_AddHabitSheet> {
       if (mounted) Navigator.pop(context);
     } catch (e, st) {
       reportError('AddHabitSheet.save', e, st);
+      // M26 · FOLLOW3: gone with its page while the save was out, and the
+      // habit perhaps stored all the same (the answer lost): read again.
+      if (!mounted && _signedIn == widget.owner) widget.onAddUnconfirmed();
       if (mounted && _stillOwner('new habit')) {
         ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Failed to add habit. Please try again.')));
@@ -714,7 +808,9 @@ class _AddHabitSheetState extends State<_AddHabitSheet> {
             itemBuilder: (_, i) {
               final e = _emojis[i];
               final sel = e == _emoji;
-              return GestureDetector(
+              // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+              // of several); its name stays the drawn text.
+              return MergeSemantics(child: Semantics(button: true, selected: sel, inMutuallyExclusiveGroup: true, child: GestureDetector(
                 onTap: () => setState(() => _emoji = e),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 150),
@@ -725,7 +821,7 @@ class _AddHabitSheetState extends State<_AddHabitSheet> {
                     border: Border.all(color: sel ? AppColors.purple : AppColors.surfaceDarkElevated)),
                   child: Center(child: Text(e, style: const TextStyle(fontSize: 22))),
                 ),
-              );
+              )));
             },
           ),
         ),

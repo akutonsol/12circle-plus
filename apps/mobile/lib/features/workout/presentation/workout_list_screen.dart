@@ -5,6 +5,9 @@ import '../../../shared/widgets/app_scaffold.dart';
 import '../data/models/workout_model.dart';
 import '../domain/workout_provider.dart';
 import 'zone_entry.dart';
+import '../../../core/widgets/chip_strip.dart';
+import '../../../core/widgets/spread_wrap.dart';
+import '../../../core/utils/count_label.dart';
 
 class _C {
   static const surfaceContainer    = Color(0xFF201F20);
@@ -229,11 +232,16 @@ class _WorkoutListViewState extends ConsumerState<_WorkoutListView> {
               children: [
 
                 // ── Header row ──
-                Row(children: [
-                  const Expanded(
-                    child: Text('Workouts',
+                // M17 · UX-16: History goes under the title when both do not
+                // fit (it overflowed at 3× on 320 dp).
+                SpreadWrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 8,
+                  children: [
+                  const Text('Workouts',
                       style: TextStyle(color: _C.onSurface, fontSize: 32,
-                        fontWeight: FontWeight.w800, letterSpacing: -1))),
+                        fontWeight: FontWeight.w800, letterSpacing: -1)),
                   GestureDetector(
                     onTap: () => context.go('/workout-history'),
                     child: Container(
@@ -242,11 +250,12 @@ class _WorkoutListViewState extends ConsumerState<_WorkoutListView> {
                         color: _C.surfaceContainerHigh,
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(color: _C.outlineVar.withValues(alpha: 0.3))),
-                      child: const Row(children: [
+                      child: const Row(mainAxisSize: MainAxisSize.min, children: [
                         Icon(Icons.history, color: _C.primary, size: 16),
                         SizedBox(width: 6),
-                        Text('History', style: TextStyle(color: _C.primary,
-                          fontSize: 12, fontWeight: FontWeight.w600)),
+                        Flexible(
+                          child: Text('History', style: TextStyle(color: _C.primary,
+                            fontSize: 12, fontWeight: FontWeight.w600))),
                       ]))),
                 ]),
                 const SizedBox(height: 16),
@@ -260,7 +269,8 @@ class _WorkoutListViewState extends ConsumerState<_WorkoutListView> {
 
                 // ── Search ──
                 Container(
-                  height: 50,
+                  // Mission 17 · UX-50: a fixed size cut the text off at large text; it grows with it.
+                  constraints: const BoxConstraints(minHeight: 50),
                   decoration: BoxDecoration(
                     color: _C.surfaceContainerHigh.withValues(alpha: 0.6),
                     borderRadius: BorderRadius.circular(14),
@@ -302,8 +312,12 @@ class _WorkoutListViewState extends ConsumerState<_WorkoutListView> {
                       else
                         const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 18),
                       const SizedBox(width: 8),
-                      Text(_generatingAi ? 'Building your session…' : 'Generate AI Workout',
-                        style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w800)),
+                      // M17 · UX-16: the label wraps, centred (it overflowed,
+                      // at 1× on 320 dp in the test font).
+                      Flexible(
+                        child: Text(_generatingAi ? 'Building your session…' : 'Generate AI Workout',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w800))),
                     ]))),
                 const SizedBox(height: 20),
 
@@ -333,15 +347,18 @@ class _WorkoutListViewState extends ConsumerState<_WorkoutListView> {
                           onStart: _startWorkout)),
 
                 // ── Filter tabs ──
-                SizedBox(
-                  height: 40,
+                // Mission 17 · UX-48: a fixed height cut the chips' words off at large text.
+                ChipStrip(
+                  base: 40, style: const TextStyle(fontSize: 13), padding: 2,
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: _tabs.length,
                     separatorBuilder: (_, __) => const SizedBox(width: 8),
                     itemBuilder: (_, i) {
                       final active = i == _selectedTab;
-                      return GestureDetector(
+                      // M26 · W4 · EA-I4-08: says it is a button, and whether it is chosen (one
+                      // of several); its name stays the drawn text.
+                      return MergeSemantics(child: Semantics(button: true, selected: active, inMutuallyExclusiveGroup: true, child: GestureDetector(
                         onTap: () => setState(() => _selectedTab = i),
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 200),
@@ -360,7 +377,7 @@ class _WorkoutListViewState extends ConsumerState<_WorkoutListView> {
                             style: TextStyle(
                               color: active ? _C.primary : _C.onSurfaceVar,
                               fontSize: 13,
-                              fontWeight: active ? FontWeight.w700 : FontWeight.w400))));
+                              fontWeight: active ? FontWeight.w700 : FontWeight.w400))))));
                     })),
                 const SizedBox(height: 16),
 
@@ -391,8 +408,11 @@ class _WorkoutListViewState extends ConsumerState<_WorkoutListView> {
             left: 20, right: 20,
             child: GestureDetector(
               onTap: () => context.go('/exercise-database'),
+              // M17 · UX-16: at least 56 dp, taller when its label wraps (a
+              // fixed 56 dp Row overflowed from 1.3×).
               child: Container(
-                height: 56,
+                constraints: const BoxConstraints(minHeight: 56),
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(999),
                   gradient: const LinearGradient(
@@ -407,9 +427,11 @@ class _WorkoutListViewState extends ConsumerState<_WorkoutListView> {
                   children: [
                     Icon(Icons.menu_book_outlined, color: Colors.white, size: 20),
                     SizedBox(width: 10),
-                    Text('EXERCISE LIBRARY',
-                      style: TextStyle(color: Colors.white, fontSize: 13,
-                        fontWeight: FontWeight.w700, letterSpacing: 2)),
+                    Flexible(
+                      child: Text('EXERCISE LIBRARY',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.white, fontSize: 13,
+                          fontWeight: FontWeight.w700, letterSpacing: 2))),
                   ]),
               ))),
         ],
@@ -429,19 +451,23 @@ class _AssignedProgramSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      // M17 · UX-16: the badge's words wrap within the width (it overflowed
+      // from 3×).
       Row(children: [
-        Container(
+        Flexible(
+          child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
           decoration: BoxDecoration(
             color: _C.amber.withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: _C.amber.withValues(alpha: 0.3))),
-          child: const Row(children: [
+          child: const Row(mainAxisSize: MainAxisSize.min, children: [
             Icon(Icons.star_rounded, color: _C.amber, size: 13),
             SizedBox(width: 4),
-            Text('MY PROGRAM', style: TextStyle(color: _C.amber, fontSize: 10,
-              fontWeight: FontWeight.w700, letterSpacing: 1)),
-          ])),
+            Flexible(
+              child: Text('MY PROGRAM', style: TextStyle(color: _C.amber, fontSize: 10,
+                fontWeight: FontWeight.w700, letterSpacing: 1))),
+          ]))),
       ]),
       const SizedBox(height: 12),
       ...workouts.map((w) => _AssignedWorkoutCard(workout: w, onStart: () => onStart(w))),
@@ -498,7 +524,28 @@ class _AssignedWorkoutCard extends ConsumerWidget {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: accent.withValues(alpha: 0.25))),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
+        // M17 · UX-16: the button stays beside the workout while it needs at
+        // most 35% of the row; otherwise it goes under it, on the right
+        // (beside it, it overflowed at 3× on 320 dp).
+        LayoutBuilder(builder: (context, box) {
+          final button = GestureDetector(
+            onTap: onStart,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: inProgress
+                      ? [_amber, const Color(0xFFFFB14B)]
+                      : completed
+                          ? [_mint, const Color(0xFF35C58E)]
+                          : const [_C.inversePrimary, _C.primaryContainer],
+                  begin: Alignment.topLeft, end: Alignment.bottomRight),
+                borderRadius: BorderRadius.circular(10)),
+              child: Text(btnLabel,
+                style: TextStyle(
+                  color: (inProgress || completed) ? Colors.black87 : Colors.white,
+                  fontSize: 12, fontWeight: FontWeight.w800, letterSpacing: 1))));
+          final lead = <Widget>[
           Container(
             width: 48, height: 48,
             decoration: BoxDecoration(
@@ -523,36 +570,28 @@ class _AssignedWorkoutCard extends ConsumerWidget {
                 Text('Completed · ${_date(s?['completed_at'] as String?)} · ~${workout.estimatedDuration} min',
                   style: const TextStyle(color: _mint, fontSize: 12, fontWeight: FontWeight.w600))
               else
-                Row(children: [
-                  const Icon(Icons.list_alt_outlined, color: _C.onSurfaceVar, size: 13),
-                  const SizedBox(width: 4),
-                  Text('${workout.exercises.length} exercises',
-                    style: const TextStyle(color: _C.onSurfaceVar, fontSize: 12)),
-                  const SizedBox(width: 10),
-                  const Icon(Icons.timer_outlined, color: _C.onSurfaceVar, size: 13),
-                  const SizedBox(width: 4),
-                  Text('~${workout.estimatedDuration} min',
-                    style: const TextStyle(color: _C.onSurfaceVar, fontSize: 12)),
-                ]),
+                // M17 · UX-16: one line that wraps (a Row of unbounded
+                // texts overflowed, at 1× on 430 dp in the test font).
+                Text.rich(
+                  TextSpan(children: [
+                    _iconSpan(Icons.list_alt_outlined, 13),
+                    TextSpan(text: '${countLabel(workout.exercises.length, 'exercise')}   '),
+                    _iconSpan(Icons.timer_outlined, 13),
+                    TextSpan(text: '~${workout.estimatedDuration} min'),
+                  ]),
+                  style: const TextStyle(color: _C.onSurfaceVar, fontSize: 12)),
             ])),
-          GestureDetector(
-            onTap: onStart,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: inProgress
-                      ? [_amber, const Color(0xFFFFB14B)]
-                      : completed
-                          ? [_mint, const Color(0xFF35C58E)]
-                          : const [_C.inversePrimary, _C.primaryContainer],
-                  begin: Alignment.topLeft, end: Alignment.bottomRight),
-                borderRadius: BorderRadius.circular(10)),
-              child: Text(btnLabel,
-                style: TextStyle(
-                  color: (inProgress || completed) ? Colors.black87 : Colors.white,
-                  fontSize: 12, fontWeight: FontWeight.w800, letterSpacing: 1)))),
-        ]),
+          ];
+          final buttonWidth = 32 + _lineWidth(context, btnLabel, _buttonStyle);
+          if (buttonWidth <= box.maxWidth * 0.35) {
+            return Row(children: [...lead, button]);
+          }
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: lead),
+            const SizedBox(height: 10),
+            Align(alignment: Alignment.centerRight, child: button),
+          ]);
+        }),
         // Progress bar for an in-progress program.
         if (inProgress) ...[
           const SizedBox(height: 12),
@@ -659,17 +698,17 @@ class _WorkoutCard extends StatelessWidget {
                 style: const TextStyle(color: _C.onSurfaceVar, fontSize: 13)),
               if (workout.exercises != null) ...[
                 const SizedBox(height: 10),
-                Row(children: [
-                  const Icon(Icons.list_alt_outlined, color: _C.onSurfaceVar, size: 16),
-                  const SizedBox(width: 6),
-                  Text(workout.exercises!, style: const TextStyle(color: _C.onSurfaceVar,
+                // M17 · UX-16: one line that wraps (a Row of unbounded
+                // texts overflowed, at 1× on 360 dp in the test font).
+                Text.rich(
+                  TextSpan(children: [
+                    _iconSpan(Icons.list_alt_outlined, 16),
+                    TextSpan(text: '${workout.exercises!}    '),
+                    _iconSpan(Icons.local_fire_department_outlined, 16),
+                    TextSpan(text: workout.kcal!),
+                  ]),
+                  style: const TextStyle(color: _C.onSurfaceVar,
                     fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 1)),
-                  const SizedBox(width: 16),
-                  const Icon(Icons.local_fire_department_outlined, color: _C.onSurfaceVar, size: 16),
-                  const SizedBox(width: 6),
-                  Text(workout.kcal!, style: const TextStyle(color: _C.onSurfaceVar,
-                    fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 1)),
-                ]),
               ],
               if (workout.intensity != null) ...[
                 const SizedBox(height: 10),
@@ -784,4 +823,25 @@ class _AssignedErrorCard extends StatelessWidget {
             style: TextStyle(color: _C.primary, fontWeight: FontWeight.w700))),
       ]));
   }
+}
+
+/// An icon inside a line of text, before a figure (M17 · UX-16).
+InlineSpan _iconSpan(IconData icon, double size) => WidgetSpan(
+    alignment: PlaceholderAlignment.middle,
+    child: Padding(
+        padding: const EdgeInsets.only(right: 4),
+        child: Icon(icon, color: _C.onSurfaceVar, size: size)));
+
+const _buttonStyle = TextStyle(fontSize: 12, fontWeight: FontWeight.w800, letterSpacing: 1);
+
+/// How wide [text] is on one line, as it will be drawn (style and scale).
+double _lineWidth(BuildContext context, String text, TextStyle style) {
+  final p = TextPainter(
+      text: TextSpan(text: text, style: DefaultTextStyle.of(context).style.merge(style)),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context))
+    ..layout();
+  final w = p.width;
+  p.dispose();
+  return w;
 }

@@ -137,7 +137,8 @@ void main() {
 
   /// Opens the sheet from the Requests tab and sends one invite. Every list
   /// the dashboard reads is overridden; only the invite reaches the server.
-  Future<void> invite(WidgetTester tester) async {
+  Future<void> invite(WidgetTester tester,
+      {String email = 'new.client@example.com', bool awaitOutcome = true}) async {
     tester.view.physicalSize = const Size(1000, 2000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -171,8 +172,14 @@ void main() {
     await tester.tap(find.text('Invite Client by Email'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.enterText(find.byType(TextField).last, 'new.client@example.com');
+    await tester.enterText(find.byType(TextField).last, email);
     await tester.tap(find.text('Send Invite'));
+    if (!awaitOutcome) {
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      return;
+    }
     // The Functions client encodes and decodes JSON on a real isolate, which
     // the test's fake clock cannot advance. A fixed budget of real-time waits
     // raced it under load (P0-FL-51): wait for the outcome the sheet reports.
@@ -223,5 +230,32 @@ void main() {
     expect(inviteReads, greaterThanOrEqualTo(2),
         reason: 'the list was read on opening and must be read again after '
             'the send');
+  });
+
+  // J3 (P5 app-journey audit): a blank tap did nothing and said nothing, and
+  // any other text -- "anna", "anna@", "an na@x.com" -- was written as a
+  // Pending invite that could never be accepted, then blamed on the
+  // connection when its email could not be sent.
+  for (final bad in ['', '   ', 'anna', 'anna@', 'anna@example', 'an na@example.com', '@example.com']) {
+    testWidgets('"$bad" is not an address: nothing is written and the sheet says why', (tester) async {
+      await invite(tester, email: bad, awaitOutcome: false);
+      expect(server.calls, isNot(contains('POST /rest/v1/coach_invites')),
+          reason: 'THE defect: a Pending invite was written for it');
+      expect(server.calls, isNot(contains('POST /functions/v1/send-invite-email')));
+      expect(find.text(_sent), findsNothing);
+      expect(find.text(_failed), findsNothing, reason: 'not a connection problem');
+      expect(
+          find.text(bad.trim().isEmpty
+              ? "Enter your client's email address."
+              : "That doesn't look like an email address."),
+          findsOneWidget);
+      expect(find.text('Send Invite'), findsOneWidget, reason: 'the sheet stays open to correct it');
+    });
+  }
+
+  testWidgets('control: a padded but valid address is sent, trimmed', (tester) async {
+    await invite(tester, email: '  new.client@example.com ');
+    expect(server.calls, contains('POST /rest/v1/coach_invites'));
+    expect(find.text(_sent), findsOneWidget);
   });
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:url_launcher/url_launcher.dart' show LaunchMode;
+import '../../../../core/utils/open_link.dart';
 import '../../data/exercise_guides.dart';
 import '../../../exercise_database/data/custom_exercise_service.dart';
 import 'youtube_embed.dart';
@@ -30,12 +31,14 @@ class _ExerciseGuideSheet extends StatelessWidget {
   final String name;
   const _ExerciseGuideSheet({required this.name});
 
-  Future<void> _watchExternal() async {
+  /// M17 · LNK-1: a search that did not open was `catch (_) {}`.
+  Future<void> _watchExternal(BuildContext context) async {
     final q = Uri.encodeComponent('$name proper form technique');
-    final uri = Uri.parse('https://www.youtube.com/results?search_query=$q');
-    try {
-      await launchUrl(uri, mode: LaunchMode.platformDefault);
-    } catch (_) {}
+    await openExternalLink(
+        context, 'https://www.youtube.com/results?search_query=$q',
+        what: 'YouTube',
+        origin: 'ExerciseGuideSheet.watchExternal',
+        mode: LaunchMode.platformDefault);
   }
 
   /// Resolve the best in-app video source, best first: a coach-uploaded clip, an
@@ -101,7 +104,7 @@ class _ExerciseGuideSheet extends StatelessWidget {
                 );
               }
               return GestureDetector(
-                onTap: _watchExternal,
+                onTap: () => _watchExternal(context),
                 child: Container(
                   height: 64,
                   decoration: BoxDecoration(

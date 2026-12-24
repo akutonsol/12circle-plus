@@ -234,8 +234,10 @@ void main() {
 
     testWidgets('the action meets the 44px touch target', (t) async {
       await _pump(t, events(canCreate: true));
+      // M24 · M17-ENG5: the action itself (it was a fixed 44 SizedBox, which cut
+      // its label off at large text; now at least 44 and growing with the text).
       final box = t.getSize(find
-          .ancestor(of: find.text('Create event'), matching: find.byType(SizedBox))
+          .ancestor(of: find.text('Create event'), matching: find.byType(TextButton))
           .first);
       expect(box.height, AdminDims.sizeControl);
     });
@@ -325,8 +327,10 @@ void main() {
 
     testWidgets('each action meets the 44px touch target', (t) async {
       await _pump(t, withReport(canModerate: true));
+      // M24 · M17-ENG5: the action itself (it was a fixed 44 SizedBox, which cut
+      // its label off at large text; now at least 44 and growing with the text).
       final box = t.getSize(find
-          .ancestor(of: find.text('Hide'), matching: find.byType(SizedBox))
+          .ancestor(of: find.text('Hide'), matching: find.byType(TextButton))
           .first);
       expect(box.height, AdminDims.sizeControl);
     });

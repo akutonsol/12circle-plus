@@ -6,8 +6,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/coach_program_service.dart';
+import '../domain/program_weeks.dart';
 import '../../dashboard/presentation/coach_dashboard_screen.dart' show coachClientsProvider;
+import '../../../core/observability/app_failure.dart';
 import '../../../core/widgets/role_gate.dart';
+import '../../workout/presentation/widgets/section_load_failure.dart';
+import '../../../core/widgets/spread_wrap.dart';
 
 const _bg     = Color(0xFF0A0A0B);
 const _panel  = Color(0xFF14101E);
@@ -49,15 +53,47 @@ class _State extends ConsumerState<WeeklyReviewScreen> {
     _programs = []; _program = null; _clientId = null; _week = 1;
     _busy = false; _sent = false; _brief = null; _commId = null; _status = null;
     _clientCtl.clear(); _coachCtl.clear();
+    _loadError = null; _reloading = false;
   }
+
+  // M19 · AJ-2: a failed read of the programs was not caught — the picker
+  // said "PROGRAM: none" and nothing was recorded. It now says so, with Try
+  // again.
+  Object? _loadError;
+  bool _reloading = false;
 
   Future<void> _load() async {
     final session = _firstLoad.session;
-    final progs = await _svc.getMyPrograms();
-    if (mounted && _firstLoad.isCurrent(session)) setState(() => _programs = progs);
+    final List<Map<String, dynamic>> progs;
+    try {
+      progs = await _svc.getMyPrograms();
+    } catch (e, st) {
+      if (!mounted || !_firstLoad.isCurrent(session)) return;
+      reportError('WeeklyReview.loadPrograms', e, st);
+      setState(() { _loadError = e; _reloading = false; });
+      return;
+    }
+    if (mounted && _firstLoad.isCurrent(session)) {
+      setState(() { _programs = progs; _loadError = null; _reloading = false; });
+    }
+  }
+
+  /// M24 · M23-CO-S5: [_clientId] counts only while [clients] (the roster on
+  /// screen) lists it; a failed or changed re-read clears it.
+  void _dropUnlistedPick(AsyncValue<List<Map<String, dynamic>>> clients) {
+    final picked = _clientId;
+    if (picked != null &&
+        (clients.hasError ||
+            !(clients.valueOrNull?.any((c) => c['id'] == picked) ?? false))) {
+      _clientId = null;
+    }
   }
 
   Future<void> _generate() async {
+    // M24 · REVIEW_I3_DE DE-3: the roster as it is NOW, not as the last frame
+    // drew it: a re-read that dropped the client (or failed) and Generate
+    // tapped before the next frame built the review for them.
+    _dropUnlistedPick(ref.read(coachClientsProvider));
     final p = _program, cid = _clientId;
     if (p == null || cid == null) { setState(() => _status = 'Pick a program and client.'); return; }
     final session = _firstLoad.session;
@@ -65,7 +101,15 @@ class _State extends ConsumerState<WeeklyReviewScreen> {
       _clientCtl.clear(); _coachCtl.clear(); });
     final created = await _svc.createWeeklyReview(cid, p['id'] as String, _week);
     if (!mounted || !_firstLoad.isCurrent(session)) return;
-    if (created == null || created['status'] != 'ok') {
+    // M17 · CC-1: a failed request is not the RPC's 'no_feedback' answer.
+    if (created == null) {
+      setState(() {
+        _busy = false;
+        _status = "Couldn't build the week $_week review. Try again.";
+      });
+      return;
+    }
+    if (created['status'] != 'ok') {
       setState(() { _busy = false; _status = 'No feedback for week $_week (or apply migration 096).'; });
       return;
     }
@@ -108,14 +152,35 @@ class _State extends ConsumerState<WeeklyReviewScreen> {
         load: _load);
     if (gate != null) return gate;
     final clients = ref.watch(coachClientsProvider);
+    // M24 · M23-CO-S5: a picked client counts only while the roster on screen
+    // lists it. A failed or changed re-read clears the pick (it drove
+    // "Generate review" unseen); "Pick a program and client." then answers.
+    _dropUnlistedPick(clients);
     return Scaffold(
       backgroundColor: _bg,
       appBar: AppBar(backgroundColor: _bg, foregroundColor: _text,
         title: const Text('Weekly Review', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18))),
       body: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 40), children: [
+        if (_loadError != null)
+          SectionLoadFailure(what: 'your programs', error: _loadError, busy: _reloading,
+              accent: _brand, textColor: _text, mutedColor: _muted,
+              onRetry: () { setState(() => _reloading = true); _load(); })
+        else
         _picker('PROGRAM', [for (final p in _programs) (p['id'] as String, p['name']?.toString() ?? 'Program')],
-            _program?['id'] as String?, (id) => setState(() => _program = _programs.firstWhere((p) => p['id'] == id))),
+            _program?['id'] as String?, (id) => setState(() {
+              _program = _programs.firstWhere((p) => p['id'] == id);
+              // M19 · AJ-1: the weeks are the program's own.
+              _week = weekWithin(_week, _program);
+            })),
         const SizedBox(height: 12),
+        // M23 · C-14: a failed roster read showed nothing — no CLIENT picker
+        // and no word why. Said as the programs above, with Try again (and
+        // kept, busy, while the retry is in flight).
+        if (clients.hasError)
+          SectionLoadFailure(what: 'your clients', error: clients.error, busy: clients.isLoading,
+              accent: _brand, textColor: _text, mutedColor: _muted,
+              onRetry: () => ref.invalidate(coachClientsProvider))
+        else
         clients.when(
           loading: () => const SizedBox.shrink(),
           error: (_, __) => const SizedBox.shrink(),
@@ -123,11 +188,12 @@ class _State extends ConsumerState<WeeklyReviewScreen> {
               _clientId, (id) => setState(() => _clientId = id)),
         ),
         const SizedBox(height: 12),
-        Row(children: [
+        // M17 · UX-22: the week picker goes under its label when both do not
+        // fit (they overflowed from 1.3x on 320 dp).
+        SpreadWrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
           const Text('Completed week', style: TextStyle(color: _text, fontSize: 13, fontWeight: FontWeight.w600)),
-          const Spacer(),
           DropdownButton<int>(value: _week, dropdownColor: _panel2, style: const TextStyle(color: _text),
-            underline: const SizedBox(), items: [for (var i = 1; i <= 12; i++) DropdownMenuItem(value: i, child: Text('W$i'))],
+            underline: const SizedBox(), items: [for (var i = 1; i <= programWeeks(_program); i++) DropdownMenuItem(value: i, child: Text('W$i'))],
             onChanged: (v) => setState(() => _week = v ?? 1)),
         ]),
         const SizedBox(height: 8),

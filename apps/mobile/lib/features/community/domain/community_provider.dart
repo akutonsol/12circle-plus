@@ -1,6 +1,7 @@
-import 'dart:async' show scheduleMicrotask, unawaited;
+import 'dart:async' show Completer, scheduleMicrotask, unawaited;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../data/community_service.dart';
@@ -30,8 +31,27 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
   final LiveCommunityService _svc;
   final ScoreService _score;
 
-  PostNotifier(this._svc, CommunityService _, this._score) : super(const AsyncValue.loading()) {
+  PostNotifier(this._svc, CommunityService _, this._score,
+      {void Function()? landedAfterReplaced})
+      : _landedAfterReplaced = landedAfterReplaced ?? _noop,
+        super(const AsyncValue.loading()) {
     _load();
+  }
+
+  /// M26 · FOLLOW3 · REVIEW_FOLLOW1 F3: a write answered after this feed was
+  /// replaced (A -> B -> A). The one that replaced it may have read before the
+  /// write landed. Also after a failure: it may be stored all the same, its
+  /// answer lost.
+  final void Function() _landedAfterReplaced;
+
+  static void _noop() {}
+
+  Future<T> _sent<T>(Future<T> Function() write) async {
+    try {
+      return await write();
+    } finally {
+      if (!mounted) _landedAfterReplaced();
+    }
   }
 
   /// P0-FL-59e · whose feed this is: the member signed in when it was made (a
@@ -62,22 +82,74 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
   bool get loadingMore => _loadingMore;
   bool _loadingMore = false;
 
+  /// Mission 16 · COM-7: each read of the feed from the top takes the next
+  /// number. An answer (of that read, or of a "Load more" begun before it) is
+  /// applied only while no later read has begun: one that arrives late put
+  /// back the feed as it was before.
+  int _reads = 0;
+
+  /// Review of COM-2: the feed stays usable while it is read again, so a
+  /// change the member makes meanwhile (a reaction, a block, a new post, a
+  /// deletion) may not be in that read's answer. Each such change is counted;
+  /// an answer read before one is not shown — the feed is read again.
+  int _edits = 0;
+
   /// The feed from the top. As many posts as are already shown (at least one
   /// page) are read again, so commenting on an older post does not drop every
   /// page loaded after the first.
+  ///
+  /// Mission 16 · COM-2: a feed already shown STAYS while it is read again
+  /// (it was replaced by a full-screen spinner, losing the scroll and every
+  /// open thread), and a failed re-read leaves it in place and is recorded
+  /// (it replaced the feed with "Couldn't load posts" — after a comment that
+  /// was saved). A feed that never arrived still loads, and fails, as before.
   Future<void> _load() async {
     if (!_live) return; // replaced, or not this member's to read any more
-    final shown = state.valueOrNull?.length ?? 0;
-    final want = shown > communityFeedPageSize ? shown : communityFeedPageSize;
-    state = const AsyncValue.loading();
+    final read = ++_reads;
+    final edits = _edits;
+    final shown = state.valueOrNull;
+    final want = (shown?.length ?? 0) > communityFeedPageSize
+        ? shown!.length
+        : communityFeedPageSize;
+    state = shown == null
+        ? const AsyncValue.loading()
+        : const AsyncLoading<List<CommunityPost>>().copyWithPrevious(state);
     try {
       final live = await _svc.getPosts(limit: want);
-      if (!_live) return;
+      if (_forgetIfReplaced() || read != _reads) return;
+      if (edits != _edits) {
+        // Changed while this was read: the answer predates it.
+        await _load();
+        return;
+      }
       _hasMore = live.length >= want;
       state = AsyncValue.data(live);
     } catch (e, st) {
-      if (_live) state = AsyncValue.error(e, st);
+      if (_forgetIfReplaced() || read != _reads) return;
+      final now = state.valueOrNull;
+      if (now == null) {
+        state = AsyncValue.error(e, st);
+      } else {
+        reportError('PostNotifier.reload', e, st);
+        state = AsyncValue.data(now);
+      }
     }
+  }
+
+  /// True when this feed is no longer the signed-in member's. What it still
+  /// showed while being read again goes: the feed kept on screen during a
+  /// re-read (COM-2) is never left behind for whoever signed in meanwhile.
+  bool _forgetIfReplaced() {
+    if (_live) return false;
+    if (mounted) state = const AsyncValue.loading();
+    return true;
+  }
+
+  /// The feed as it is now, drawn again (the footer's spinner goes). A read
+  /// from the top still on its way is left to finish.
+  void _redraw() {
+    final now = state.valueOrNull;
+    if (_live && now != null && !state.isLoading) state = AsyncValue.data([...now]);
   }
 
   Future<void> reload() => _load();
@@ -87,21 +159,34 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
   Future<void> loadMore() async {
     final posts = state.valueOrNull;
     if (!_live || _loadingMore || !_hasMore || posts == null || posts.isEmpty) return;
+    // Review of COM-2: not while the feed is read again from the top. The page
+    // would follow the feed as it is NOW, and be added under the new one: the
+    // posts between the two would never be shown.
+    if (state.isLoading) return;
     _loadingMore = true;
-    state = AsyncValue.data([...posts]); // shows the footer's spinner
+    final read = _reads;
+    state = AsyncValue.data([...posts]); // the footer's spinner
     try {
       final page = await _svc.getPosts(before: posts.last);
       if (!_live) return;
-      final seen = {for (final p in posts) p.id};
-      _hasMore = page.length >= communityFeedPageSize;
       _loadingMore = false;
-      state = AsyncValue.data([...posts, ...page.where((p) => !seen.contains(p.id))]);
+      // COM-7 · the feed was read from the top meanwhile: this page followed
+      // the feed as it WAS. Dropped; "Load more" reads it again from the new one.
+      if (read != _reads) return _redraw();
+      // What is shown now: a reaction, a drop or a block made meanwhile stays.
+      final now = state.valueOrNull ?? posts;
+      final seen = {for (final p in now) p.id};
+      _hasMore = page.length >= communityFeedPageSize;
+      state = AsyncValue.data([...now, ...page.where((p) => !seen.contains(p.id))]);
     } catch (e, st) {
       reportError('PostNotifier.loadMore', e, st);
       _loadingMore = false;
-      if (_live) state = AsyncValue.data([...posts]);
+      _redraw();
     }
   }
+
+  /// Posts whose reaction is on the wire right now, and which one (COM-6).
+  final _reacting = <String, ({ReactionType type, Future<void> done})>{};
 
   /// Kept for callers that only ever meant the heart.
   Future<void> toggleLike(String postId) => toggleReaction(postId, ReactionType.like);
@@ -115,8 +200,27 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
     final me = Supabase.instance.client.auth.currentUser?.id;
     if (me == null) return; // the service writes nothing signed out
     _requireOwner('reaction');
-    await _unlessGone(postId, () => _svc.toggleReaction(postId, reactionWire(type)));
+    // Mission 16 · COM-6: while this post's reaction is on the wire, the same
+    // reaction again is ignored (a double tap: both read "no reaction" and
+    // both inserted; UNIQUE(post_id, user_id) refused the second, which said
+    // "Couldn't save your reaction" for a reaction that was saved). A
+    // DIFFERENT one waits for it, then switches to it.
+    for (var busy = _reacting[postId]; busy != null; busy = _reacting[postId]) {
+      if (busy.type == type) return;
+      await busy.done;
+      _requireOwner('reaction'); // still this member's feed after the wait
+    }
+    final done = Completer<void>();
+    _reacting[postId] = (type: type, done: done.future);
+    try {
+      await _unlessGone(postId,
+          () => _sent(() => _svc.toggleReaction(postId, reactionWire(type))));
+    } finally {
+      _reacting.remove(postId);
+      done.complete();
+    }
     if (!_live) return;
+    _edits++;
     final posts = state.valueOrNull ?? [];
     state = AsyncValue.data(posts.map((p) {
       if (p.id != postId) return p;
@@ -134,6 +238,7 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
         userRole: p.userRole, content: p.content, type: p.type,
         imageUrls: p.imageUrls, reactions: newReactions,
         comments: p.comments, createdAt: p.createdAt,
+        createdAtRaw: p.createdAtRaw, // M25 · PS-I4-19: the feed's cursor
         groupId: p.groupId, groupName: p.groupName, isLiked: newIsLiked,
         moderationState: p.moderationState,
       );
@@ -142,7 +247,8 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
 
   Future<void> addComment(String postId, String content) async {
     _requireOwner('comment');
-    await _unlessGone(postId, () => _svc.addComment(postId, content));
+    await _unlessGone(
+        postId, () => _sent(() => _svc.addComment(postId, content)));
     await _load();
   }
 
@@ -164,8 +270,12 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
 
   /// Takes [postId] off the feed shown (it is gone for this member).
   void dropPost(String postId) {
+    // M26 · FIXR4 · R4A-2: asked first. A replaced notifier's `state` cannot
+    // be read, and a delete that worked threw here and was recorded as failed.
+    if (!_live) return;
     final posts = state.valueOrNull;
-    if (!_live || posts == null) return;
+    if (posts == null) return;
+    _edits++;
     state = AsyncValue.data([for (final p in posts) if (p.id != postId) p]);
   }
 
@@ -181,7 +291,7 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
   /// server hides them from every later read too).
   Future<void> blockAuthor(String memberId) async {
     _requireOwner('block');
-    await _svc.blockMember(memberId);
+    await _sent(() => _svc.blockMember(memberId));
     if (!_live) return;
     hideAuthor(memberId);
   }
@@ -190,6 +300,7 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
   void hideAuthor(String memberId) {
     final posts = state.valueOrNull;
     if (!_live || posts == null) return;
+    _edits++;
     state = AsyncValue.data([
       for (final p in posts)
         if (p.userId != memberId)
@@ -200,23 +311,25 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
   /// Unblocks [memberId] and reads the feed again, so their posts come back.
   Future<void> unblock(String memberId) async {
     _requireOwner('unblock');
-    await _svc.unblockMember(memberId);
+    await _sent(() => _svc.unblockMember(memberId));
     await _load();
   }
 
   /// The author deletes their own post.
   Future<void> deletePost(String postId) async {
     _requireOwner('delete');
-    await _svc.deleteOwn(ReportTarget.post, postId);
+    await _sent(() => _svc.deleteOwn(ReportTarget.post, postId));
     dropPost(postId);
   }
 
   /// The author deletes their own comment on [postId].
   Future<void> deleteComment(String postId, String commentId) async {
     _requireOwner('delete');
-    await _svc.deleteOwn(ReportTarget.comment, commentId);
+    await _sent(() => _svc.deleteOwn(ReportTarget.comment, commentId));
+    if (!_live) return; // as in [dropPost]
     final posts = state.valueOrNull;
-    if (!_live || posts == null) return;
+    if (posts == null) return;
+    _edits++;
     state = AsyncValue.data([
       for (final p in posts)
         p.id == postId
@@ -227,7 +340,8 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
 
   Future<void> addPost(String content, {String postType = 'general'}) async {
     _requireOwner('post');
-    final post = await _svc.createPost(content, postType: postType);
+    final post =
+        await _sent(() => _svc.createPost(content, postType: postType));
     // The post is this member's, and so are its points; a feed replaced by
     // another member's is left alone.
     if (_signedIn != _owner) {
@@ -237,14 +351,17 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
     }
     unawaited(ScoreEngine(forUid: _owner).communityPost()); // +5, once/day
     if (!mounted) {
-      // Replaced meanwhile: the new feed reads the post itself.
+      // Replaced meanwhile: the new feed was told to read again ([_sent]).
     } else if (state.hasError && !state.hasValue) {
       // P0-FL-8 · the feed never arrived: `valueOrNull ?? []` made that failure
       // a feed holding only the new post. Read it again instead — the post is
       // in it, or the failure is still shown as one.
       await _load();
     } else {
-      state = AsyncValue.data([post, ...(state.valueOrNull ?? [])]);
+      _edits++;
+      // Once: a read that answered meanwhile may already hold it.
+      state = AsyncValue.data(
+          [post, ...(state.valueOrNull ?? []).where((p) => p.id != post.id)]);
     }
     // Award community points for posting. Best-effort: the post is saved, and
     // a failed award must not read as a post that was not.
@@ -256,17 +373,28 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
   }
 }
 
-final postNotifierProvider = StateNotifierProvider<PostNotifier, AsyncValue<List<CommunityPost>>>((ref) {
+// Typed: it names itself (the re-read after it was replaced).
+final StateNotifierProvider<PostNotifier, AsyncValue<List<CommunityPost>>>
+    postNotifierProvider =
+    StateNotifierProvider<PostNotifier, AsyncValue<List<CommunityPost>>>((ref) {
   // The feed as one account sees it — which posts that account liked
   // (`isLiked`), its own new posts — so a new one for each account. The
   // QAX-SES-01 guard sees user reads in a provider's own body, not in the
   // notifier it constructs, which is how this one was missed.
   // By the id alone: a token refresh does not throw the feed away.
   final uid = ref.watch(currentUserProvider.select((u) => u?.id));
+  final app = ref.container;
   return PostNotifier(
     ref.watch(liveCommunityServiceProvider),
     ref.watch(communityServiceProvider),
     ScoreService(forUid: uid),
+    // Read again where it is, its posts kept on screen (COM-2); one not built
+    // yet reads when it is.
+    landedAfterReplaced: () => refreshForAccount(app, uid, (live) {
+      if (live.exists(postNotifierProvider)) {
+        live.read(postNotifierProvider.notifier).reload();
+      }
+    }),
   );
 });
 
@@ -343,12 +471,18 @@ class GroupNotifier extends StateNotifier<AsyncValue<List<CommunityGroup>>> {
   /// whoever that is.
   final void Function() _ownerLeft;
 
+  /// M26 · FOLLOW3 · REVIEW_FOLLOW1 F3: a join or leave answered after this
+  /// one was replaced (A -> B -> A). See [PostNotifier._landedAfterReplaced].
+  final void Function() _landedAfterReplaced;
+
   GroupNotifier(this._svc,
       {void Function()? reread,
       void Function()? ownerLeft,
+      void Function()? landedAfterReplaced,
       ({String? uid})? owner})
       : _reread = reread ?? _noop,
         _ownerLeft = ownerLeft ?? _noop,
+        _landedAfterReplaced = landedAfterReplaced ?? _noop,
         owner = owner == null ? _signedIn : owner.uid,
         super(const AsyncValue.loading());
 
@@ -423,6 +557,7 @@ class GroupNotifier extends StateNotifier<AsyncValue<List<CommunityGroup>>> {
   /// to the one signed in now.
   Future<bool?> joinGroup(String groupId) async {
     final ok = await _svc.joinGroup(groupId);
+    if (!mounted) _landedAfterReplaced(); // failed too: perhaps stored
     if (!_isOwner('group join')) return null;
     if (ok && mounted) _mark(groupId, joined: true);
     return ok;
@@ -434,6 +569,7 @@ class GroupNotifier extends StateNotifier<AsyncValue<List<CommunityGroup>>> {
   /// [joinGroup].
   Future<bool?> leaveGroup(String groupId) async {
     final outcome = await _svc.leaveGroupOutcome(groupId);
+    if (!mounted) _landedAfterReplaced();
     if (!_isOwner('group leave')) return null;
     switch (outcome) {
       case GroupLeave.left:
@@ -488,9 +624,12 @@ final groupNotifierProvider = StateNotifierProvider<GroupNotifier,
   final svc = ref.watch(liveCommunityServiceProvider);
   // Starts loading — nothing is claimed until the real groups arrive (it
   // started with the five sample groups, then with a `[]` no failure left).
+  final app = ref.container;
   final notifier = GroupNotifier(svc,
       reread: () => ref.invalidate(liveGroupsProvider),
       ownerLeft: ref.invalidateSelf,
+      landedAfterReplaced: () => refreshForAccount(
+          app, uid, (live) => live.invalidate(liveGroupsProvider)),
       owner: (uid: uid));
   ref.listen<AsyncValue<List<CommunityGroup>>>(
     liveGroupsProvider,

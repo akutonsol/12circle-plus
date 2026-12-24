@@ -8,6 +8,11 @@ import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
+import '../../../core/realtime/reopen_when_done.dart';
+import '../../../core/time/local_day.dart' show localNow;
+import '../../../core/utils/photo_file_type.dart';
+import '../../../core/utils/storage_path_segment.dart' show signedUrlReSignAfter;
+import '../../../core/widgets/chip_strip.dart';
 import '../../../core/widgets/named_icon_button.dart';
 import '../data/chat_media_path.dart';
 import '../data/messaging_service.dart';
@@ -19,6 +24,9 @@ import '../../workout/presentation/widgets/section_load_failure.dart';
 const _bg      = Color(0xFF030303);
 const _card    = Color(0xFF0E0B16);
 const _border  = Color(0xFF1A1020);
+// M17 · UX-51: a message's sender initial.
+const _initialStyle =
+    TextStyle(color: _brand, fontSize: 12, fontWeight: FontWeight.w800);
 const _brand  = Color(0xFFA855F7);
 const _white  = Colors.white;
 const _muted  = Color(0xFFCFC2D6);
@@ -65,7 +73,8 @@ class ChatScreen extends ConsumerStatefulWidget {
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends ConsumerState<ChatScreen> {
+class _ChatScreenState extends ConsumerState<ChatScreen>
+    with WidgetsBindingObserver {
   // Through the provider, not a fresh `MessagingService()`, so a test can answer
   // the sends. Read lazily: the first use is after the first frame.
   late final MessagingService _service = ref.read(messagingServiceProvider);
@@ -78,6 +87,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// a green dot — see [chatSubtitle].
   String? _participantRole;
   List<Map<String, dynamic>> _messages = [];
+
+  /// M15 · messages sent from this screen that the stream has not delivered
+  /// yet — still sending, or sent and not streamed back — each with the ids
+  /// of the rows on screen when it was sent. The stream replaces the thread
+  /// with the server's rows, and these are not among them yet: replacing
+  /// dropped a "Sending…" bubble whenever the coach wrote meanwhile. See
+  /// [_withUnstreamed].
+  final _unstreamed = Map<Map<String, dynamic>, Set<Object?>>.identity();
   StreamSubscription? _sub;
   bool _sending  = false;
   bool _hasText  = false;
@@ -117,6 +134,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _sub = null;
     _msgCtrl.clear();
     _signedUrls.clear();
+    _signFailureRecorded = false;
+    _notThisThreadRecorded = false;
+    _unstreamed.clear();
     // What it said to the member who left is not said to the one who arrived.
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
@@ -150,16 +170,99 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   // chat-media is a PRIVATE bucket (migration 130 / DEC-3A-10): a message row
   // stores the object path, and display signs it here, once per path, so a
   // list rebuild does not re-sign every image. TTL matches progress_screen.
-  final _signedUrls = <String, Future<String>>{};
-  Future<String> _signedUrlFor(String path) => _signedUrls.putIfAbsent(
-      path,
-      () => Supabase.instance.client.storage
-          .from(ChatMediaPath.bucket)
-          .createSignedUrl(path, 3600));
+  //
+  // M23 · D-09: once per path per [_resignAfter], not once for the life of the
+  // screen. A URL signed for the hour was kept after it expired, and a bubble
+  // drawn after that (scrolled back into view, or rebuilt by a keystroke)
+  // showed a broken image. Signed again ten minutes before the hour is up.
+  //
+  // M24 · M23-NF-09: a signing that FAILED is not kept. It was, for the same
+  // 50 minutes, so a photo asked for during a short drop in connection stayed
+  // broken after the connection was back. It is dropped when it fails (if it
+  // is still the one held), so a bubble drawn anew (a new bubble, another
+  // path) or the next visit signs again; a bubble already showing that
+  // failure does not ask again on a rebuild (a keystroke, the keyboard
+  // opening), only once it is redrawn as a new bubble, the chat is reopened,
+  // or the live stream delivers -- once per delivery (M24 · P-1 and REVIEW_P2
+  // F-3, see `_PrivateImage`). The
+  // failure is recorded once for the account the screen is open as (not on
+  // each rebuild that retries), and only while that account
+  // still holds it; the record names what failed, not the request's URL.
+  //
+  // M24 · M23-MS-F3: a URL whose age is negative (the device clock was set
+  // back after it was signed) is not fresh: it was kept until the clock
+  // caught up, long after it expired. It is signed again.
+  static const _signedUrlTtlSeconds = 3600;
+  // M26 · W3 · M25-FIN-04: the shared re-sign age.
+  static const _resignAfter = signedUrlReSignAfter;
+  final _signedUrls = <String, ({Future<String> url, DateTime signedAt})>{};
+  bool _signFailureRecorded = false;
+  /// M25 · PS-I4-18: a bubble's path is signed only when it is this thread's
+  /// own photo by that message's sender (`ChatMediaPath.belongsTo`); a row
+  /// naming any other object (another conversation the member is in, another
+  /// uploader) is answered by [_notThisThread]: the broken mark, unsigned.
+  Future<String> Function(String) _mediaResolverFor(Map<String, dynamic> msg) {
+    final conversationId = _conversationId;
+    final sender = msg['sender_id'];
+    return (path) => conversationId != null &&
+            sender is String &&
+            ChatMediaPath.belongsTo(path,
+                conversationId: conversationId, senderId: sender)
+        ? _signedUrlFor(path)
+        : _refusedNotThisThread();
+  }
+
+  /// One answer for every path that is not this thread's (so a bubble's
+  /// `identical` check holds across rebuilds). Never signed.
+  late final Future<String> _notThisThread =
+      Future<String>.error(StateError('not this thread\'s photo'))..ignore();
+
+  /// M25 · W45b · A5 (REVIEW_W4 F5): a refused path left no trace; a row
+  /// rewritten to name another thread's or uploader's object is the abuse
+  /// PS-I4-18 closes. Recorded once per open, as a failed signature is, by
+  /// what happened, never the path. Nothing on screen changes.
+  bool _notThisThreadRecorded = false;
+  Future<String> _refusedNotThisThread() {
+    if (!_notThisThreadRecorded && _holds(_epoch)) {
+      _notThisThreadRecorded = true;
+      reportError(
+          'ChatScreen.mediaNotThisThread',
+          StateError('a chat photo path is not this thread\'s own: not '
+              'signed'),
+          StackTrace.current);
+    }
+    return _notThisThread;
+  }
+
+  Future<String> _signedUrlFor(String path) {
+    final now = localNow();
+    final held = _signedUrls[path];
+    if (held != null) {
+      final age = now.difference(held.signedAt);
+      if (!age.isNegative && age < _resignAfter) return held.url;
+    }
+    final url = Supabase.instance.client.storage
+        .from(ChatMediaPath.bucket)
+        .createSignedUrl(path, _signedUrlTtlSeconds);
+    _signedUrls[path] = (url: url, signedAt: now);
+    final epoch = _epoch;
+    url.then<void>((_) {}, onError: (Object e, StackTrace st) {
+      if (_signedUrls[path]?.url == url) _signedUrls.remove(path);
+      if (!_holds(epoch) || _signFailureRecorded) return;
+      _signFailureRecorded = true;
+      final kind = e is StorageException
+          ? 'storage ${e.statusCode}'
+          : '${e.runtimeType}';
+      reportError('ChatScreen.signMedia',
+          StateError('a chat photo could not be signed: $kind'), st);
+    });
+    return url;
+  }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _msgCtrl.addListener(() =>
       setState(() => _hasText = _msgCtrl.text.trim().isNotEmpty));
     // Defer so we can safely read providers
@@ -201,13 +304,37 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     // If no conversation was pre-selected, find/create one. Prefer the exact
     // participant the caller passed (e.g. the assigned coach), else fall back to
     // the client's active coach.
+    var lookupFailed = false;
     if (convId == null) {
       final pid = participant?['id'] as String?;
-      convId = (pid != null && pid.isNotEmpty)
-          ? await _service.getOrCreateConversationWith(pid)
-          : await _service.getOrCreateClientCoachConversation();
+      final toParticipant = pid != null && pid.isNotEmpty;
+      try {
+        convId = toParticipant
+            ? await _service.getOrCreateConversationWith(pid)
+            : await _service.getOrCreateClientCoachConversation();
+      } catch (_) {
+        // M23 · D-08: a failed coach or participant lookup (recorded by the
+        // service) is the failure state below, with its retry.
+        lookupFailed = true;
+      }
       if (!_holds(epoch)) {
         _dropIfLeft();
+        return;
+      }
+      if (convId == null && !toParticipant && !lookupFailed) {
+        // M23 · D-08: nobody to message — no active coach (a coach's own
+        // account has none). Not a connection problem: no retry can open a
+        // thread here. The screen's closed state, as when a thread is dropped.
+        if (mounted) {
+          setState(() {
+            _closed = true;
+            _participantName = '';
+            _participantRole = null;
+            _messages = const [];
+            _loadFailed = false;
+            _loading = false;
+          });
+        }
         return;
       }
     }
@@ -255,22 +382,50 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         _dropIfLeft();
         return;
       }
-      _sub = _service.messagesStream(convId).listen((msgs) {
+      final openId = convId;
+      _liveConvId = openId;
+      _liveEpoch = epoch;
+      // M18 · MC-1 · opened again when it ends: supabase closes `.stream()`
+      // when the re-read after a reconnect fails, and the open chat then
+      // received nothing more until it was left and opened again.
+      _sub = reopenWhenDone(
+        () => _service.messagesStream(openId),
+        origin: 'ChatScreen.messagesStream',
+      ).listen((msgs) {
         if (!_holds(epoch)) {
           _dropIfLeft();
           return;
         }
-        if (mounted) setState(() => _messages = msgs);
+        if (mounted) {
+          setState(() {
+            _messages = _withUnstreamed(msgs);
+            _deliveries++;
+          });
+        }
+        // M15 · read on screen is read: a message that arrives while the chat
+        // is open was left unread (only the open marked the thread). Once per
+        // emission, as the member it was opened as (`_holds` above), and only
+        // while the thread is actually in front of them ([_seen]): under
+        // Book a call, or with the app in the background, it stays unread
+        // (independent security review F1: the coach's Reply queue is built
+        // from unread messages).
+        if (mounted && _seen && _unreadFromOthers(msgs)) {
+          unawaited(_service.markAsRead(openId));
+        }
         _scrollToBottom();
       }, onError: (Object e, StackTrace st) {
-        // The thread on screen stays; new messages no longer arrive by
-        // themselves. Was an uncaught error.
-        reportError('ChatScreen.messagesStream', e, st);
+        // The thread on screen stays, and the stream is opened again when it
+        // ends. Already reported once, by [reopenWhenDone]; was an uncaught
+        // error.
       });
     } else if (mounted) {
       // No conversation could be found or created. That is a failure, not an
       // empty thread, and it is emphatically not four invented messages.
-      reportError('ChatScreen._init', StateError('no conversation for participant'));
+      // M24 · M23-MS-F10: a lookup that threw was recorded by the service;
+      // it is not recorded again here as "no conversation".
+      if (!lookupFailed) {
+        reportError('ChatScreen._init', StateError('no conversation for participant'));
+      }
       setState(() {
         _messages = const [];
         _loadFailed = true;
@@ -280,8 +435,102 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _scrollToBottom();
   }
 
+  /// The conversation the live stream is for, and the [_epoch] it was opened
+  /// at (M15).
+  String? _liveConvId;
+  int _liveEpoch = -1;
+
+  /// M24 · REVIEW_P2 F-3 · how many times the live stream has delivered. A
+  /// photo whose signing failed asks again once per delivery (a server event,
+  /// so the connection may be back), never on a keystroke (P-1).
+  int _deliveries = 0;
+
+  /// M15 · the thread is in front of the member: its route is the top one and
+  /// the app is in the foreground. (No lifecycle reported yet counts as in
+  /// the foreground, as at launch.)
+  bool get _seen {
+    final life = WidgetsBinding.instance.lifecycleState;
+    return _routeCurrent &&
+        (life == null || life == AppLifecycleState.resumed);
+  }
+
+  /// Whether this screen's route is the top one, as of the last dependency
+  /// change (Flutter rebuilds dependents of the route when that flips).
+  bool _routeCurrent = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final current = ModalRoute.of(context)?.isCurrent ?? true;
+    final back = current && !_routeCurrent;
+    _routeCurrent = current;
+    // M15 (batch-2 review): whatever covered the thread -- Book a call, a
+    // sheet, any pushed screen -- what arrived under it is read once the
+    // thread is in front again.
+    if (back) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _markSeenUnread());
+    }
+  }
+
+  /// M15 · what arrived while the thread was not in front of the member is
+  /// read once it is again (back from Book a call, or the app resumed).
+  void _markSeenUnread() {
+    final convId = _liveConvId;
+    if (!mounted || convId == null || !_holds(_liveEpoch) || !_seen) return;
+    if (_unreadFromOthers(_messages)) unawaited(_service.markAsRead(convId));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _markSeenUnread();
+  }
+
+  /// M15 · whether [rows] carry a message from the other person that is not
+  /// read yet. Never true for nobody signed in.
+  bool _unreadFromOthers(List<Map<String, dynamic>> rows) {
+    final me = _owner;
+    return me != null &&
+        rows.any((m) => m['sender_id'] != me && m['is_read'] == false);
+  }
+
+  /// M15 · the server's [rows], then this screen's own messages the stream has
+  /// not delivered yet ([_unstreamed]), in the order they were sent.
+  ///
+  /// A local message is delivered when [rows] hold a row from the same sender
+  /// with the same text that was not on screen when it was sent; that row
+  /// replaces it (it is dropped from [_unstreamed]), so the message is never
+  /// shown twice. Each server row answers for one local message only, so the
+  /// same text sent twice needs two rows.
+  List<Map<String, dynamic>> _withUnstreamed(List<Map<String, dynamic>> rows) {
+    if (_unstreamed.isEmpty) return rows;
+    final claimed = <Object?>{};
+    final kept = <Map<String, dynamic>>[];
+    for (final MapEntry(key: local, value: onScreenWhenSent)
+        in _unstreamed.entries.toList()) {
+      Map<String, dynamic>? copy;
+      for (final row in rows) {
+        final id = row['id'];
+        if (!onScreenWhenSent.contains(id) &&
+            !claimed.contains(id) &&
+            row['sender_id'] == local['sender_id'] &&
+            row['content'] == local['content']) {
+          copy = row;
+          break;
+        }
+      }
+      if (copy == null) {
+        kept.add(local);
+      } else {
+        claimed.add(copy['id']);
+        _unstreamed.remove(local);
+      }
+    }
+    return kept.isEmpty ? rows : [...rows, ...kept];
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _sub?.cancel();
     _msgCtrl.dispose();
     _scrollCtrl.dispose();
@@ -319,7 +568,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return;
     }
     final conversationId = _conversationId;
-    if (conversationId == null) {
+    // M19 · MP-2: or the thread could not be read — its list is not drawn, so
+    // a message sent now was saved with nothing on screen and the text gone.
+    if (conversationId == null || _loadFailed) {
       // Still resolving, or none could be found. Nothing can be sent yet. This used
       // to clear the input and drop the text without a word.
       _showSendFailure(_notReadyMessage);
@@ -337,6 +588,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       'is_read': false,
       _pendingKey: true,
     };
+    // Kept through stream emissions until the stream delivers its server copy.
+    _unstreamed[optimistic] = {for (final m in _messages) m['id']};
     setState(() => _messages = [..._messages, optimistic]);
     _scrollToBottom();
     Object? sendError;
@@ -360,6 +613,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     // The row did not land. `sendMessage` reports that as `false`, which this used
     // to ignore: the bubble stayed as sent, the text was gone, and the score was
     // awarded for a message nobody received.
+    _unstreamed.remove(optimistic);
     reportError('ChatScreen._send', StateError('message was not sent'));
     if (!mounted || !_holds(epoch)) {
       // Their text is not handed to the account that arrived, nor the notice.
@@ -428,7 +682,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       _showSendFailure(_photoBusyMessage);
       return;
     }
-    if (conversationId == null) {
+    if (conversationId == null || _loadFailed) { // M19 · MP-2, as _send
       _showSendFailure(_notReadyMessage);
       return;
     }
@@ -484,7 +738,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       if (!_holds(epoch)) {
         throw stop = StateError('the member changed during a pick');
       }
-      final ext = picked.path.split('.').last.toLowerCase();
+      // M24 · PS-I4-02 · was `picked.path.split('.').last` and `image/$ext`:
+      // on web the path is a `blob:` URL, so the "extension" was the end of
+      // the URL, ChatMediaPath refused it and every web photo send failed; a
+      // .jpg went up as `image/jpg`. The gallery's rule (M17 · CN-7): the
+      // file's name, then its type, else jpg, and a real MIME type.
+      final ext = pickedPhotoExt(picked);
       // messages/<conversation_id>/<uploader_uid>/<epoch>.<ext> — the
       // conversation is the authorization identity, never the uploader.
       final storagePath = ChatMediaPath.build(
@@ -495,7 +754,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       );
       // upsert stays false: chat-media has no UPDATE policy. Media is immutable.
       await storage.uploadBinary(storagePath, bytes,
-          fileOptions: FileOptions(contentType: 'image/$ext', upsert: false));
+          fileOptions: FileOptions(contentType: photoMimeOf(ext), upsert: false));
       uploadedPath = storagePath;
       // Checked again: `sendMessage` writes as whoever is signed in NOW, so a
       // switch during the upload sent this photo as B, in A's conversation.
@@ -633,17 +892,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             const SizedBox(width: 10),
             // Avatar
             Stack(children: [
-              Container(
-                width: 40, height: 40,
+              // M17 · UX-51: grows with its letter (a fixed 40 cut it off
+              // from 2x).
+              TextFitSquare(
+                base: 40,
+                padding: 6,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: _brand.withValues(alpha: 0.15),
                   border: Border.all(color: _brand.withValues(alpha: 0.4), width: 1.5)),
-                alignment: Alignment.center,
-                child: Text(
+                text:
                   _participantName.isNotEmpty ? _participantName[0].toUpperCase()
                       : _closed ? '' : '?',
-                  style: const TextStyle(color: _brand, fontSize: 16, fontWeight: FontWeight.w800))),
+                style: const TextStyle(color: _brand, fontSize: 16, fontWeight: FontWeight.w800)),
               // F-28: a green presence dot sat here, beside a hardcoded
               // "Online now". Nothing in this repository tracks presence, so
               // every conversation claimed the other person was online, always.
@@ -654,12 +915,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             Expanded(child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // M17 · UX-18: at most two lines, then "…" (a screen reader
+                // still reads it whole). Unlimited, a long name at large
+                // text took the thread's room: from 2x no message was seen.
                 Text(_closed ? 'Messages' : _participantName,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: _white, fontSize: 15, fontWeight: FontWeight.w700)),
                 // FIT-026's header reads "Nadia Rahman / Your coach" — the
                 // RELATIONSHIP, not a presence claim.
                 if (chatSubtitle(_participantRole) != null)
                   Text(chatSubtitle(_participantRole)!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: _muted.withValues(alpha: 0.75), fontSize: 11)),
               ])),
             // FIT-026 · "Booking sits in the header, because 'can we talk' is
@@ -731,7 +999,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     return _MessageBubble(
                       content: msg['content'] ?? '',
                       mediaPath: meta?[ChatMediaPath.mediaPathKey] as String?,
-                      resolveMediaUrl: _signedUrlFor,
+                      resolveMediaUrl: _mediaResolverFor(msg),
+                      delivery: _deliveries,
                       isMe: isMe,
                       time: msg[_pendingKey] == true
                           ? _sendingLabel
@@ -782,11 +1051,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   enabled: !_closed,
                   controller: _msgCtrl,
                   style: const TextStyle(color: _white, fontSize: 14),
-                  maxLines: null,
+                  // M17 · UX-18: grows to 5 lines (3 above 1.3x), then
+                  // scrolls. Unlimited, a long draft — or the hint, wrapped
+                  // at large text — took the thread's room.
+                  minLines: 1,
+                  maxLines: MediaQuery.textScalerOf(context).scale(12) > 12 * 1.3 ? 3 : 5,
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _send(epoch),
                   decoration: InputDecoration(
                     hintText: _closed ? 'Message...' : 'Message $_participantName...',
+                    // M17 · UX-18: one line, then "…".
+                    hintMaxLines: 1,
                     hintStyle: TextStyle(color: _muted.withValues(alpha: 0.35), fontSize: 13),
                     border: InputBorder.none,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10)),
@@ -829,6 +1104,8 @@ class _MessageBubble extends StatelessWidget {
   /// time — a signed URL, never a public one, and never one stored in the row.
   final String? mediaPath;
   final Future<String> Function(String path)? resolveMediaUrl;
+  /// The screen's live-stream delivery count (M24 · REVIEW_P2 F-3).
+  final int delivery;
   final String participantInitial;
   final bool isMe, showAvatar;
   const _MessageBubble({
@@ -839,6 +1116,7 @@ class _MessageBubble extends StatelessWidget {
     required this.participantInitial,
     this.mediaPath,
     this.resolveMediaUrl,
+    this.delivery = 0,
   });
 
   @override
@@ -850,18 +1128,23 @@ class _MessageBubble extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           if (!isMe) ...[
+            // M17 · UX-51: the avatar grows with its letter (a fixed 30 cut
+            // it off from 2x), and the gap left where none is drawn grows
+            // with it, so the bubbles stay in line.
             if (showAvatar)
-              Container(
-                width: 30, height: 30,
+              TextFitSquare(
+                base: 30,
+                padding: 4,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: _brand.withValues(alpha: 0.15),
                   border: Border.all(color: _brand.withValues(alpha: 0.3))),
-                alignment: Alignment.center,
-                child: Text(participantInitial,
-                  style: const TextStyle(color: _brand, fontSize: 12, fontWeight: FontWeight.w800)))
+                text: participantInitial,
+                style: _initialStyle)
             else
-              const SizedBox(width: 30),
+              Builder(builder: (c) => SizedBox(
+                width: textFitSide(c, participantInitial, _initialStyle,
+                  base: 30, padding: 4))),
             const SizedBox(width: 8),
           ],
           Flexible(
@@ -887,6 +1170,7 @@ class _MessageBubble extends StatelessWidget {
                     ? _PrivateImage(
                         path: mediaPath!,
                         resolve: resolveMediaUrl!,
+                        delivery: delivery,
                         width: MediaQuery.of(context).size.width * 0.60)
                     : Text(content,
                         style: const TextStyle(color: _white, fontSize: 14, height: 1.4))),
@@ -904,30 +1188,108 @@ class _MessageBubble extends StatelessWidget {
 // Every state is explicit: signing, signed-and-loading, loaded, and failed. A
 // failure shows a broken-image mark — never a placeholder that could pass for
 // the real photo (closure-standard invariant I-1).
-class _PrivateImage extends StatelessWidget {
+//
+// M24 · REVIEW_P P-1: the URL is asked for when the bubble is first drawn and
+// when its path changes, not on every build. A signing that failed is not
+// kept by the screen (M23-NF-09), so asking on every build signed it again on
+// every keystroke in the composer (and every frame of the keyboard opening):
+// the bubble flipped between the spinner and the broken mark, and a storage
+// outage got one sign request per keystroke. A bubble whose signing failed
+// keeps its broken mark through rebuilds. It asks again only when it is
+// recreated (scrolled far out of view and back, or the chat reopened), when
+// it is handed another path, or once per live-stream delivery (F-3, below).
+// One that holds a signed URL still asks on a rebuild: the screen answers
+// with the same URL while it is fresh and signs it again once it is not
+// (M23 · D-09).
+//
+// M24 · REVIEW_P2 F-3: a bubble whose signing failed also asks again once each
+// time the live stream delivers ([delivery] changed): a server event, so the
+// connection may be back. Still never on a keystroke.
+//
+// M24 · M23-MS-F2 / REVIEW_P2 F-4: the photo this bubble already shows (its
+// last signed URL, for the same path) stays on screen while it is signed
+// again, while the new URL downloads, and if that re-sign fails: it was
+// swapped for the spinner every ~50 minutes, and for the broken mark when the
+// re-sign failed although its URL was still valid. A bubble handed another
+// path starts afresh.
+class _PrivateImage extends StatefulWidget {
   final String path;
   final Future<String> Function(String path) resolve;
+  final int delivery;
   final double width;
-  const _PrivateImage({required this.path, required this.resolve, required this.width});
+  const _PrivateImage({required this.path, required this.resolve,
+    required this.delivery, required this.width});
 
+  @override
+  State<_PrivateImage> createState() => _PrivateImageState();
+}
+
+class _PrivateImageState extends State<_PrivateImage> {
   static const _spinner = SizedBox(height: 120,
     child: Center(child: CircularProgressIndicator(color: _brand, strokeWidth: 2)));
   static const _broken = Icon(Icons.broken_image_outlined, color: _muted, size: 40);
 
+  Future<String>? _url;
+  bool _failed = false;
+  /// The last URL signed for [widget.path] (M23-MS-F2, F-4).
+  String? _shown;
+  /// A frame of [widget.path]'s photo has been drawn (M23-MS-F2).
+  bool _framed = false;
+
+  void _resolve() {
+    final url = widget.resolve(widget.path);
+    if (identical(url, _url)) return;
+    _url = url;
+    _failed = false;
+    url.then<void>((signed) {
+      if (identical(_url, url) && signed.isNotEmpty) _shown = signed;
+    }, onError: (Object _) {
+      if (identical(_url, url)) _failed = true;
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(_PrivateImage old) {
+    super.didUpdateWidget(old);
+    if (widget.path != old.path) {
+      _shown = null;
+      _framed = false;
+    }
+    if (widget.path != old.path || !_failed ||
+        widget.delivery != old.delivery) {
+      _resolve();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final width = widget.width;
     return FutureBuilder<String>(
-      future: resolve(path),
+      future: _url,
       builder: (_, snap) {
-        if (snap.connectionState != ConnectionState.done) return _spinner;
-        final url = snap.data;
-        if (snap.hasError || url == null || url.isEmpty) return _broken;
+        final done = snap.connectionState == ConnectionState.done;
+        final signed = done && !snap.hasError ? snap.data : null;
+        final url = signed != null && signed.isNotEmpty ? signed : _shown;
+        if (url == null) return done ? _broken : _spinner;
         return ClipRRect(
           borderRadius: BorderRadius.circular(12),
           child: Image.network(url,
+            key: ValueKey(widget.path),
             width: width,
             fit: BoxFit.cover,
-            loadingBuilder: (_, child, progress) => progress == null ? child : _spinner,
+            gaplessPlayback: true,
+            frameBuilder: (_, child, frame, __) {
+              if (frame != null) _framed = true;
+              return child;
+            },
+            loadingBuilder: (_, child, progress) =>
+                progress == null || _framed ? child : _spinner,
             errorBuilder: (_, __, ___) => _broken));
       });
   }
