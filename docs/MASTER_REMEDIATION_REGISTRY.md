@@ -3689,3 +3689,31 @@ The product owner wrote *"authorize OD-QAX-2 / OD-14"* in chat on 2026-10-21, af
 - **Product consequence to accept at apply time:** a coach can no longer assign a nutrition plan to a client who has not accepted. Whether the coach client-detail view can be opened for a `pending` invitee is unverified; if it can, that screen will now surface a refusal and should say so plainly.
 - **A client can still write a row naming an arbitrary `coach_id`** on the `client_id = auth.uid()` arm. That attributes content to a coach rather than reaching a victim; it is a different defect, recorded here and not fixed.
 - **`SECURITY DEFINER` functions that write these tables** bypass RLS and were not audited.
+
+### 7.30 `OD-M28-01`..`OD-M28-04` recorded through §2 — Mission 28 owner decisions — approved 2026-12-21, recorded 2026-12-22 · governance only, no code
+
+The product owner (Julia) approved four decisions in her ChatGPT conversation after Mission 28, on 2026-12-21. They were relayed into Claude's session by her pasted mission briefs. Her Mission 29 brief, relayed 2026-12-22, adds the technical choices: for `OD-M28-01`, Option 6 + Option 4, 20 seconds and the notice wording; for `OD-M28-03`, confirmation order. The same brief authorizes this §2 recording and one documentation-only commit. The ChatGPT conversation itself was not visible to Claude. The owner's exact wording is kept in `cplus-run/mission19/OWNER_DECISIONS_M19.md` §E (programme register, in the Claude project directory outside this repository).
+
+| ID | Decision | Status | Implementation authorized | Implementation performed | Technical verification outstanding |
+|---|---|---|---|---|---|
+| `OD-M28-01` | Coaching-save hold notice: a save is in flight only until the mode is written; one notice, "Your coaching change hasn't been confirmed yet.", if an older failure is still held after 20 seconds; no request timeout or cancellation | Owner-approved decision | **No** — needs a separately authorized mission | No | Yes — the whole test matrix; acceptance questions AQ-1..AQ-3 open |
+| `OD-M28-02` | Drop a held coaching-save failure on account change; never surface A's error in B's session | Owner-approved decision. The current code does not drop the failure at the switch; in the real app it is only kept from showing, by way of `AccountScope` (AQ-4 open) | **No** — the A→B→A regression test is owner-approved but must be written in a separately authorized mission | No (the test is not written) | Yes — the A→B→A test |
+| `OD-M28-03` | Habit recount write-back: the most recently confirmed successful write wins across account generations (confirmation order) | Owner-approved semantic direction | **No** | No — the current code uses initiation order while its entry exists | Yes; server-side atomicity of `habits_points` is **not** addressed |
+| `OD-M28-04` | Six revised Mission 27 order tests ratified (lead ruling LR-1) | Ratified test decision | No further change authorized | n/a — the tests exist in the uncommitted M15–M28 work | Covered by Mission 28's gates; not re-run here |
+
+#### §2 step-by-step disposition
+
+| Step | Disposition |
+|---|---|
+| 1 · decision log | **Done** — four dated 2026-12-21 rows in [`decision-log.md`](decision-log.md) under "Notable engineering calls", next to the 2026-11-15 owner decisions |
+| 2 · register row | **Done as an amendment only** — none of the four has a row in [`MASTER_PRODUCT_DECISIONS.md`](MASTER_PRODUCT_DECISIONS.md); an additive 2026-12-22 amendment says so. No row is promoted and no counter moves |
+| 3 · registry status | **No-op, verified not assumed** — no finding in this registry is `BLOCKED_DECISION` on any of the four. `EC-12` (habit writes) is related but not blocked by them, and its status is unchanged |
+| 4 · progress board | **Change-log entry only** — the decision board counts MASTER rows, and none moved |
+| 5 · supersession | **No-op** — no earlier `decision-log.md` entry is reversed; *"Superseded / revised"* stays empty |
+
+#### Deliberately NOT done or claimed
+
+- **No application or test code is written, changed or claimed.** The requirements are handed off in `cplus-run/mission29/M29_IMPLEMENTATION_HANDOFF.md`. That handoff is preparation, not permission.
+- **`OD-M28-03` does not make the server count atomic.** `habits_points` is still computed by a client read followed by an upsert.
+- **Open acceptance questions** must be answered before code is written: AQ-1..AQ-3 for `OD-M28-01` (AQ-1, what happens when a newer held failure replaces one whose notice already fired, needs an owner decision), and AQ-4 for `OD-M28-02` (must the held record be discarded at the switch itself?).
+- **Not done:** no QA or production readiness is claimed, and nothing is pushed, merged or deployed.

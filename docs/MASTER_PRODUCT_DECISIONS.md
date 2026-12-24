@@ -62,6 +62,17 @@
 > and the `OD-QAX-2` / `OD-14` determinations have no row here** (this register has none —
 > the gap behind `CR-1`). Registry record: §7.28.
 
+> **Amendment, 2026-12-22 — additive, nothing above rewritten.** Four owner decisions that
+> arose in Mission 28 are recorded through §2: **`OD-M28-01`..`OD-M28-04`** (aliases
+> M28-O1..O4) — the held coaching-save notice policy, the account-change drop, the habit
+> recount's confirmation-order rule, and the ratification of six revised tests. **None has
+> a row in this register**, so **no row is promoted to `ANSWERED` and no counter moves**;
+> every row that was undecided remains undecided. The owner's exact wording is kept in
+> `cplus-run/mission19/OWNER_DECISIONS_M19.md` §E (programme register, in the Claude project directory outside this repository). Rationale:
+> [`decision-log.md`](decision-log.md), 2026-12-21 rows. **None of the four authorizes
+> application implementation, and nothing is implemented by this record.** Registry
+> record: §7.30.
+
 ---
 
 ## 0. How to read this
