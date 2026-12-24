@@ -3717,3 +3717,42 @@ The product owner (Julia) approved four decisions in her ChatGPT conversation af
 - **`OD-M28-03` does not make the server count atomic.** `habits_points` is still computed by a client read followed by an upsert.
 - **Open acceptance questions** must be answered before code is written: AQ-1..AQ-3 for `OD-M28-01` (AQ-1, what happens when a newer held failure replaces one whose notice already fired, needs an owner decision), and AQ-4 for `OD-M28-02` (must the held record be discarded at the switch itself?).
 - **Not done:** no QA or production readiness is claimed, and nothing is pushed, merged or deployed.
+
+### 7.31 `AQ-1`..`AQ-5` recorded through §2 — owner answers to the coaching-save acceptance questions, refining `OD-M28-01` and `OD-M28-02` — recorded 2026-12-24 · governance only, no code
+
+The product owner (Julia) approved five answers. They were relayed into Claude's session by her pasted "Mission 30 — Phase 0B" brief, received 2026-12-24 UTC, which authorizes this §2 recording. Two earlier Mission 30 proposal drafts were relayed the same day. Both said AQ-1..AQ-4 were owner-approved. The second added AQ-5 as a proposal needing owner approval. The Phase 0B brief states all five as owner-approved. The questions come from the Mission 29 handoff (`cplus-run/mission29/M29_IMPLEMENTATION_HANDOFF.md`): AQ-1..AQ-3 for `OD-M28-01` and AQ-4 for `OD-M28-02`. AQ-5 is new, from the Mission 30 proposal. The owner's exact wording is kept in `cplus-run/mission19/OWNER_DECISIONS_M19.md` §E.6 (programme register, outside this repository).
+
+| ID | Refines | Decision | Status | Implementation authorized | Implementation performed |
+|---|---|---|---|---|---|
+| `AQ-1` | `OD-M28-01` | No second notice when a held failure is replaced after the 20-second notice has fired, within the same hold episode | Owner-approved decision | **No** | No |
+| `AQ-2` | `OD-M28-01` | A replacement before the notice fires keeps the original timer; it is not restarted | Owner-approved decision | **No** | No |
+| `AQ-3` | `OD-M28-01` | No follow-up "confirmed" message; the existing save outcome messages remain the only outcome messages | Owner-approved decision | **No** | No |
+| `AQ-4` | `OD-M28-02` | The held failure is discarded **immediately** on account change; it must not remain in process-wide state waiting for a later save to settle | Owner-approved decision | **No** — planned as Mission 30 Workstream B, with the A→B→A test | No — the current code still discards only when the later save settles |
+| `AQ-5` | `OD-M28-01` | A fully cleared hold ends its episode; a later, independent failure starts a new hold episode with a fresh 20-second timer and its own one-time notice opportunity if it remains held | Owner-approved decision | **No** | No |
+
+#### Revised status of the §7.30 rows (§7.30 itself is not edited)
+
+| ID | §7.30 said | Status from 2026-12-24 |
+|---|---|---|
+| `OD-M28-01` | "acceptance questions AQ-1..AQ-3 open" | **AQ-1..AQ-3 answered, plus AQ-5.** The policy is unchanged. Implementation is still not authorized |
+| `OD-M28-02` | "The current code does not drop the failure at the switch; in the real app it is only kept from showing, by way of `AccountScope` (AQ-4 open)" | **AQ-4 answered: immediate discard at the switch is required.** The code-state statement remains true until Workstream B is implemented. Implementation and the A→B→A test still need a separately authorized mission |
+| `OD-M28-03`, `OD-M28-04` | — | Unchanged by AQ-1..AQ-5 |
+
+**A related fact, not a decision:** §7.30 and the 2026-12-21 `OD-M28-04` row describe the M15–M28 work as uncommitted. That work, together with the pre-M15 core buildout, is now the owner-authorized local commit `4fd2276`. That commit is on `candidate/p6-2026-12-04` and is not pushed. Its three-time-zone test gate passed. Those records are left as written.
+
+#### §2 step-by-step disposition
+
+| Step | Disposition |
+|---|---|
+| 1 · decision log | **Done** — five 2026-12-24 rows in [`decision-log.md`](decision-log.md) under "Notable engineering calls", after the 2026-12-21 rows |
+| 2 · register row | **Done as an amendment only** — none of the five has a row in [`MASTER_PRODUCT_DECISIONS.md`](MASTER_PRODUCT_DECISIONS.md); an additive 2026-12-24 amendment says so. No row is promoted and no counter moves |
+| 3 · registry status | **No-op, verified not assumed** — no finding in this registry is `BLOCKED_DECISION` on any AQ item or on `OD-M28-01`/`02` |
+| 4 · progress board | **Change-log entry only** — the decision board counts MASTER rows, and none moved |
+| 5 · supersession | **Done** — the first two entries in *"Superseded / revised"*: the `OD-M28-02` row (by AQ-4) and the `OD-M28-01` row (by AQ-1, AQ-2, AQ-3, AQ-5). Both originals are kept unedited. The section's "(none yet …)" placeholder line is replaced by its instruction, reworded to cover revisions ("reversed or revised"), and a table |
+
+#### Deliberately NOT done or claimed
+
+- **No application or test code is written, changed or claimed.** The notice (Workstream A), the account-switch discard (Workstream B) and the habit confirmation order (Workstream C, `OD-M28-03`) all need separate authorization.
+- **No historical row is edited.** The two revised 2026-12-21 rows, and the whole of §7.30, are left exactly as written.
+- **Programme counts are unchanged:** 229 pending owner decisions, 18 of them blocking. AQ-1..AQ-5 were acceptance questions in the Mission 29 handoff, never entries in the pending register, so answering them removes nothing from it.
+- **Not done:** no QA or production readiness is claimed, and nothing is pushed, merged or deployed.

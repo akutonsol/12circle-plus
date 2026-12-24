@@ -73,6 +73,19 @@
 > application implementation, and nothing is implemented by this record.** Registry
 > record: §7.30.
 
+> **Amendment, 2026-12-24 — additive, nothing above rewritten.** The owner's answers to the
+> five coaching-save acceptance questions, **AQ-1..AQ-5**, are recorded through §2. They refine
+> `OD-M28-01` (AQ-1, AQ-2, AQ-3, AQ-5) and `OD-M28-02` (AQ-4: discard the held failure
+> immediately on account change). **None has a row in this register**, so **no row is promoted
+> to `ANSWERED` and no counter moves**. Two 2026-12-21 decision-log rows are revised through
+> §2 step 5, in *"Superseded / revised"*, and both originals are kept unedited. §2 step 5's remark
+> (below) that the section "is empty" is therefore out of date; it is left as written. The owner's
+> exact wording is kept in `cplus-run/mission19/OWNER_DECISIONS_M19.md` §E.6 (programme
+> register, in the Claude project directory outside this repository). Rationale:
+> [`decision-log.md`](decision-log.md), 2026-12-24 rows. **None of the five authorizes
+> application implementation, and nothing is implemented by this record.** Registry
+> record: §7.31.
+
 ---
 
 ## 0. How to read this
