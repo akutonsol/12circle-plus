@@ -78,7 +78,10 @@ class CoachingModeNotifier extends StateNotifier<AsyncValue<CoachingMode>> {
   /// Persists the coaching mode. Throws on failure (including a 0-row write,
   /// which means RLS/id mismatch silently dropped the update) so the caller can
   /// surface it instead of the change quietly reverting on next load.
-  Future<void> setMode(CoachingMode mode) async {
+  /// M30 · WS-B (OD-M28-01 Option 6): [onWritten] is called once, as soon as
+  /// the mode itself is written (the update returned its row), before the
+  /// plan sync and the re-reads after it; never when the write failed.
+  Future<void> setMode(CoachingMode mode, {void Function()? onWritten}) async {
     if (_userId.isEmpty) return;
     if (!mounted || !_isOwnerSignedIn) {
       final error = StateError('coaching mode: the signed-in account changed');
@@ -101,6 +104,7 @@ class CoachingModeNotifier extends StateNotifier<AsyncValue<CoachingMode>> {
       if (mounted) state = prev; // rollback so UI reflects reality
       rethrow;
     }
+    onWritten?.call();
     // Another member signed in while the mode was being saved: the RPC below
     // would rebuild or deactivate THEIR plan.
     if (!_isOwnerSignedIn) {

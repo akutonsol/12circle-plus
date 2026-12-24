@@ -1,6 +1,6 @@
 
-import 'dart:async' show StreamSubscription;
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'dart:async' show StreamSubscription, Timer;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 
 import '../../../core/router/app_router.dart' show kQaToolingEnabled;
 import 'package:flutter/material.dart';
@@ -9,7 +9,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/identity/account_scope.dart'
-    show refreshForAccount, signOutFailedText, signOutOfDevice, signedInUid;
+    show
+        isMixedSession,
+        refreshForAccount,
+        signOutFailedText,
+        signOutOfDevice,
+        signedInUid;
 import '../../../core/config/app_build.dart' show kAppBuild;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/observability/network_failure.dart';
@@ -782,6 +787,15 @@ class _CoachingModeRow extends ConsumerWidget {
   }
 }
 
+/// M30 · WS-B: the coaching sheet's held failure, its notice timer and its
+/// account listener, for tests only (they are process-wide).
+@visibleForTesting
+({bool held, bool timing, bool listening}) debugCoachingSaveHold() => (
+      held: _CoachingModeSheetState._heldFailure != null,
+      timing: _CoachingModeSheetState._holdNotice != null,
+      listening: _CoachingModeSheetState._holdAccount != null,
+    );
+
 class _CoachingModeSheet extends StatefulWidget {
   final CoachingMode current;
 
@@ -875,6 +889,61 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
   /// own failure is said. One at a time: the newest held (the same sentence).
   static ({int apply, String? owner, ScaffoldMessengerState messenger})?
       _heldFailure;
+
+  /// M30 · Workstream B (OD-M28-01 Option 4): said once if a hold lasts.
+  /// It claims no failure, and does not count as the held failure said.
+  static const _notConfirmed = "Your coaching change hasn't been confirmed yet.";
+  static const _noticeAfter = Duration(seconds: 20);
+
+  /// M30 · WS-B: the hold episode's one notice, from the slot going from empty
+  /// to held (AQ-5) until it fires or the slot is cleared. A replacement keeps
+  /// it: never restarted (AQ-2), never a second one (AQ-1).
+  static Timer? _holdNotice;
+
+  /// M30 · WS-B (OD-M28-02, AQ-4): the account changes, the held failure goes:
+  /// at the change, not once a later save settles. By the event's uid, as
+  /// AccountScope (A -> B -> A can be heard after the second change).
+  static StreamSubscription<AuthState>? _holdAccount;
+
+  /// M30 · WS-B: [apply]'s failure held, a newer one in its place, or the
+  /// first of a new hold episode (AQ-5).
+  static void _hold(
+      int apply, String? owner, ScaffoldMessengerState messenger) {
+    // Not one of [owner]'s episodes: theirs starts afresh (AQ-4).
+    if (_heldFailure != null && _heldFailure!.owner != owner) _clearHeld();
+    final opens = _heldFailure == null;
+    _heldFailure = (apply: apply, owner: owner, messenger: messenger);
+    if (!opens) return; // AQ-1, AQ-2: the same episode, the same timer
+    _holdNotice = Timer(_noticeAfter, _sayNotConfirmed);
+    _holdAccount = Supabase.instance.client.auth.onAuthStateChange.listen(
+      (state) {
+        if (isMixedSession(state.session)) return; // nobody's arrival
+        if (state.session?.user.id != _heldFailure?.owner) _clearHeld();
+      },
+      onError: (Object _, StackTrace __) {}, // a failed refresh ends nothing
+    );
+  }
+
+  /// M30 · WS-B: the hold episode is over (dropped, released or the account
+  /// changed): nothing of it is kept, its timer and its listener included.
+  static void _clearHeld() {
+    _heldFailure = null;
+    _holdNotice?.cancel();
+    _holdNotice = null;
+    _holdAccount?.cancel();
+    _holdAccount = null;
+  }
+
+  /// M30 · WS-B: the hold lasted. Only to its member, through a messenger
+  /// still there; the hold itself stays as it was (AQ-3: nothing follows).
+  static void _sayNotConfirmed() {
+    _holdNotice = null;
+    final held = _heldFailure;
+    if (held == null) return;
+    if (_signedIn != held.owner || !held.messenger.mounted) return;
+    held.messenger
+        .showSnackBar(const SnackBar(content: Text(_notConfirmed)));
+  }
 
   Future<void> _apply() async {
     if (_applying) return;
@@ -1100,13 +1169,19 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
   }
 
   /// M28 · B6b-F1: [apply]'s mode save, counted as out until it settles.
+  /// M30 · WS-B (OD-M28-01 Option 6): out only until the mode itself is
+  /// written. Then it has landed, as it does when the save returns: an older
+  /// failure held for it is dropped, though the plan sync after the write may
+  /// still be out (it cannot make the mode unsaved).
   static Future<void> _saveMode(
       ProviderContainer container, CoachingMode chosen, int apply) async {
     _savesOut.add(apply);
     try {
-      await container
-          .read(coachingModeNotifierProvider.notifier)
-          .setMode(chosen);
+      await container.read(coachingModeNotifierProvider.notifier).setMode(
+          chosen, onWritten: () {
+        _savesOut.remove(apply);
+        _markSaved(apply);
+      });
     } finally {
       _savesOut.remove(apply);
     }
@@ -1117,7 +1192,7 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
   static void _markSaved(int apply) {
     if (apply > _latestSave) _latestSave = apply;
     final held = _heldFailure;
-    if (held != null && held.apply < _latestSave) _heldFailure = null;
+    if (held != null && held.apply < _latestSave) _clearHeld();
   }
 
   /// M28 · B6b-F1: a save settled without landing or saying its failure. The
@@ -1127,7 +1202,7 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
   static void _releaseHeldFailure() {
     final held = _heldFailure;
     if (held == null || _savesOut.any((s) => s > held.apply)) return;
-    _heldFailure = null;
+    _clearHeld();
     if (held.apply < _latestSave) return;
     if (_signedIn != held.owner || !held.messenger.mounted) return;
     held.messenger.showSnackBar(
@@ -1149,9 +1224,7 @@ class _CoachingModeSheetState extends State<_CoachingModeSheet> {
     // M28 · B6b-F1: a later save is out: held until it settles.
     if (_savesOut.any((s) => s > apply)) {
       final held = _heldFailure;
-      if (held == null || held.apply < apply) {
-        _heldFailure = (apply: apply, owner: _owner, messenger: messenger);
-      }
+      if (held == null || held.apply < apply) _hold(apply, _owner, messenger);
       return false;
     }
     messenger.showSnackBar(
