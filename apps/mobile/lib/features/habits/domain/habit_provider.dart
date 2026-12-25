@@ -175,7 +175,9 @@ class _HabitWrite {
   /// counted had saved it). If this write is the newest and fails, the day
   /// is counted again from what last saved.
   ///
-  /// M28 · B9-F1b: [by]: the [serial] of the write that saved [saved].
+  /// M28 · B9-F1b: [by]: the write that saved [saved]. M31 · WS-C
+  /// (OD-M28-03): its confirmation number ([_confirmations]), not its
+  /// [serial].
   ({Future<void> after, Habit saved, int by})? recount;
 }
 
@@ -209,19 +211,35 @@ class _Recounts {
 /// [_memberHabitWrites] is (the newer write may be another list's).
 final _memberRecounts = <(String?, String), _Recounts>{};
 
-/// M28 · B9-F1b (REVIEW_B9_F1 R1): each member's habit as the newest write
-/// of it that saved left it ([by]: that write's [_HabitWrite.serial]), by
-/// (member, habit id), shared as [_memberHabitWrites] is. A recount puts this
-/// in place of [_HabitWrite.recount]'s habit when it is newer: a value that
-/// saved without a count (it did not cross the target as the list it was set
-/// on drew the habit) is what the row holds, not the older state the mark
-/// holds. Within one account generation it is kept only while the member
-/// has a write of the habit out or waiting, or a recount of it waiting. Across
-/// generations (A→B→A, OWNER-1) an older generation's write can still be out
-/// when the entry is forgotten (the check sees the newest write only), and
-/// its landing re-creates an entry that nothing removes; which order wins
-/// there is the OWNER-1 decision (REVIEW_B9_F1B R1, R2).
+/// M28 · B9-F1b (REVIEW_B9_F1 R1): each member's habit as the save of it
+/// confirmed last left it, by (member, habit id), shared as
+/// [_memberHabitWrites] is. A recount puts this in place of
+/// [_HabitWrite.recount]'s habit when it was confirmed at or after the save
+/// the mark holds: a value that saved without a count (it did not cross the
+/// target as the list it was set on drew the habit) is what the row holds,
+/// not the older state the mark holds. Within one account generation it is
+/// kept only while the member has a write of the habit out or waiting, or a
+/// recount of it waiting.
+///
+/// M31 · WS-C (OD-M28-03, OWNER_DECISIONS_M19 §E.6): [by] is the save's
+/// confirmation number ([_confirmations]), so the last CONFIRMED save wins,
+/// not the last started. Across generations (A→B→A) an older generation's
+/// write can be confirmed after a newer list's, and this then holds it (the
+/// order answers are processed in on this device; what the server committed
+/// last is not known here: WS-C spec C.3). Such a write can also land after the entry was forgotten (the
+/// check sees the newest write only) and re-create it; that cannot change a
+/// recount: a mark is set in the same synchronous run as its save, and from
+/// then until its recount is over the key always has a write or a recount
+/// waiting, so no entry confirmed at or after the mark is forgotten, and any
+/// entry forgotten is older than the mark. A re-created entry may stay until
+/// the member next writes the habit (memory only). Saves are compared only
+/// within one key: another member's never touch this member's.
 final _memberSaved = <(String?, String), ({int by, Habit habit})>{};
+
+/// M31 · WS-C (OD-M28-03): successful saves, numbered in the order they are
+/// confirmed (processed), across lists, members and generations: a larger
+/// number was confirmed later. A failed write takes none. Never reused.
+int _confirmations = 0;
 
 // ── Notifier that persists to Supabase ────────────────────────────────────────
 class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
@@ -253,18 +271,19 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
   /// M28 · B9-F1: the member's recounts of each habit that wait.
   final Map<(String?, String), _Recounts> _recounts;
 
-  /// M28 · B9-F1b: the member's habits as their newest saved write left
-  /// them ([_memberSaved]).
+  /// M28 · B9-F1b: the member's habits as the save of them confirmed last
+  /// left them ([_memberSaved]).
   final Map<(String?, String), ({int by, Habit habit})> _saved;
 
-  /// M28 · B9-F1b: the write numbered [serial] saved [habit]. A later step of
-  /// the same series (the same number) is newer.
-  void _savedBy(int serial, Habit habit) {
-    final key = (_owner, habit.id);
-    final last = _saved[key];
-    if (last == null || serial >= last.by) {
-      _saved[key] = (by: serial, habit: habit);
-    }
+  /// M28 · B9-F1b: a write's save of [habit] is confirmed now: called only
+  /// once the server has answered it as saved. M31 · WS-C (OD-M28-03): it
+  /// takes the next confirmation number ([_confirmations]), returned, and is
+  /// what last saved, whichever write was started first (it compared the
+  /// writes' [_HabitWrite.serial]s: the order they were started in).
+  int _savedBy(Habit habit) {
+    final by = ++_confirmations;
+    _saved[(_owner, habit.id)] = (by: by, habit: habit);
+    return by;
   }
 
   /// M28 · B9-F1b: [key] has no write out or waiting and no recount waiting:
@@ -556,6 +575,8 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
     if (before != null && !identical(before.by, this)) {
       _supersede(before);
     }
+    // M31 · WS-C (OD-M28-03): this tick's confirmation number, once saved.
+    late final int confirmed;
     try {
       if (before != null && _waitsFor(before)) {
         try {
@@ -570,7 +591,7 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
       }
       await _svc.logHabit(habitId, completed: newCompleted, value: newCompleted ? habit.targetValue.toDouble() : 0);
       write.saved.habit = ticked.firstWhere((h) => h.id == habitId);
-      _savedBy(write.serial, write.saved.habit); // M28 · B9-F1b
+      confirmed = _savedBy(write.saved.habit); // M28 · B9-F1b, M31 · WS-C
     } catch (e, st) {
       reportError('LiveHabitNotifier.toggleComplete', e, st);
       _failures[habitId] = e;
@@ -592,7 +613,7 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
       _rereadIfReplaced();
     }
     await _scoreSaved(habit, newCompleted, ticked, 'LiveHabitNotifier.toggleComplete',
-        followed: write.followed, by: write.serial);
+        followed: write.followed, by: write.serial, confirmed: confirmed);
     return true;
   }
 
@@ -605,10 +626,14 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
   /// M27 · B7 · REVIEW_B4c F1: [followed]: a newer write of the habit is queued
   /// after the one that landed; what it saves decides (M23 · D-13).
   ///
-  /// M28 · B9-F1: [by]: the [_HabitWrite.serial] of the write that saved.
+  /// M28 · B9-F1: [by]: the [_HabitWrite.serial] of the write that saved
+  /// (the order writes were started in, for the B9-F1 drop rule).
+  ///
+  /// M31 · WS-C (OD-M28-03): [confirmed]: that save's confirmation number
+  /// ([_savedBy]), which the mark carries.
   Future<void> _scoreSaved(
       Habit habit, bool nowDone, List<Habit> shown, String origin,
-      {bool followed = false, required int by}) async {
+      {bool followed = false, required int by, required int confirmed}) async {
     // Saved. Scoring is best-effort and never undoes a saved tick.
     // P0-FL-59e · counted from THIS member's habits, so for this member only:
     // `addHabitPoints` SETS the day's habits_points, and after a switch it set
@@ -649,7 +674,7 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
       _habitWrites[(_owner, habit.id)]?.recount = (
         after: count,
         saved: shown.firstWhere((h) => h.id == habit.id),
-        by: by, // M28 · B9-F1b
+        by: confirmed, // M28 · B9-F1b, M31 · WS-C
       );
       await count;
       final completed = updated.where((h) => h.isCompletedToday).length;
@@ -679,9 +704,12 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
   /// after that count, the habit as it saved before this failure would
   /// overwrite what saved since ([_Recounts]).
   ///
-  /// M28 · B9-F1b (REVIEW_B9_F1 R1): the habit is put in as the newest write
-  /// of it that saved left it ([_memberSaved]), when that write is newer than
-  /// the one the mark holds: a value that saved without a count since.
+  /// M28 · B9-F1b (REVIEW_B9_F1 R1): the habit is put in as the save of it
+  /// confirmed last left it ([_memberSaved]), when that save was confirmed
+  /// at or after the one the mark holds: a value that saved without a count
+  /// since. M31 · WS-C (OD-M28-03): by confirmation order, not by the order
+  /// the writes were started in; the drop rule above stays on
+  /// [_HabitWrite.serial]s.
   void _recount(_HabitWrite write, List<Habit> shown, String origin) {
     final mark = write.recount;
     if (mark == null) return;
@@ -815,14 +843,15 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
         }
         series.saved = series.last.habit =
             step.shown.firstWhere((h) => h.id == habitId);
-        _savedBy(write.serial, series.saved); // M28 · B9-F1b
+        final confirmed = _savedBy(series.saved); // M28 · B9-F1b, M31 · WS-C
         // Only a value that moved the habit across its target changes what
         // the day has earned: each step of a slider drag past it does not.
         if (isCompleted != before.isCompletedToday) {
           await _scoreSaved(
               before, isCompleted, step.shown, 'LiveHabitNotifier.updateValue',
               followed: !series.open, // B7 · REVIEW_B4c F1
-              by: write.serial);
+              by: write.serial,
+              confirmed: confirmed);
         }
         step.said.complete(true);
       }
