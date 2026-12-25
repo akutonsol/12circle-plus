@@ -177,7 +177,7 @@ class _HabitWrite {
   ///
   /// M28 · B9-F1b: [by]: the write that saved [saved]. M31 · WS-C
   /// (OD-M28-03): its confirmation number ([_confirmations]), not its
-  /// [serial].
+  /// [serial]. M31 · B9F1-R7: a count of another habit sets it too.
   ({Future<void> after, Habit saved, int by})? recount;
 }
 
@@ -302,6 +302,34 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
       recounts.counted = serial;
     }
   }
+
+  /// M31 · B9F1-R7: the count [count] drew each habit in [counted] other than
+  /// [except] as its list shows it — for one with a write out or waiting, as
+  /// if that write had saved. Its newest write is marked: if it fails, the day
+  /// is counted again after this count (and after any count already marked),
+  /// with the habit as its save confirmed last left it ([_saved]; with none,
+  /// as the write's run last saved it), never as drawn. [by]: the confirmation
+  /// number at the count. Not a count of that habit ([_countedBy]): it never
+  /// stands in for the habit's own waiting recount.
+  void _markOthers(
+      List<Habit> counted, String except, Future<void> count, int by) {
+    for (final h in counted) {
+      if (h.id == except) continue;
+      final key = (_owner, h.id);
+      final newest = _habitWrites[key];
+      if (newest == null) continue;
+      final prev = newest.recount;
+      newest.recount = (
+        after: prev == null ? count : _bothAnswered(prev.after, count),
+        saved: _saved[key]?.habit ?? newest.saved.habit,
+        by: by,
+      );
+    }
+  }
+
+  /// M31 · B9F1-R7: done once [a] and [b] are both answered; never an error.
+  static Future<void> _bothAnswered(Future<void> a, Future<void> b) =>
+      Future.wait([a, b]).then<void>((_) {}, onError: (Object _) {});
 
   /// Whether this list waits for [before], the member's write of the habit
   /// queued before its own: only in the same account generation (see
@@ -676,6 +704,7 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
         saved: shown.firstWhere((h) => h.id == habit.id),
         by: confirmed, // M28 · B9-F1b, M31 · WS-C
       );
+      _markOthers(counted, habit.id, count, confirmed); // M31 · B9F1-R7
       await count;
       final completed = updated.where((h) => h.isCompletedToday).length;
       // 12 Circle Score (each once-per-day via server dedup).
@@ -732,8 +761,11 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
           final counted = [
             for (final h in list) h.id == mark.saved.id ? saved : h,
           ];
-          await _score.addHabitPoints(
+          final count = _score.addHabitPoints(
               counted.where((h) => h.isCompletedToday).length, counted.length);
+          // M31 · B9F1-R7: a recount is a count too.
+          _markOthers(counted, mark.saved.id, count, _confirmations);
+          await count;
         } catch (e, st) {
           reportError('$origin.points', e, st);
         }
