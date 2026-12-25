@@ -86,6 +86,17 @@
 > application implementation, and nothing is implemented by this record.** Registry
 > record: §7.31.
 
+> **Amendment, 2026-12-24 (second) — additive, nothing above rewritten.** The product owner
+> authorized implementation of **`OD-M28-03`** (Mission 31 Workstream C: the habit recount
+> follows confirmation order), together with two sequential local commits of it and of the
+> client-only fix `B9F1-R7`. This happened after the Mission 31 integration review.
+> **`OD-M28-03` has no row in this register**, so **no row is promoted to `ANSWERED` and no
+> counter moves**. The 2026-12-21 decision-log row is revised in *"Superseded / revised"* and
+> kept unedited. The five Workstream C open questions stay **undecided**. The owner's exact
+> wording is kept in `cplus-run/mission19/OWNER_DECISIONS_M19.md` §E.7 (programme
+> register, outside this repository). Rationale: [`decision-log.md`](decision-log.md),
+> 2026-12-24 `OD-M28-03` row. Registry record: §7.32.
+
 ---
 
 ## 0. How to read this

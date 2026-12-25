@@ -3756,3 +3756,54 @@ The product owner (Julia) approved five answers. They were relayed into Claude's
 - **No historical row is edited.** The two revised 2026-12-21 rows, and the whole of §7.30, are left exactly as written.
 - **Programme counts are unchanged:** 229 pending owner decisions, 18 of them blocking. AQ-1..AQ-5 were acceptance questions in the Mission 29 handoff, never entries in the pending register, so answering them removes nothing from it.
 - **Not done:** no QA or production readiness is claimed, and nothing is pushed, merged or deployed.
+
+### 7.32 `OD-M28-03` authorized for implementation — Mission 31 Workstream C, with `B9F1-R7` — recorded 2026-12-24 · two local commits, client-only
+
+**Source.** The product owner (Julia) relayed this in a pasted brief on 2026-12-24, after the Mission 31 integration review (`cplus-run/mission31/final/MISSION31_INTEGRATION_REVIEW.md`). Her words were "I authorize implementation of OD-M28-03 (Workstream C)." and "I authorize two sequential local commits, in the order and with the exact file contents and hashes specified in" that review. The wording is kept in `cplus-run/mission19/OWNER_DECISIONS_M19.md` §E.7, and the brief verbatim in `cplus-run/mission31/section2/relayed_brief/`.
+
+| ID | Decision (unchanged) | Status | Implementation authorized | Implementation performed |
+|---|---|---|---|---|
+| `OD-M28-03` | A recount writes back the most recently **confirmed** successful save, across account generations: confirmation order, not the order writes were started (§7.30) | Owner-approved decision | **Yes** (2026-12-24) | **Yes**: local commit 1 on `candidate/p6-2026-12-04`, after `4811cd2` |
+| `B9F1-R7` | No decision. A client-only P3 fix: when another habit's count drew a write that then fails, the day is counted again | — | **Yes**, as commit 2 (the same brief) | **Yes**: local commit 2, whose parent is commit 1 |
+
+The commit hashes are recorded in `cplus-run/mission31/commit/`.
+
+**What changed in the code.** Only `apps/mobile/lib/features/habits/domain/habit_provider.dart` changes:
+- Each confirmed save takes a monotonic confirmation number, and the recount compares those numbers.
+- The B9-F1 drop rule stays on start serials.
+- `B9F1-R7` marks the newest write of every other habit a count drew, and chains those marks.
+
+There are two new widget tests: `m31_wsc_recount_confirmation_order_test.dart` and `m31_b9f1r7_other_habit_count_test.dart`. No backend, RPC, migration or Edge Function is touched.
+
+**Evidence.** All of it is local and mocked:
+- **Gates:** the focused habit set passed 359/0/0 (Workstream C) and 370/0/0 (final) in each of three time zones. A further 75 files (indirect widget tests and lib-wide guards) passed 577/0/0.
+- **Analyzer:** unchanged at 283 issues.
+- **Mutants:** Workstream C killed 14 of 16; Task 2 killed 10 of 13 targeted, plus the revert.
+- **Reviews:** security APPROVE-WITH-NOTES, QA VERIFIED-WITH-NOTES, UX PASS-WITH-NOTES, 0 blocking.
+- **Static guards:** 12 of 13 pass. Guard 07 fails identically at `4811cd2` itself, on a file outside this change.
+
+#### §2 step-by-step disposition
+
+| Step | Disposition |
+|---|---|
+| 1 · decision log | **Done**: one 2026-12-24 row in [`decision-log.md`](decision-log.md) |
+| 2 · register row | **Done as an amendment only**: `OD-M28-03` has no row in [`MASTER_PRODUCT_DECISIONS.md`](MASTER_PRODUCT_DECISIONS.md). No row is promoted and no counter moves |
+| 3 · registry status | **No-op, verified not assumed**: no finding here is `BLOCKED_DECISION` on `OD-M28-03` |
+| 4 · progress board | **Change-log entry only** |
+| 5 · supersession | **Done**: the 2026-12-21 `OD-M28-03` row is revised in *"Superseded / revised"* (implementation status only). The original is kept unedited, and so is §7.30 |
+
+#### Deliberately NOT done or claimed
+
+- **The five Workstream C open questions are not decided.** They cover:
+  - waiting across generations;
+  - a `logHabit` timeout;
+  - whether the rule also governs the row shown;
+  - a write whose answer was lost but which committed;
+  - B9-F2.
+- **Not done in this change:**
+  - residual F4 (H's own count replaces a chained mark);
+  - the T11b cross-generation test;
+  - Guard 07 / SEC-R3.
+  Each is separate work.
+- **`habits_points` is still not atomic on the server.**
+- **No QA or production readiness is claimed, and nothing is pushed, merged or deployed.**
