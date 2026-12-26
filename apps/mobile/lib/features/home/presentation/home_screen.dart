@@ -1642,6 +1642,14 @@ void _showRateCoachDialog(BuildContext context, String coachId) {
                 }
               } catch (e, st) {
                 reportError('home.rateCoach', e, st);
+                // M32 · M27R · B4-F4: an answer that was lost may hide a
+                // stored review: the coach's reviews are read again for its
+                // writer (as on success below), so they show what the server
+                // holds. The dialog still says it was not submitted.
+                if (isNetworkFailure(e) && container != null) {
+                  refreshForAccount(container, owner,
+                      (live) => live.invalidate(coachReviewsProvider(coachId)));
+                }
                 if (accountLeft(owner)) { textCtrl.clear(); return; }
                 setSt(() {
                   saving = false;

@@ -167,9 +167,10 @@ void main() {
       act: (t) => t.tap(find.byTooltip('Remove your voice note')),
       editorInNewCopy: false,
       ownReads: 2,
-      goneReads: 2,
-      // The gone copy reads again even when nothing was removed (as before).
-      refusedReads: 2,
+      // M32 · M27R · B3-F7: a gone editor and section read nothing again
+      // (they read 2 here, landed or refused, before).
+      goneReads: 0,
+      refusedReads: 0,
       // REVIEW_B3 F3: said whatever the removal answered, as the screen
       // that made it reads again whatever it answered: the new copy once.
       refusedNewReads: 1,
@@ -194,7 +195,7 @@ void main() {
       },
       editorInNewCopy: false,
       ownReads: 2,
-      goneReads: 2,
+      goneReads: 0, // M32 · M27R · B3-F7 (was 2)
       refusedReads: 0,
       refusedNewReads: 0,
       landed: () => rowOfA()['voice_url'] = 'voice/a2.m4a',
@@ -215,7 +216,7 @@ void main() {
       },
       editorInNewCopy: true,
       ownReads: 1,
-      goneReads: 1,
+      goneReads: 0, // M32 · M27R · B3-F7 (was 1)
       refusedReads: 0,
       refusedNewReads: 0,
       landed: () => server.tables['coach_coaching_packs']!.add({

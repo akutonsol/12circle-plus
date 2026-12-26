@@ -4,7 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/identity/landed_writes.dart';
-import '../../dashboard/domain/still_reading.dart' show signedInUid;
+import '../../../core/observability/network_failure.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid, stoppedFor;
 import '../../exercise_database/data/custom_exercise_service.dart';
 import '../../exercise_database/data/models/exercise_detail_model.dart';
 import '../../exercise_database/domain/custom_exercise_provider.dart'
@@ -94,12 +95,22 @@ class _ExerciseReviewScreenState extends State<ExerciseReviewScreen> {
     // exercise library) gains the approved exercise: read again for the
     // account that approved it, in its generation now (A -> B -> A
     // included), whether or not this screen is still there.
-    if (ok && approve) {
+    // M32 · M27R · B4-F4: also when the approve's answer was lost (it may
+    // have landed): the never-disposed list then shows what the server holds.
+    // A refusal the server answered changed nothing and reads nothing.
+    if (approve && (ok || isNetworkFailure(_svc.lastError))) {
       refreshForAccount(container, owner,
           (live) => live.invalidate(globalApprovedExercisesProvider));
     }
     if (!mounted) return;
     setState(() => _busy.remove(ex.id));
+    // M32 · M27R · B1-F9: another account signed in while the write was out,
+    // and this tree is not drawn again: nothing more is read (it would go out
+    // as them) or said here. Recorded, as the sibling screens do.
+    if (stoppedFor(owner, 'ExerciseReviewScreen._moderate',
+        approve ? 'approve "${ex.name}"' : 'reject "${ex.name}"')) {
+      return;
+    }
     // P0-FL-50a · the service has recorded the failure (a 0-row update
     // included); the admin is told which action did not happen.
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(

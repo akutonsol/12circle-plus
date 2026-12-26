@@ -1,5 +1,5 @@
 import '../../../core/utils/finite_number.dart';
-import 'dart:async' show StreamSubscription, unawaited;
+import 'dart:async' show Completer, StreamSubscription, unawaited;
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show Uint8List, kIsWeb, listEquals;
 import 'package:flutter/rendering.dart' show OverflowBoxFit;
@@ -417,9 +417,23 @@ class _ProgressScreenState extends State<ProgressScreen>
   /// fails, what is on screen stays and the failed refresh is said, with a
   /// Refresh (P0-FL-56a) — the photo IS saved, and "Could not load your
   /// progress" in its place hid both facts.
+  /// M32 · M27R · B3b-F8: settles when the newest [_loadData] has; a
+  /// [_refresh] whose own load was superseded waits for it.
+  Future<void>? _loadOut;
+
   Future<void> _loadData({String? afterPhotoOf}) async {
     if (!mounted) return;
     if (_signedIn != _owner) return _followAccount();
+    final settled = Completer<void>();
+    _loadOut = settled.future;
+    try {
+      await _loadDataFor(afterPhotoOf: afterPhotoOf);
+    } finally {
+      settled.complete();
+    }
+  }
+
+  Future<void> _loadDataFor({String? afterPhotoOf}) async {
     final uid = _owner;
     final seq = ++_loadSeq;
     bool stale() => seq != _loadSeq || _signedIn != uid;
@@ -600,6 +614,14 @@ class _ProgressScreenState extends State<ProgressScreen>
     final mine = _refreshing = Object();
     try {
       await _loadData(afterPhotoOf: afterPhotoOf);
+      // M32 · M27R · B3b-F8 (REVIEW_B3 F2's pattern): a newer load (a landed
+      // signal's) may have superseded this one; another Refresh does nothing
+      // until the newest has settled too.
+      for (var out = _loadOut; out != null;) {
+        await out;
+        if (identical(out, _loadOut)) break;
+        out = _loadOut;
+      }
     } finally {
       if (identical(_refreshing, mine)) _refreshing = null;
     }

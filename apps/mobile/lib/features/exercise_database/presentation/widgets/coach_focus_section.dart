@@ -212,6 +212,15 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
   /// cancelled with its sheet, or here when the section goes first.
   final _packListeners = <StreamSubscription<void>>{};
 
+  /// M32 · M27R · B3-F7: each open editor's sign-in counter (an auth
+  /// subscription). Disposed with its sheet, or here when the section goes
+  /// first: torn down with the sheet open, `whenComplete` never runs.
+  final _editorSignIns = <_SignIns>{};
+
+  /// M32 · M27R · B3b-F8: the newest read of the overlay; [_retry] stays busy
+  /// until it has settled, not only its own (superseded) read.
+  Future<void>? _loadOut;
+
   @override
   void initState() {
     super.initState();
@@ -227,6 +236,10 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
       l.cancel();
     }
     _packListeners.clear();
+    for (final s in _editorSignIns) {
+      s.dispose();
+    }
+    _editorSignIns.clear();
     _signIns.dispose();
     super.dispose();
   }
@@ -247,7 +260,13 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
   /// P0-FL-59d r4 · the read goes out as whoever is signed in, and the key is
   /// only as new as the last build: with nothing drawn in between, coach B's
   /// overlay was read under A's key, shown to A as theirs, and saved over A's.
-  Future<void> _loadFor(String key, bool staff) async {
+  Future<void> _loadFor(String key, bool staff) =>
+      _loadOut = _loadForNow(key, staff);
+
+  Future<void> _loadForNow(String key, bool staff) async {
+    // M32 · M27R · B3-F7: a gone section reads nothing (an editor's write
+    // that lands after it went calls [_load]).
+    if (!mounted) return;
     if (_signedInUid != _uidOf(key)) {
       if (mounted) setState(() => _loadedKey = null);
       return;
@@ -284,7 +303,15 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
     final key = _loadedKey;
     if (_retrying || key == null) return;
     setState(() => _retrying = true);
-    await _loadFor(key, key.endsWith('|staff'));
+    // M32 · M27R · B3b-F8 (REVIEW_B3 F2's pattern): busy until the NEWEST
+    // read has settled; a landed signal's read may have superseded this one.
+    var out = _loadFor(key, key.endsWith('|staff'));
+    while (true) {
+      await out;
+      final newest = _loadOut;
+      if (newest == null || identical(out, newest)) break;
+      out = newest;
+    }
     if (mounted) setState(() => _retrying = false);
   }
 
@@ -460,6 +487,11 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
     // all, and is said (or its failure is) to the sign-in it was asked in: one
     // the coach was away during is asked for again.
     final signIns = _SignIns();
+    _editorSignIns.add(signIns); // M32 · M27R · B3-F7
+    void stopSignIns() {
+      _editorSignIns.remove(signIns);
+      signIns.dispose();
+    }
     Future<void> read<T>(Future<T> Function() ask,
         void Function(T) answered, void Function(Object) failed) async {
       while (mine()) {
@@ -534,7 +566,7 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
       // built on this path, and none of them is attached to a field yet.
       for (final c in [focusCtl, noteCtl, videoCtl, packNameCtl]) { c.dispose(); }
       stopPacks();
-      return signIns.dispose();
+      return stopSignIns();
     }
     DateTime? expiryDate() => switch (expiry) {
       'today' => DateTime.now().add(const Duration(hours: 18)),
@@ -585,7 +617,9 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
             }
             // M25 · FIX4 · M25-A11Y-05: the sheet may have been closed during
             // the save, and its controllers with it (I4A-10).
-            if (ctx.mounted) packNameCtl.clear();
+            // M32 · M27R · B3-F7: a closed sheet reads its packs no more.
+            if (!ctx.mounted) return;
+            packNameCtl.clear();
             await loadPacks();
             savingPack = false;
             if (ctx.mounted) setSheet(() {});
@@ -737,7 +771,10 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
                       if (!cleared) {
                         voiceClearError = couldntMessage('remove your voice note', _svc.lastError);
                       }
-                      await rereadSheet();
+                      // M32 · M27R · B3-F7: only an open sheet reads its
+                      // overlay again; the section reads its own while it is
+                      // there ([_loadFor]).
+                      if (ctx.mounted) await rereadSheet();
                       if (!mine()) return _forget(owner);
                       _load(); if (ctx.mounted) setSheet(() {});
                     }),
@@ -773,7 +810,8 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
                 // note is saved, mounted or not; other copies read it again,
                 // this section does below.
                 sayLanded(LandedData.coachFocus, owner, from: this);
-                await rereadSheet();
+                // M32 · M27R · B3-F7: as the removal above.
+                if (ctx.mounted) await rereadSheet();
                 if (!mine()) return _forget(owner);
                 _load(); if (ctx.mounted) setSheet(() {});
               })),
@@ -815,7 +853,7 @@ class _CoachFocusSectionState extends ConsumerState<CoachFocusSection> {
       }))),
     ).whenComplete(() {
       stopPacks();
-      signIns.dispose();
+      stopSignIns();
     });
   }
 }
