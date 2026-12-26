@@ -5,8 +5,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 /// OD-24 · the minimum-app-build gate (migration 236), app side.
 ///
 /// The build number this binary reports to the server in the `x-app-build`
-/// header on every request. It is pubspec.yaml's `+N` (a test keeps them equal);
-/// a release pipeline may override it with `--dart-define=APP_BUILD=<N>`.
+/// header on every request. Unset, it is the literal default below, which
+/// app_build_gate_test.dart holds equal to pubspec.yaml's `+N`.
+/// `flutter build --build-number` does NOT change it, so a build with its own
+/// number must pass the same value as `--dart-define=APP_BUILD`: build with
+/// `scripts/flutter_build.sh`, which passes both (dart_defines/README.md;
+/// test/unit/app_build_number_guard_test.dart guards the build commands).
 ///
 /// The server only ACTS on it when the owner turns enforcement on and sets a
 /// minimum (app_release_policy, OFF by default): a scoring RPC then answers an

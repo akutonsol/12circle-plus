@@ -32,6 +32,51 @@ every `flutter run`, `flutter test` and IDE launch that omitted
 `--dart-define-from-file` connected to production (ENV-4, P0). Those three
 constants now live in `prod.json` and nowhere else.
 
+## Build number (`APP_BUILD`)
+
+The app reports its build number to the server in the `x-app-build` header
+(minimum-build gate, migration 236). That number is the compile-time define
+`APP_BUILD` ([`lib/core/config/app_build.dart`](../lib/core/config/app_build.dart)).
+Unset, it is the literal `defaultValue: 1` in that file, which
+`test/unit/app_build_gate_test.dart` holds equal to `pubspec.yaml`'s `+N`: bump
+pubspec and that test fails until the default is edited to match. Flutter's
+`--build-number` does **not** set it, so the two must always be passed together,
+with the same value.
+
+Build with the wrapper, which does exactly that:
+
+```bash
+scripts/flutter_build.sh web --dart-define-from-file=dart_defines/qa.json
+scripts/flutter_build.sh ipa --build-number=42 --dart-define-from-file=dart_defines/prod.json
+```
+
+- With no `--build-number`, both values are `pubspec.yaml`'s `+N` (the wrapper
+  reads it from pubspec, not from `app_build.dart`).
+- With `--build-number=N` (or `--build-number N`), both are `N`.
+- It refuses any argument that mentions `APP_BUILD`, so every define spelling
+  Flutter accepts (`--dart-define`, `-D`, `--DartDefines`, with `=` or a separate
+  value) is refused. It also refuses an `APP_BUILD` inside a
+  `--dart-define-from-file` file, and a build number that is not a whole number.
+- `FLUTTER_BUILD_SH_DRY_RUN=1 scripts/flutter_build.sh …` prints the command
+  instead of running it. A generic `DRY_RUN` is ignored on purpose.
+
+On Android, Flutter saves the build number for Gradle (`android/local.properties`)
+but not the defines, so a later Android Studio or `./gradlew` build run outside
+the wrapper may reuse that `versionCode` while `APP_BUILD` falls back to its default.
+
+If you call `flutter build` directly and give it a build number, give the same
+number to `APP_BUILD` in the same command:
+
+```bash
+flutter build appbundle --build-number="$N" --dart-define=APP_BUILD="$N" \
+  --dart-define-from-file=dart_defines/prod.json
+```
+
+Never put `APP_BUILD` in a define file. `test/unit/app_build_number_guard_test.dart`
+fails if a build command in the repository's docs, shell scripts, workflows,
+HTML or `package.json`, or a define file, breaks these rules. The wrapper does not pick the build number; how `N` is assigned is a
+release decision.
+
 ## What must never be here
 
 Server secrets — the Anthropic API key above all. The AI nutrition feature
