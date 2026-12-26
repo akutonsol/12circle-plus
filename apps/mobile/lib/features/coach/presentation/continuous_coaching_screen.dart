@@ -9,6 +9,7 @@ import '../data/coach_program_service.dart';
 import '../domain/program_weeks.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../../core/widgets/role_gate.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid, stoppedFor;
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../../../core/widgets/spread_wrap.dart';
 
@@ -81,12 +82,22 @@ class _State extends ConsumerState<ContinuousCoachingScreen> {
     final p = _program;
     if (p == null) return;
     final session = _firstLoad.session;
+    final owner = signedInUid();
     setState(() { _busy = true; _eval = null; _applied = null; _status = null; });
     final ok = await _svc.submitWeeklyFeedback(p['id'] as String, _week, {
       'completion_pct': _completion, 'recovery': _recovery, 'energy': _energy,
       'pain': _pain ? ['reported'] : [],
     });
     if (!_firstLoad.isCurrent(session)) return; // another member now
+    // M32 · OW-2 #6: `isCurrent` lags the auth client until the next build;
+    // another account signed in while the save was out, and this tree is not
+    // drawn again: the evaluation is not asked for (it would go out as them).
+    if (stoppedFor(owner, 'ContinuousCoaching._evaluate', 'evaluate the week')) {
+      // OW-2 fix 1: not busy for good when A comes back with no frame
+      // between (A -> B -> A); no setState, so no frame for B, nothing said.
+      if (mounted) _busy = false;
+      return;
+    }
     // M23 · C-10: a failed save told the coach to "apply migration 094" (a
     // developer's step); now the app's own failure sentence. Recorded by the
     // service (CC-1). M24 · M23-NF-10: with why it failed, so an offline save
@@ -94,6 +105,12 @@ class _State extends ConsumerState<ContinuousCoachingScreen> {
     if (!ok) { final why = _svc.lastError; if (mounted) setState(() { _busy = false; _status = couldntMessage('save the feedback', why); }); return; }
     final e = await _svc.evaluateWeek(p['id'] as String, _week);
     if (!mounted || !_firstLoad.isCurrent(session)) return;
+    // OW-2 fix round 2 (security F2): the same lag after the evaluation —
+    // A's evaluation is not drawn for another account (B1-F9).
+    if (stoppedFor(owner, 'ContinuousCoaching._evaluate', 'show the evaluation')) {
+      _busy = false; // no setState: no frame for B, nothing said
+      return;
+    }
     setState(() {
       _busy = false;
       _eval = e;
@@ -109,9 +126,16 @@ class _State extends ConsumerState<ContinuousCoachingScreen> {
     final p = _program;
     if (p == null) return;
     final session = _firstLoad.session;
+    final owner = signedInUid();
     setState(() { _busy = true; _status = null; });
     final r = await _svc.regenerateProgram(p['id'] as String, _week, approved: approved);
     if (!mounted || !_firstLoad.isCurrent(session)) return;
+    // OW-2 fix round 2 (security note 5): `isCurrent` lags the auth client;
+    // the regeneration's result is not drawn for another account (B1-F9).
+    if (stoppedFor(owner, 'ContinuousCoaching._apply', 'show the regeneration')) {
+      _busy = false; // no setState: no frame for B, nothing said
+      return;
+    }
     setState(() {
       _busy = false; _applied = r;
       // M17 · CC-1: a failed request is not "unavailable — apply migration".

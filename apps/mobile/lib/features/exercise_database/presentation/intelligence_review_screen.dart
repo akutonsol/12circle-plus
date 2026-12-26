@@ -9,7 +9,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/identity/landed_writes.dart';
-import '../../dashboard/domain/still_reading.dart' show signedInUid;
+import '../../dashboard/domain/still_reading.dart' show signedInUid, stoppedFor;
 import '../data/custom_exercise_service.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../../core/widgets/role_gate.dart';
@@ -165,6 +165,15 @@ class _State extends ConsumerState<IntelligenceReviewScreen> {
     // M27 · REVIEW_B3 F5: nothing more on a screen that is gone (it read the
     // attributes again, as whoever was signed in by then).
     if (!mounted || !_firstLoad.isCurrent(session)) return; // another member now
+    // M32 · OW-2 #7 (as M27R B1-F9): another account signed in while the
+    // review was out, and this tree is not drawn again: nothing more is read
+    // (it would go out as them) or said here.
+    if (stoppedFor(owner, 'IntelligenceReview._act', 'review $attribute')) {
+      // OW-2 fix 1: not busy for good when A comes back with no frame
+      // between (A -> B -> A); no setState, so no frame for B, nothing said.
+      if (mounted) _busy = false;
+      return;
+    }
     if (ok) { _attrsFor = null; _ensureAttrs(exerciseId); } // refresh state
     if (mounted) setState(() => _busy = false);
     if (mounted) _readHeldBack(ownAttrsRead: ok);
@@ -194,6 +203,12 @@ class _State extends ConsumerState<IntelligenceReviewScreen> {
         : null;
     if (error != null) reportError('IntelligenceReview.finalize', error);
     if (!mounted || !_firstLoad.isCurrent(session)) return;
+    // M32 · OW-2 #7: as after an attribute review (above). The error was
+    // computed and recorded before this (M27T B3b-F1's order).
+    if (stoppedFor(owner, 'IntelligenceReview._finalize', 'finalize this profile')) {
+      if (mounted) _busy = false; // OW-2 fix 1: as after a review (above)
+      return;
+    }
     setState(() { _busy = false; if (status != null) { _reviewed++; _i++; _attrsFor = null; _attrs = null; _attrsError = null; } });
     _readHeldBack();
     if (error != null) {

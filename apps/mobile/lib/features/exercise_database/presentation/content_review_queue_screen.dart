@@ -8,7 +8,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/identity/landed_writes.dart';
-import '../../dashboard/domain/still_reading.dart' show signedInUid;
+import '../../dashboard/domain/still_reading.dart' show signedInUid, stoppedFor;
 import '../data/custom_exercise_service.dart';
 import '../../../core/widgets/role_gate.dart';
 import '../../../core/utils/finite_number.dart';
@@ -121,6 +121,15 @@ class _State extends ConsumerState<ContentReviewQueueScreen> {
     // moves on to the next exercise below.
     if (ok) sayLanded(LandedData.contentReviewQueue, owner, from: this);
     if (!mounted || !_firstLoad.isCurrent(session)) return;
+    // M32 · OW-2 #7 (as M27R B1-F9): another account signed in while the
+    // review was out, and this tree is not drawn again: nothing more is read
+    // (it would go out as them) or said here.
+    if (stoppedFor(owner, 'ContentReviewQueue._act', '$status "${ex['name']}"')) {
+      // OW-2 fix 1: not acting for good when A comes back with no frame
+      // between (A -> B -> A); no setState, so no frame for B, nothing said.
+      if (mounted) _acting = false;
+      return;
+    }
     setState(() {
       _acting = false;
       if (ok) { _reviewed++; _i++; }

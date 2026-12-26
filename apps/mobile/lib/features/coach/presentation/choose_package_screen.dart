@@ -12,6 +12,7 @@ import '../../payments/domain/payment_provider.dart';
 import '../../payments/presentation/checkout_launcher.dart'
     show recordOutcomeNotShown;
 import '../../workout/presentation/widgets/section_load_failure.dart';
+import '../../dashboard/domain/still_reading.dart' show stoppedFor;
 import '../data/coach_relationship_service.dart' show AccountChangedError;
 import '../data/package_service.dart' show packageRecurs;
 import '../domain/package_provider.dart';
@@ -102,6 +103,7 @@ class _ChoosePackageScreenState extends ConsumerState<ChoosePackageScreen> {
 
   Future<void> _seedDays() async {
     final seq = ++_seedSeq;
+    final owner = signedInUid();
     _seedLoading = true;
     final svc = ref.read(packageServiceProvider);
     final Map<String, dynamic>? existing;
@@ -110,6 +112,19 @@ class _ChoosePackageScreenState extends ConsumerState<ChoosePackageScreen> {
       // Prefer an existing schedule; else seed from onboarding days/week.
       existing = await svc.getMySchedule();
       if ((existing?['days'] as List?)?.isNotEmpty != true) {
+        // M32 · OW-2 #9: another account signed in while the schedule was
+        // read: the next read is not sent (it would go out as them).
+        if (stoppedFor(owner, 'ChoosePackageScreen._seedDays',
+            'read the onboarding days')) {
+          // OW-2 fix 1: not "loading" for good when A comes back with no
+          // frame between (A -> B -> A): the next build reads the schedule
+          // again for whoever is signed in then. No setState, nothing said.
+          if (mounted && seq == _seedSeq) {
+            _seedLoading = false;
+            _seedStarted = false;
+          }
+          return;
+        }
         onboardingDays = await svc.getOnboardingTrainingDays();
       }
     } catch (e, st) {

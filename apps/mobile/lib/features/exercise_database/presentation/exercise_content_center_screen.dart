@@ -10,7 +10,8 @@ import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 import '../data/custom_exercise_service.dart';
 import '../../../core/identity/landed_writes.dart';
-import '../../dashboard/domain/still_reading.dart' show signedInUid;
+import '../../dashboard/domain/still_reading.dart'
+    show signedInUid, stillSignedIn, stoppedFor;
 import '../../../core/widgets/role_gate.dart';
 import '../../../core/router/app_router.dart' show kQaToolingEnabled;
 import '../../../core/utils/count_label.dart';
@@ -44,6 +45,11 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
   bool _graphBusy = false;
   bool _intelBusy = false;
   bool _loading = true;
+  // OW-2 fix round 2 (UX F1): whether this member's figures have been read
+  // once; a first read stopped by an account switch is "not loaded" (no
+  // zeros drawn as figures) and is read again at the next build.
+  bool _figuresRead = false;
+  bool _readAgain = false;
   // M18 · AW-12: the library read failed — said, not drawn as 0% / complete.
   Object? _statsError;
   // M19 · AJ-4: a section's summary that FAILED to load (not "not migrated").
@@ -98,6 +104,7 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
   void _resetForMember() {
     _total = 0; _filled = {}; _pipeline = null; _cert = null; _graph = null;
     _intel = null; _graphBusy = false; _intelBusy = false; _loading = true;
+    _figuresRead = false; _readAgain = false;
     _statsError = null;
     _pipelineError = null; _certError = null; _graphError = null; _intelError = null;
     _running = false; _stop = true; _log.clear();
@@ -108,15 +115,43 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
     // threw "called after dispose()": a batch, rebuild or seed answered after
     // it closed). The enrichment loops stop on their own `mounted` (below).
     if (!mounted) return;
+    _readAgain = false; // this is the read again
     final session = _firstLoad.session;
+    final owner = signedInUid();
+    // M32 · OW-2 #8: after every step, not once at the end: another account
+    // signed in while one was out, and the next would go out as them (even
+    // after the frame that unmounted this screen).
     final read = ++_reads;
+    bool left() {
+      if (!stoppedFor(owner, 'ExerciseContentCenterScreen.refresh',
+          'read the content figures')) {
+        return false;
+      }
+      // OW-2 fix 1: not loading for good when A comes back with no frame
+      // between (A -> B -> A); no setState, so no frame for B, nothing said.
+      // OW-2 fix round 2 (UX F1): a stopped FIRST read is not figures —
+      // still loading, read again at the next build (for whoever it admits).
+      if (mounted && read == _reads) {
+        if (_figuresRead) {
+          _loading = false;
+        } else {
+          _readAgain = true;
+        }
+      }
+      return true;
+    }
     setState(() => _loading = true);
     try {
       final s = await _svc.exerciseContentStats();
+      if (left()) return;
       final (p, pErr) = await _optional(_svc.contentPipelineStats);
+      if (left()) return;
       final (cert, cErr) = await _optional(_svc.certificationSummary);
+      if (left()) return;
       final (graph, gErr) = await _optional(_svc.movementGraphStats);
+      if (left()) return;
       final (intel, iErr) = await _optional(_svc.intelligenceStats);
+      if (left()) return;
       if (!mounted || !_firstLoad.isCurrent(session) || read != _reads) return;
       for (final (origin, e) in [('pipeline', pErr), ('certification', cErr),
           ('graph', gErr), ('intelligence', iErr)]) {
@@ -125,9 +160,13 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
       setState(() {
         _total = s.total; _filled = s.filled; _pipeline = p; _cert = cert;
         _graph = graph; _intel = intel; _loading = false; _statsError = null;
+        _figuresRead = true;
         _pipelineError = pErr; _certError = cErr; _graphError = gErr; _intelError = iErr;
       });
     } catch (e, st) {
+      // OW-2 fix round 2 (security note 4): a read that failed after another
+      // account signed in is neither drawn nor logged into this tree.
+      if (left()) return;
       if (!mounted || !_firstLoad.isCurrent(session) || read != _reads) return;
       reportError('ExerciseContentCenterScreen.refresh', e, st);
       setState(() { _loading = false; _statsError = e; });
@@ -200,7 +239,11 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
     var guard = 0; // safety cap: 601 stubs / ~15 per batch ≈ 45 batches
     // M27 · REVIEW_B3 F4: no further batch once the screen has closed (it
     // stopped there before, on the throw in `_refresh`).
-    while (mounted && !_stop && guard < 80 && _firstLoad.isCurrent(session)) {
+    // M32 · OW-2 #8: nor once another account has signed in (`isCurrent`
+    // lags the auth client until the next build): the next paid batch would
+    // go out as them.
+    while (mounted && !_stop && guard < 80 && _firstLoad.isCurrent(session) &&
+        stillSignedIn(owner)) {
       guard++;
       _svc.lastError = null;
       final r = await _svc.enrichExerciseContent(limit: 15);
@@ -208,6 +251,15 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
       // below.
       if (r != null) sayLanded(LandedData.contentCenter, owner, from: this);
       if (!_firstLoad.isCurrent(session)) return; // another member now
+      // M32 · OW-2 #8 (as M27R B1-F9): nothing more read or said for an
+      // account that is no longer signed in.
+      if (stoppedFor(owner, 'ExerciseContentCenterScreen.enrichContent',
+          'enrich with AI')) {
+        // OW-2 fix 1: not running for good when A comes back with no frame
+        // between (A -> B -> A); no setState, so no frame for B, nothing said.
+        if (mounted) _running = false;
+        return;
+      }
       if (r == null) {
         log(_batchFailed('enrichContent', 'enrich with AI'));
         break;
@@ -224,6 +276,11 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
       }
     }
     if (!_firstLoad.isCurrent(session)) return;
+    if (stoppedFor(owner, 'ExerciseContentCenterScreen.enrichContent',
+        'enrich with AI')) {
+      if (mounted) _running = false; // OW-2 fix 1: as in the loop
+      return;
+    }
     log(_stop ? 'Stopped — $totalUpdated enriched this run.'
                   : 'Done — ${countLabel(totalUpdated, 'exercise')} enriched this run.');
     if (mounted) setState(() => _running = false);
@@ -241,6 +298,16 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
         reset: _resetForMember,
         load: _refresh);
     if (gate != null) return gate;
+    // OW-2 fix round 2 (UX F1): the gate admitted the same member again with
+    // no reset (A -> B -> A, no frame between); their stopped first read is
+    // read again, as them, after this frame.
+    if (_readAgain) {
+      _readAgain = false;
+      final s = _firstLoad.session;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _firstLoad.isCurrent(s)) _refresh();
+      });
+    }
 
     final stubs = _total - (_filled['instructions'] ?? 0);
     return Scaffold(
@@ -491,6 +558,12 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
       // below (whatever the answer, as it does).
       sayLanded(LandedData.contentCenter, owner, from: this);
       if (!_firstLoad.isCurrent(session)) return; // another member now
+      // M32 · OW-2 #8: as in _enrichAll.
+      if (stoppedFor(owner, 'ExerciseContentCenterScreen.rebuildGraph',
+          'rebuild the movement graph')) {
+        if (mounted) _graphBusy = false; // OW-2 fix 1: as in _enrichAll
+        return;
+      }
       _addLog(r == null
           ? _rebuildFailed('rebuildGraph', 'rebuild the movement graph',
               '✗ Graph rebuild failed — apply migration 085 (MIE).')
@@ -555,6 +628,12 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
             // M27 · D-02: as after a rebuild (above).
             sayLanded(LandedData.contentCenter, owner, from: this);
             if (!_firstLoad.isCurrent(session)) return; // another member now
+            // M32 · OW-2 #8: as in _enrichAll.
+            if (stoppedFor(owner, 'ExerciseContentCenterScreen.seedWarmup',
+                'seed warm-up library')) {
+              if (mounted) _graphBusy = false; // OW-2 fix 1: as in _enrichAll
+              return;
+            }
             // M23 · H-08: the migration line only when the database says the
             // function is not there; any other failure is said and recorded.
             _addLog(r == null
@@ -589,6 +668,12 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
       // M27 · D-02: as after a graph rebuild (above).
       sayLanded(LandedData.contentCenter, owner, from: this);
       if (!_firstLoad.isCurrent(session)) return; // another member now
+      // M32 · OW-2 #8: as in _enrichAll.
+      if (stoppedFor(owner, 'ExerciseContentCenterScreen.rebuildIntelligence',
+          'rebuild the intelligence layer')) {
+        if (mounted) _intelBusy = false; // OW-2 fix 1: as in _enrichAll
+        return;
+      }
       _addLog(r == null
           ? _rebuildFailed('rebuildIntelligence', 'rebuild the intelligence layer',
               '✗ Intelligence rebuild failed — apply migration 087 (MIE Phase 2).')
@@ -663,13 +748,22 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
             log('Starting AI knowledge enrichment…');
             var total = 0; var guard = 0;
             // M27 · REVIEW_B3 F4: as in _enrichAll, none once it has closed.
-            while (mounted && guard < 80 && _firstLoad.isCurrent(session)) {
+            // M32 · OW-2 #8: nor once another account has signed in, as in
+            // _enrichAll.
+            while (mounted && guard < 80 && _firstLoad.isCurrent(session) &&
+                stillSignedIn(owner)) {
               guard++;
               _svc.lastError = null;
               final r = await _svc.enrichExerciseIntelligence(limit: 10);
               // M27 · D-02: as after a content batch (_enrichAll).
               if (r != null) sayLanded(LandedData.contentCenter, owner, from: this);
               if (!_firstLoad.isCurrent(session)) return; // another member now
+              if (stoppedFor(owner,
+                  'ExerciseContentCenterScreen.enrichIntelligence',
+                  'AI-enrich full profiles')) {
+                if (mounted) _intelBusy = false; // OW-2 fix 1: as in _enrichAll
+                return;
+              }
               if (r == null) { log(_batchFailed('enrichIntelligence', 'AI-enrich full profiles')); break; } // M23 · H-08
               total += r.updated;
               log('Batch $guard: +${r.updated} profiled${r.failed > 0 ? ' · ${r.failed} failed' : ''} · ${countLabel(r.remaining, 'draft')} left');
@@ -681,6 +775,12 @@ class _State extends ConsumerState<ExerciseContentCenterScreen> {
               }
             }
             if (!_firstLoad.isCurrent(session)) return;
+            if (stoppedFor(owner,
+                'ExerciseContentCenterScreen.enrichIntelligence',
+                'AI-enrich full profiles')) {
+              if (mounted) _intelBusy = false; // OW-2 fix 1: as in _enrichAll
+              return;
+            }
             log('AI knowledge enrichment done — ${countLabel(total, 'profile')} drafted for review.');
             if (mounted) setState(() => _intelBusy = false);
           },

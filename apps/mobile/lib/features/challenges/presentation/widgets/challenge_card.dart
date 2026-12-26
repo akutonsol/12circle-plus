@@ -10,6 +10,7 @@ import '../../../../core/utils/count_label.dart';
 import '../../../../core/widgets/chip_strip.dart';
 import '../../../../core/widgets/line_width.dart';
 import '../../../../core/widgets/spread_wrap.dart';
+import '../../../dashboard/domain/still_reading.dart' show signedInUid, stoppedFor;
 
 class ChallengeCard extends ConsumerWidget {
   final Challenge challenge;
@@ -173,9 +174,17 @@ class ChallengeCard extends ConsumerWidget {
                 if (!challenge.isJoined && challenge.status != ChallengeStatus.completed)
                   GestureDetector(
                     onTap: () async {
+                      final joiner = signedInUid();
                       final ok = await ref.read(challengeNotifierProvider.notifier)
                           .joinChallenge(challenge.id);
                       if (ok == null) return; // M18 · MC-3: already joining
+                      // M32 · OW-2 #10: as the detail screen's Join Challenge
+                      // (P0-FL-57a): if another account has signed in since,
+                      // nothing of this join is theirs to feel or read.
+                      if (stoppedFor(joiner, 'ChallengeCard.join',
+                          'join the challenge')) {
+                        return;
+                      }
                       if (ok) {
                         AppAnimations.hapticSuccess();
                       } else if (context.mounted) {
