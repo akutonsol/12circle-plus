@@ -56,6 +56,41 @@ class CoachingModeNotifier extends StateNotifier<AsyncValue<CoachingMode>> {
   bool get _isOwnerSignedIn =>
       Supabase.instance.client.auth.currentUser?.id == _userId;
 
+  // M32 · B6BF1-R9: overlapping saves. Each setMode rolled a failure back to
+  // the state IT saw at its start: an older failure put the mode from before
+  // it over a newer save still out (which, landing, set nothing again), and a
+  // newer failure put back an older save's optimistic mode that never saved.
+  /// The mode the database was last confirmed to hold: the one read, then
+  /// each confirmed write, in start order ([_confirmedBy]).
+  AsyncValue<CoachingMode> _confirmed = const AsyncValue.loading();
+  /// The start serial of the write [_confirmed] came from (0: the read).
+  int _confirmedBy = 0;
+  /// setMode starts, numbered from 1.
+  int _started = 0;
+  /// Start serials of the mode writes not yet answered.
+  final _out = <int>{};
+
+  /// Save [by] is answered ([saved]: its mode, when it was written). Returns
+  /// the state to show now: the last confirmed mode; null to leave the state
+  /// alone — replaced, a newer save still out (its optimistic mode stays
+  /// shown), or that mode already shown.
+  AsyncValue<CoachingMode>? _settle(int by, CoachingMode? saved) {
+    _out.remove(by);
+    if (saved != null && by > _confirmedBy) {
+      _confirmed = AsyncValue.data(saved);
+      _confirmedBy = by;
+    }
+    if (!mounted || _out.any((o) => o > by)) return null;
+    final shown = state;
+    final target = _confirmed;
+    if (shown is AsyncData<CoachingMode> &&
+        target is AsyncData<CoachingMode> &&
+        shown.value == target.value) {
+      return null;
+    }
+    return target;
+  }
+
   Future<void> _load() async {
     if (_userId.isEmpty) {
       state = const AsyncValue.data(CoachingMode.selfGuided);
@@ -70,8 +105,10 @@ class CoachingModeNotifier extends StateNotifier<AsyncValue<CoachingMode>> {
       if (!mounted) return; // replaced meanwhile (another account signed in)
       state = AsyncValue.data(
           CoachingMode.fromDb(data?['coaching_mode'] as String?));
+      if (_confirmedBy == 0) _confirmed = state;
     } catch (e, st) {
       if (mounted) state = AsyncValue.error(e, st);
+      if (_confirmedBy == 0) _confirmed = AsyncValue.error(e, st);
     }
   }
 
@@ -89,7 +126,8 @@ class CoachingModeNotifier extends StateNotifier<AsyncValue<CoachingMode>> {
       throw error; // nothing was sent
     }
     final container = _ref.container; // M26 · W2 · SEC-04 R3: see the end
-    final prev = state;
+    final by = ++_started;
+    _out.add(by);
     state = AsyncValue.data(mode); // optimistic update
     try {
       final rows = await Supabase.instance.client
@@ -101,9 +139,14 @@ class CoachingModeNotifier extends StateNotifier<AsyncValue<CoachingMode>> {
         throw StateError('coaching_mode update matched no row');
       }
     } catch (e) {
-      if (mounted) state = prev; // rollback so UI reflects reality
+      // Rollback so the UI reflects reality: to the last CONFIRMED mode, and
+      // only if no newer save is still out (M32 · B6BF1-R9).
+      final prev = _settle(by, null);
+      if (prev != null) state = prev;
       rethrow;
     }
+    final saved = _settle(by, mode);
+    if (saved != null) state = saved;
     onWritten?.call();
     // Another member signed in while the mode was being saved: the RPC below
     // would rebuild or deactivate THEIR plan.

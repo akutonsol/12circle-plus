@@ -207,6 +207,21 @@ class _Recounts {
   int counted = 0;
 }
 
+/// M32 · LC-2 (CH-1): the day's count owed by saves confirmed while their
+/// list drew nothing (loading, or a failed read), paid once from the next
+/// read that draws ([LiveHabitNotifier._payOwed]). Several owed saves are one
+/// count: `addHabitPoints` SETS the day. [done]: one of them made its habit
+/// done (the `habits_all` rule). [saves]: each habit as its owed save
+/// confirmed it, with its confirmation number ([_confirmations]): confirmed
+/// states only. [paid]: completed when the count is answered, or dropped.
+/// No recount waits on it (QA r1 F2): a write's mark goes after the counts
+/// it was marked by, never after an owed one.
+class _OwedCount {
+  final paid = Completer<void>();
+  bool done = false;
+  final saves = <String, ({int by, Habit habit})>{};
+}
+
 /// M28 · B9-F1: [_Recounts] by (member, habit id), shared as
 /// [_memberHabitWrites] is (the newer write may be another list's).
 final _memberRecounts = <(String?, String), _Recounts>{};
@@ -228,10 +243,12 @@ final _memberRecounts = <(String?, String), _Recounts>{};
 /// order answers are processed in on this device; what the server committed
 /// last is not known here: WS-C spec C.3). Such a write can also land after the entry was forgotten (the
 /// check sees the newest write only) and re-create it; that cannot change a
-/// recount: a mark is set in the same synchronous run as its save, and from
-/// then until its recount is over the key always has a write or a recount
-/// waiting, so no entry confirmed at or after the mark is forgotten, and any
-/// entry forgotten is older than the mark. A re-created entry may stay until
+/// recount: a mark is set only on a live write, at a count (its habit's own
+/// save's or, M31 · B9F1-R7, another habit's count or recount), with `by` the
+/// confirmation number then, so mark `by` values only increase (M32 · F4: a
+/// chained mark keeps the newer one); from then until its recount is over
+/// the key always has a write or a recount waiting, so no entry confirmed at
+/// or after the mark is forgotten, and any entry forgotten is older than the mark. A re-created entry may stay until
 /// the member next writes the habit (memory only). Saves are compared only
 /// within one key: another member's never touch this member's.
 final _memberSaved = <(String?, String), ({int by, Habit habit})>{};
@@ -287,7 +304,10 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
   }
 
   /// M28 · B9-F1b: [key] has no write out or waiting and no recount waiting:
-  /// what its writes saved is not needed any more.
+  /// what its writes saved is not needed any more. Within one account
+  /// generation: across generations an older write can still be out (it is
+  /// not the newest, so not seen here) and land after this (B9F1B-R2; see
+  /// [_memberSaved]).
   void _forgetSaved((String?, String) key) {
     if (!_habitWrites.containsKey(key) && !_recounts.containsKey(key)) {
       _saved.remove(key);
@@ -468,6 +488,8 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
     if (_signedIn != _owner) return;
     final read = ++_reads;
     final writes = _writesStarted;
+    // M32 · LC-2: saves confirmed after this are not known to be in its answer.
+    final asked = _confirmations;
     try {
       final results = await Future.wait([
         _svc.getMyHabits(),
@@ -524,6 +546,12 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
       state = AsyncValue.data(habits);
       // Schedule device notifications for all habits that have a reminder time
       HabitReminderService().scheduleHabitReminders(habits);
+      // M32 · LC-2: a count owed while nothing was drawn is paid from this.
+      final owed = _owed;
+      if (owed != null) {
+        _owed = null;
+        unawaited(_payOwed(owed, habits, asked));
+      }
     } catch (e, st) {
       if (!mounted || read < _shownRead) return;
       if (inPlace && state.hasValue) {
@@ -694,18 +722,44 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
         // "done" while the newer write stored "not done".
         counted = followed ? now : updated;
       }
-      final count = _score.addHabitPoints(
-          counted.where((h) => h.isCompletedToday).length, counted.length);
+      // M32 · LC-2 (CH-1): nothing is drawn (the list is loading, or its
+      // read failed), so there is nothing to count from: the count is owed
+      // to the next read that draws ([_payOwed]). Counted from nothing, it
+      // set nothing (`addHabitPoints(0, 0)` returns) and the read that then
+      // drew the save counted nothing.
+      final owed = mounted && !state.hasValue
+          ? _owe(habit.id, nowDone, shown.firstWhere((h) => h.id == habit.id),
+              confirmed)
+          : null;
+      final count = owed ??
+          _score.addHabitPoints(
+              counted.where((h) => h.isCompletedToday).length, counted.length);
       _countedBy(habit.id, by); // M28 · B9-F1
+      // M32 · LC-2 (QA r1 F2): a newer write's recount does NOT wait for an
+      // owed count. It goes out when that write fails, as before LC-2 (when
+      // this count was `addHabitPoints(0, 0)`, answered at once), so it is
+      // not lost if the session ends before a read draws. The payment reads
+      // fresh data and confirmed saves, whichever of the two lands first.
+      // Counts this one was already marked after are still waited for (F4).
+      final markAfter = owed == null ? count : Future<void>.value();
       // M27 · B9 · REVIEW_B7 F1: the list counted may draw a newer write of
       // the habit that is out or waiting; if that one fails, it counts again.
-      _habitWrites[(_owner, habit.id)]?.recount = (
-        after: count,
-        saved: shown.firstWhere((h) => h.id == habit.id),
-        by: confirmed, // M28 · B9-F1b, M31 · WS-C
-      );
-      _markOthers(counted, habit.id, count, confirmed); // M31 · B9F1-R7
-      await count;
+      // M32 · F4: after this count AND any count it was already marked by
+      // (another habit's, [_markOthers], or one inherited through [_queue]):
+      // chained, not replaced; saved and by are this save's (by >= the mark's).
+      final newest = _habitWrites[(_owner, habit.id)];
+      if (newest != null) {
+        final prev = newest.recount;
+        newest.recount = (
+          after: prev == null ? markAfter : _bothAnswered(prev.after, markAfter),
+          saved: shown.firstWhere((h) => h.id == habit.id),
+          by: confirmed, // M28 · B9-F1b, M31 · WS-C
+        );
+      }
+      // (Owed: [counted] is empty, nothing drawn, so nothing is marked.)
+      _markOthers(counted, habit.id, markAfter, confirmed); // M31 · B9F1-R7
+      // An owed count is not waited for: it is paid when a read draws.
+      if (owed == null) await count;
       final completed = updated.where((h) => h.isCompletedToday).length;
       // 12 Circle Score (each once-per-day via server dedup).
       if (nowDone) {
@@ -776,6 +830,99 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
         }
       }
     }());
+  }
+
+  /// M32 · LC-2: the count owed while nothing is drawn; null when none is.
+  _OwedCount? _owed;
+
+  /// M32 · LC-2: [habitId]'s save, confirmed as [saved] (number [by]) while
+  /// nothing is drawn, owes the day's count; done when it is paid or dropped.
+  Future<void> _owe(String habitId, bool nowDone, Habit saved, int by) {
+    final owed = _owed ??= _OwedCount();
+    owed.done = owed.done || nowDone;
+    final had = owed.saves[habitId];
+    if (had == null || had.by < by) owed.saves[habitId] = (by: by, habit: saved);
+    return owed.paid.future;
+  }
+
+  /// M32 · LC-2: pays [owed] from [drawn], the list a read asked when
+  /// [asked] saves had been confirmed has just drawn. Each habit is counted as
+  /// drawn, or as the save of it confirmed last left it when that save was
+  /// confirmed after the read was asked (it may not be in the answer):
+  /// confirmed states only, never one shown before it saved. `habits_all` by
+  /// the existing rule: an owed save made its habit done and every habit
+  /// counted is done, and none of them has a write out or waiting (below).
+  /// The habits counted are marked as a count marks them ([_markOthers]), so
+  /// a recount of one of those writes goes after this count. [owed] is done
+  /// once the count is answered.
+  Future<void> _payOwed(_OwedCount owed, List<Habit> drawn, int asked) async {
+    try {
+      if (!_isOwner('habit points')) return;
+      final counted = [
+        for (final h in drawn) _confirmedSince(h, owed.saves[h.id], asked),
+      ];
+      final completed = counted.where((h) => h.isCompletedToday).length;
+      // M32 · LC-2 (security r1 S-1): a habit counted with a write of it out
+      // or waiting may be counted from an older confirmed save over a newer
+      // write the server has already stored (the overlay cannot tell). Its
+      // habits_points are set again when that write answers, but an award
+      // cannot be taken back. So no habits_all here while any habit counted
+      // has one: that write's own count ([_scoreSaved]) applies the rule
+      // when it saves. Trade-off, accepted: the award is missed if that
+      // write then fails (or saves a value that does not cross its target,
+      // so it does not count), rather than ever given wrongly.
+      final writeOut = counted.any((h) => _habitWrites[(_owner, h.id)] != null);
+      final count = _score.addHabitPoints(completed, counted.length);
+      // No habit is excepted ('' is no habit id): each drawn may have a newer
+      // write out or waiting.
+      _markOthers(counted, '', count, _confirmations); // M31 · B9F1-R7
+      try {
+        await count;
+      } finally {
+        if (!owed.paid.isCompleted) owed.paid.complete();
+      }
+      if (owed.done &&
+          !writeOut &&
+          counted.isNotEmpty &&
+          completed >= counted.length) {
+        await ScoreEngine(forUid: _owner).allHabitsToday();
+      }
+    } catch (e, st) {
+      reportError('LiveHabitNotifier.owedCount.points', e, st);
+    } finally {
+      if (!owed.paid.isCompleted) owed.paid.complete();
+    }
+  }
+
+  /// M32 · LC-2: [drawn], or the habit as its save confirmed last (in
+  /// [_saved] or [owed]) left it, if that save was confirmed after [asked].
+  Habit _confirmedSince(
+      Habit drawn, ({int by, Habit habit})? owed, int asked) {
+    final saved = _saved[(_owner, drawn.id)];
+    final last =
+        saved == null || (owed != null && owed.by > saved.by) ? owed : saved;
+    return last != null && last.by > asked ? last.habit : drawn;
+  }
+
+  @override
+  void dispose() {
+    // M32 · LC-2: a count still owed is DROPPED here, unpaid. What is lost
+    // with it: the day's habits_points SET the owed saves needed (left as
+    // the server last had them), the habits_all award they would have made,
+    // and the correction of any older write's recount that was dropped
+    // (B9-F1) because an owed save counted the day. Before LC-2 none of this
+    // was counted either. Recounts of failed writes do not wait on it (they
+    // went out when their write failed), so none is lost with it. [paid] is
+    // completed only so nothing can be left waiting.
+    // OPEN OWNER ITEM (not implemented): whether a count still owed when the
+    // session ends is recovered (a server-side recount: B9F1-R3). The
+    // session ends here when the app is killed or closed, another account
+    // signs in, and also within a session when the list is replaced on
+    // `habits_assigned` (security r1 N-2).
+    final owed = _owed;
+    _owed = null;
+    if (owed != null && !owed.paid.isCompleted) owed.paid.complete();
+    super.dispose();
   }
 
   /// Sets a counted habit's value and says whether it was saved; a failed
@@ -853,6 +1000,17 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
         }
         final before = series.saved;
         final isCompleted = step.value >= before.targetValue;
+        // M32 · LC-1 (M18 · CH-1): "done" before this step is what this
+        // list's run of writes of the habit last SAVED, read now
+        // ([_ValueWrites.last]; before any has saved, the habit as drawn
+        // before the run's first write), never the drawn habit [series.saved]
+        // started from: behind a tick still out that is the tick's unsaved
+        // "done", and if the tick was refused a step reaching the target
+        // "did not cross" and its count was lost. Only this list's run, in
+        // this generation: behind another list's write the run starts from
+        // this list's drawn habit, as before (a basis from another list's or
+        // generation's write is not taken here; WS-C spec C.5 #1).
+        final wasDone = series.last.habit.isCompletedToday;
         try {
           await _svc.logHabit(habitId,
               value: step.value.toDouble(), completed: isCompleted);
@@ -878,7 +1036,7 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
         final confirmed = _savedBy(series.saved); // M28 · B9-F1b, M31 · WS-C
         // Only a value that moved the habit across its target changes what
         // the day has earned: each step of a slider drag past it does not.
-        if (isCompleted != before.isCompletedToday) {
+        if (isCompleted != wasDone) {
           await _scoreSaved(
               before, isCompleted, step.shown, 'LiveHabitNotifier.updateValue',
               followed: !series.open, // B7 · REVIEW_B4c F1

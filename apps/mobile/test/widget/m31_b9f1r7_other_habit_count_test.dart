@@ -25,8 +25,11 @@ import '../support/two_member_postgrest.dart';
 // The invariant pinned here: every habit that a count drew with a write out
 // or waiting has that newest write marked; if it fails, the day is counted
 // again after that count (and after any count it was already marked by), from
-// the list now drawn with H as it last saved. A count of another habit still
-// never stands in for H's own waiting recount (M28 · B9-F1, T:453).
+// the list now drawn with H as it last saved. H's own count chains onto that
+// mark too (M32 · F4, m32_f4_own_count_chains_test.dart): on c953e46 it
+// replaced it, so the recount waited for H's own count only. A count of
+// another habit still never stands in for H's own waiting recount (M28 ·
+// B9-F1, T:453).
 //
 // Habits have target 9. Two habits: 0 / 10 / 20; three: 0 / 7 / 13 / 20.
 //
@@ -505,8 +508,12 @@ void main() {
     // (done), h2 done: SET 20, while T2 is still out.
     // Under T6: h2's count ran `_countedBy(h1, T2.serial)`, so counted =
     // T2.serial > T1.serial and R1 returns: the day stays [0, 10].
+    // M32 · F4 (M31 review Q-F5): THE, not CONTROL: it also fails on the
+    // pre-change provider (mut2_T00_revert_to_wsc: with no mark from h2's
+    // count, T2's failure is not counted again, so the last expect gets no
+    // fourth SET). Its body and reasons are unchanged.
     testWidgets(
-        "CONTROL #10 (QA_R1 F1, T:453 variant): h1's recount R1 waits for "
+        "THE #10 (QA_R1 F1, T:453 variant): h1's recount R1 waits for "
         "count0; T2 of h1 is out, held; h2 counts; count0 answers while T2 is "
         "still out: R1 is sent (another habit's count is not a count of h1)",
         (t) async {
