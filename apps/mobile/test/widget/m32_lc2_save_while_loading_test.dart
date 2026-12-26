@@ -678,12 +678,17 @@ void main() {
           reason: 'premise: it saved while loading (confirmed after asked)');
       expect(pointsSet(), isEmpty, reason: 'premise: the count is owed');
 
+      // M32 · LC-3: the stale draw is now followed by a re-read. Its
+      // client_habits GET (the next one after the reload's) is held, so the
+      // stale draw, on which the payment overlays, is still what is checked.
+      final rereadHeld = holdNext(habitsReadA);
+      final habitsReadsBefore = sentOf(habitsReadA).length;
       readHeld.complete();
       await pumpUntil(t, () => listOf(t).hasValue, what: 'the reload draws');
       await settleReal(t, rounds: 14);
       expect(drawnOf(t, h1).isCompletedToday, isFalse,
-          reason: 'premise: the read is older than the save (stale row; the '
-              'stale display is out of scope)');
+          reason: 'premise: the read is older than the save (stale row), '
+              "drawn while LC-3's re-read is held");
       expect(drawnOf(t, h2).isCompletedToday, isTrue, reason: 'premise');
 
       expect(pointsSet(), [20],
@@ -696,6 +701,16 @@ void main() {
       expect(
           reported.where((f) => f.origin.startsWith('LiveHabitNotifier')),
           isEmpty);
+
+      // M32 · LC-3: the re-read answers; h1 is drawn as the server has it.
+      expect(sentOf(habitsReadA).length, habitsReadsBefore + 1,
+          reason: "M32 · LC-3: the re-read's GET is out, held");
+      rereadHeld.complete();
+      await pumpUntil(t, () => drawnOf(t, h1).isCompletedToday,
+          what: "LC-3's re-read draws h1 done");
+      await settleReal(t, rounds: 14);
+      expect(drawnOf(t, h1).isCompletedToday, isTrue,
+          reason: 'M32 · LC-3: the re-read draws the saved tick');
 
       expect(t.takeException(), isNull);
       await unmountAll(t);

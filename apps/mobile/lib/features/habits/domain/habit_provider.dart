@@ -456,6 +456,11 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
 
   bool get _writing => _ticksOut > 0 || _valueWrites.isNotEmpty;
 
+  /// M32 · LC-3: the confirmation number ([_confirmations]) of this list's
+  /// newest confirmed save; 0 with none. Read only by [_read]'s re-read
+  /// check; never a mark, a recount or a count.
+  int _confirmedHere = 0;
+
   Future<void> _load() async {
     state = const AsyncValue.loading();
     await _read(inPlace: false);
@@ -551,6 +556,32 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
       if (owed != null) {
         _owed = null;
         unawaited(_payOwed(owed, habits, asked));
+      }
+      // M32 · LC-3: a read that is not in place (`reload()`, the first load)
+      // had no in-flight guard: its answer may predate a write of this list
+      // (its GETs reached the server before the write committed), and nothing
+      // read habit_logs again, so a SAVED habit stayed drawn stale. It has
+      // drawn (above: thrown away instead, the spinner would stay up for as
+      // long as a write is out, which has no timeout: WS-C spec C.5 #2); it
+      // now reads again in place if a save of this list was confirmed after
+      // it was asked, a write was started since, or one of this list's writes
+      // is still out. [rereadInPlace] waits for those writes and repeats
+      // while new ones start; only server answers are drawn. It counts and
+      // pays nothing ([_owed] was paid above, from this draw).
+      // Only THIS list's writes: another list's or account generation's write
+      // is not waited for (C.5 #1, undecided); a replaced list's write that
+      // lands re-reads through [_landedAfterReplaced] (FIXR4), as before.
+      // `writes != _writesStarted` CAN be reached here (M32 LC-3 security r1
+      // F3): an in-place read asked before `reload()` (from [_writeAnswered],
+      // FIXR4 or this re-read) has a lower read number; if it answers first
+      // it draws while the reload is still out, the member can start a write
+      // on that list, and then the reload draws. It is the only reason to
+      // re-read when that write was refused before the reload drew (no
+      // confirmation, nothing still out): the refused row may be stored all
+      // the same (C.5 #4). Test K in m32_lc3_reload_draws_stale_test.dart.
+      if (!inPlace &&
+          (_confirmedHere > asked || writes != _writesStarted || _writing)) {
+        unawaited(rereadInPlace());
       }
     } catch (e, st) {
       if (!mounted || read < _shownRead) return;
@@ -648,6 +679,7 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
       await _svc.logHabit(habitId, completed: newCompleted, value: newCompleted ? habit.targetValue.toDouble() : 0);
       write.saved.habit = ticked.firstWhere((h) => h.id == habitId);
       confirmed = _savedBy(write.saved.habit); // M28 · B9-F1b, M31 · WS-C
+      _confirmedHere = confirmed; // M32 · LC-3
     } catch (e, st) {
       reportError('LiveHabitNotifier.toggleComplete', e, st);
       _failures[habitId] = e;
@@ -1034,6 +1066,7 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
         series.saved = series.last.habit =
             step.shown.firstWhere((h) => h.id == habitId);
         final confirmed = _savedBy(series.saved); // M28 · B9-F1b, M31 · WS-C
+        _confirmedHere = confirmed; // M32 · LC-3
         // Only a value that moved the habit across its target changes what
         // the day has earned: each step of a slider drag past it does not.
         if (isCompleted != wasDone) {
