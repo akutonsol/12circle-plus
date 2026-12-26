@@ -33,9 +33,6 @@ enum LandedData {
   /// A coach's business profile, photos, certifications and team.
   coachBusiness,
 
-  /// A coach's weekly reviews.
-  weeklyReview,
-
   /// Community pods.
   pods,
 
@@ -53,9 +50,6 @@ enum LandedData {
 
   /// A coach's focus section and packs.
   coachFocus,
-
-  /// A coach's voice notes.
-  coachVoice,
 
   /// A coach's cue packs, as an open coaching editor lists them.
   coachPacks,

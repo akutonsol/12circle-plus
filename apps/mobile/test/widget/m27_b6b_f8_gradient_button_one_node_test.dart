@@ -187,8 +187,47 @@ void main() {
     await t.pump();
     await t.tap(label);
     await settle(t, 14);
-    expect(page(t), greaterThan(_consentPage.toDouble()),
-        reason: 'a tap moves on, as before');
+    // M32 M27T · REVIEW_B6b F7: the exact next page, not "past Consent".
+    expect(page(t), (_consentPage + 1).toDouble(),
+        reason: 'a tap moves on one page, as before');
+    semantics.dispose();
+    await close(t);
+  });
+
+  // M32 M27T · REVIEW_B6b F7: the node's tap action, performed as a screen
+  // reader does, calls the button's onTap exactly once. Consent's onTap is
+  // the flow's `_next`: one call moves to the Final page (26) and saves step
+  // 26 once; a second call would run `_finish` (26 is the last step), which
+  // turns the Final page's "Enter 12 Circle" into "Loading..." or leaves it.
+  testWidgets(
+      'Consent, all three checked: SemanticsAction.tap on its node moves on '
+      'exactly once', (t) async {
+    final semantics = t.ensureSemantics();
+    await open(t, _consentPage);
+    for (final item in _consentItems) {
+      await t.ensureVisible(find.text(item));
+      await t.pump();
+      await t.tap(find.text(item));
+      await settle(t, 2);
+    }
+    final label = find.text('I Agree — Start My Journey');
+    final node = t.getSemantics(label);
+    expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue,
+        reason: 'premise: enabled, with a tap action');
+    // `_writeProgress`'s phase 1 (step and flag on their own); phase 2's data
+    // update also carries the step, so it is not matched.
+    bool stepWrite(String w) =>
+        w.endsWith('{"onboarding_step":26,"onboarding_complete":false}');
+    final before = server.writes.where(stepWrite).length;
+    node.owner!.performAction(node.id, SemanticsAction.tap);
+    await settle(t, 14);
+    expect(page(t), (_consentPage + 1).toDouble(),
+        reason: 'the tap action moves on one page');
+    expect(server.writes.where(stepWrite).length, before + 1,
+        reason: 'onTap called once: one phase-1 save of step 26');
+    expect(find.text('Enter 12 Circle'), findsOneWidget,
+        reason: 'onTap not called a second time (that would run _finish)');
+    expect(find.text('Loading...'), findsNothing);
     semantics.dispose();
     await close(t);
   });

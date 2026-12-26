@@ -162,8 +162,9 @@ void main() {
     await t.pump();
     await t.tap(find.text(_label));
     await settle(t, 14);
-    expect(page(t), greaterThan(_consentPage.toDouble()),
-        reason: 'all three checked, the button moves on, as before');
+    // M32 M27T · REVIEW_B6b F7: the exact next page, not "past Consent".
+    expect(page(t), (_consentPage + 1).toDouble(),
+        reason: 'all three checked, the button moves on one page, as before');
     semantics.dispose();
     await close(t);
   });

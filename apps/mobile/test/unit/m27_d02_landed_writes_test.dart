@@ -151,12 +151,14 @@ void main() {
   test('a cancelled listener hears nothing, and is counted once', () async {
     final before = landedListenerCount;
     var heard = 0;
-    final s = onLanded(LandedData.weeklyReview, () => heard++);
+    // M32 M27T · FR-F8: weeklyReview (unused by lib) was removed; any value
+    // serves here.
+    final s = onLanded(LandedData.pods, () => heard++);
     expect(landedListenerCount, before + 1);
     await s.cancel();
     await s.cancel();
     expect(landedListenerCount, before);
-    sayLanded(LandedData.weeklyReview, memberA);
+    sayLanded(LandedData.pods, memberA);
     await _turn();
     expect(heard, 0);
   });

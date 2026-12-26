@@ -234,6 +234,24 @@ void main() {
     return mode;
   }
 
+  /// Every "Could not save coaching mode." shown from now on, one after the
+  /// other: each is waited out, so one queued behind it is counted too (a
+  /// finder alone sees only the first). As m28_b6bf1_stale_failure_test's
+  /// (M32 M27T · REVIEW_B6b F7).
+  Future<int> sentences(WidgetTester t) async {
+    var n = 0;
+    for (var i = 0; i < 4; i++) {
+      await t.pump();
+      if (find.text(_notSaved).evaluate().isEmpty) break;
+      expect(find.text(_notSaved), findsOneWidget);
+      n++;
+      await t.pump(const Duration(seconds: 5)); // its time on screen
+      await t.pump(const Duration(seconds: 1)); // its exit
+      await t.pump(const Duration(seconds: 1)); // the next one's entry
+    }
+    return n;
+  }
+
   /// The older save fails: said once, on Settings.
   Future<void> olderSaveFails(WidgetTester t, Completer<void> mode,
       {required String reason}) async {
@@ -243,7 +261,7 @@ void main() {
     await answer(t, mode);
     expect(origins(), contains('CoachingModeSheet.apply.setMode'),
         reason: 'premise: the older save failed');
-    expect(find.text(_notSaved), findsOneWidget, reason: reason);
+    expect(await sentences(t), 1, reason: reason);
     expect(find.byType(SettingsScreen), findsOneWidget);
   }
 

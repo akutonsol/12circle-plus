@@ -227,8 +227,10 @@ void main() {
       await done(t);
     });
 
+    // M32 M27T · REVIEW_B4c F5: a pin, not a fail-first: B4b already stored
+    // 3 here (before/ wrote [9, 0, 3], 3 last), so only the wasted 0 changed.
     testWidgets(
-        "THE defect (habits_assigned): the replaced list's waiting second "
+        "pins (habits_assigned): the replaced list's waiting second "
         "tick is not sent; the new list's 3 goes after the first", (t) async {
       final (held, second) = await doubleTap(t);
       final old = notifier(t);
@@ -243,7 +245,7 @@ void main() {
       await pumpUntil(t, () => written().length >= 2, what: '3 after 9');
       await settleReal(t, rounds: 14);
       expect(written(), [9, 3],
-          reason: "THE defect: the replaced list's waiting tick (0) was sent "
+          reason: "pins: the replaced list's waiting tick (0) is not sent "
               'before 3: a write the newer one replaced');
       expect(second(), isTrue);
       expect(three(), isTrue);

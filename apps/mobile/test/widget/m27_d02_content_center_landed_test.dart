@@ -391,6 +391,29 @@ void main() {
         await unmountLanded(t);
       });
 
+      // M32 M27T · REVIEW_B3b F5: closed while the figures are read after a
+      // batch that answered and left more to do. Before B3b, `_refresh`
+      // returned silently on `!mounted` and the loop sent the next paid batch.
+      testWidgets(
+          'REVIEW_B3b F5: the screen closes while the post-batch figures read '
+          'is out: no further batch starts', (t) async {
+        final w = await firstBatch(t);
+        final figures = holdFirst((s) => _figures(s) && s.who == memberA);
+        await releaseLanded(t, w);
+        expect(figures.out, isTrue,
+            reason: 'premise: the figures read after the batch is out');
+        expect(figures.answered, isFalse, reason: 'premise: and held');
+        expect(batches(), 1, reason: 'premise: one batch so far');
+        await closePage(t);
+        expect(landedListenerCount, 0, reason: 'premise: the screen is gone');
+        await releaseLanded(t, figures);
+        expect(batches(), 1,
+            reason: 'exactly one paid AI call: a screen closed during the '
+                'figures read starts no further batch');
+        goneCopyQuiet();
+        await unmountLanded(t);
+      });
+
       testWidgets('control: the screen stays: the next batch starts',
           (t) async {
         final w = await firstBatch(t);
