@@ -1022,6 +1022,9 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
         if (imageUrl == null) {
           mediaStepFailed('uploadImage', "the image couldn't be uploaded");
         } else if (bindMedia) {
+          // M32 · OW-1 #5: asked after the upload's await, as before every
+          // other step: the bind went out with the next account's token.
+          if (stoppedAfterSave('Exercise media')) return;
           imageUrl = await svc.bindExerciseMedia(id, imageUrl) ?? imageUrl;
         }
       }
@@ -1040,6 +1043,8 @@ class _CreateExerciseScreenState extends ConsumerState<CreateExerciseScreen>
             }
           }
           if (url != null) {
+            // M32 · OW-1 #5: as for the image above.
+            if (bindMedia && stoppedAfterSave('Exercise media')) return;
             final shown = bindMedia
                 ? (await svc.bindExerciseMedia(id, url) ?? url)
                 : url;

@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/coach_program_service.dart';
 import '../domain/program_weeks.dart';
 import '../../dashboard/presentation/coach_dashboard_screen.dart' show coachClientsProvider;
+import '../../dashboard/domain/still_reading.dart' show signedInUid, stillSignedIn, stoppedFor;
 import '../../../core/observability/app_failure.dart';
 import '../../../core/widgets/role_gate.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart';
@@ -97,10 +98,15 @@ class _State extends ConsumerState<WeeklyReviewScreen> {
     final p = _program, cid = _clientId;
     if (p == null || cid == null) { setState(() => _status = 'Pick a program and client.'); return; }
     final session = _firstLoad.session;
+    final owner = signedInUid();
     setState(() { _busy = true; _brief = null; _commId = null; _sent = false; _status = null;
       _clientCtl.clear(); _coachCtl.clear(); });
     final created = await _svc.createWeeklyReview(cid, p['id'] as String, _week);
     if (!mounted || !_firstLoad.isCurrent(session)) return;
+    // M32 · OW-1 #4: `isCurrent` changes only when this screen rebuilds;
+    // another account signed in while the RPC was out would have invoked
+    // generate-communication with its token. Nothing more is sent or drawn.
+    if (stoppedFor(owner, 'WeeklyReview.generate', 'generate the review')) return;
     // M17 · CC-1: a failed request is not the RPC's 'no_feedback' answer.
     if (created == null) {
       setState(() {
@@ -117,7 +123,7 @@ class _State extends ConsumerState<WeeklyReviewScreen> {
     _commId = created['communication_id'] as String?;
     // Ask the LLM to phrase it (grounded). Degrades to brief-only if not deployed.
     final gen = _commId == null ? null : await _svc.generateCommunication(_commId!);
-    if (!mounted || !_firstLoad.isCurrent(session)) return;
+    if (!mounted || !_firstLoad.isCurrent(session) || !stillSignedIn(owner)) return;
     setState(() {
       _busy = false;
       if (gen != null && gen['client_text'] != null) {
@@ -133,9 +139,12 @@ class _State extends ConsumerState<WeeklyReviewScreen> {
     final id = _commId;
     if (id == null) return;
     final session = _firstLoad.session;
+    final owner = signedInUid();
     setState(() => _busy = true);
     final r = await sendReviewedCommunication(_svc, id, _clientCtl.text, _coachCtl.text);
-    if (!mounted || !_firstLoad.isCurrent(session)) return;
+    // M32 · OW-1 #1: nothing is drawn for an account that is no longer signed
+    // in (sendReviewedCommunication has recorded a stop it made).
+    if (!mounted || !_firstLoad.isCurrent(session) || !stillSignedIn(owner)) return;
     setState(() { _busy = false; _sent = r.sent; _status = r.status; });
   }
 
@@ -285,12 +294,21 @@ class _State extends ConsumerState<WeeklyReviewScreen> {
 /// the client anyway and the coach was told "Sent to client ✓". Now a failed
 /// save sends nothing and says so. (`send_communication` returns void and
 /// cannot report a row it did not change; that needs the RPC to return a count.)
+///
+/// M32 · OW-1 #1: the send is made only while the account that saved is still
+/// the one signed in. Another account signing in while the save was out sent
+/// the review with its token (an admin's is accepted: approved by someone who
+/// never saw it). The stop is recorded; the caller shows nothing then.
 @visibleForTesting
 Future<({bool sent, String status})> sendReviewedCommunication(
     CoachProgramService svc, String id, String clientText, String coachText) async {
+  final owner = signedInUid();
   final saved = await svc.updateCommunication(id, clientText, coachText);
   if (!saved) {
     return (sent: false, status: "Your edits weren't saved, so nothing was sent. Try again.");
+  }
+  if (stoppedFor(owner, 'WeeklyReview.send', 'send the review')) {
+    return (sent: false, status: 'Send failed.');
   }
   final ok = await svc.sendCommunication(id);
   return (sent: ok, status: ok ? 'Sent to client ✓' : 'Send failed.');

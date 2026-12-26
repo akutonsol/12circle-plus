@@ -11,7 +11,7 @@ import '../../workout/data/models/video_variant_model.dart';
 import '../../workout/presentation/widgets/youtube_embed.dart';
 import '../../workout/presentation/widgets/section_load_failure.dart' show couldntMessage;
 import '../../auth/domain/auth_provider.dart';
-import '../../dashboard/domain/still_reading.dart' show signedInUid;
+import '../../dashboard/domain/still_reading.dart' show signedInUid, stoppedFor;
 import '../../payments/presentation/paywall_gate.dart' show confirmedRoleRead;
 import 'widgets/coach_focus_section.dart';
 import '../../../core/identity/account_scope.dart' show refreshForAccount;
@@ -516,10 +516,20 @@ class _EnrichFabState extends ConsumerState<_EnrichFab> {
       if (!slugged) {
         final why = svc.lastError;
         if (!mounted) return;
+        // M32 · OW-1 fix r1 (QA 6): nor is a failure said for an account that
+        // left while the slug write was out.
+        if (stoppedFor(owner, 'ExerciseDetailScreen._enrich', 'enrich with AI')) {
+          return;
+        }
         setState(() => _loading = false);
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(couldntMessage(
                 'prepare this exercise for AI enrichment', why))));
+        return;
+      }
+      // M32 · OW-1 #3: another account signed in while the slug was written
+      // would have run the enrichment (and the re-read) with its token.
+      if (stoppedFor(owner, 'ExerciseDetailScreen._enrich', 'enrich with AI')) {
         return;
       }
     }
@@ -533,6 +543,11 @@ class _EnrichFabState extends ConsumerState<_EnrichFab> {
           container, owner, (c) => refreshExerciseLists(c.invalidate));
     }
     if (!mounted) return;
+    // M32 · OW-1 #3: and nothing more is read, drawn or said for an account
+    // that left while the enrichment was out.
+    if (stoppedFor(owner, 'ExerciseDetailScreen._enrich', 'enrich with AI')) {
+      return;
+    }
     if (!res.ok) {
       // P0-FL-53a · the backend's own text was shown; the service records it,
       // and the member is told in the one voice.
@@ -553,6 +568,11 @@ class _EnrichFabState extends ConsumerState<_EnrichFab> {
       refreshFailed = true;
     }
     if (!mounted) return;
+    // M32 · OW-1 fix r1 (security F1): nor is the read-back drawn, said or
+    // opened for an account that left while it was out.
+    if (stoppedFor(owner, 'ExerciseDetailScreen._enrich', 'enrich with AI')) {
+      return;
+    }
     setState(() => _loading = false);
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(refreshFailed

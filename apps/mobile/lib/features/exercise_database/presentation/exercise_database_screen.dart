@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../../shared/widgets/app_scaffold.dart';
 import '../../auth/domain/auth_provider.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid, stillSignedIn, stoppedFor;
 import '../../payments/presentation/paywall_gate.dart' show confirmedRoleRead;
 import '../domain/exercise_database_provider.dart';
 import '../domain/custom_exercise_provider.dart';
@@ -67,19 +68,31 @@ class _ExerciseDatabaseScreenState extends ConsumerState<ExerciseDatabaseScreen>
       for (final e in _service.getAllExercises()) e.name,
     }.where((n) => n.trim().isNotEmpty).toList();
     final messenger = ScaffoldMessenger.of(context);
+    // M32 · OW-1 #2: taken before the first batch. Each next batch goes out
+    // only while this screen is open and its account is still signed in (as
+    // the content center's `_enrichAll`): they went out with the next
+    // account's token.
+    final owner = signedInUid();
     setState(() => _enriching = true);
     var total = 0;
     var failedBatch = false;
     try {
       const batch = 40;
-      for (var i = 0; i < names.length; i += batch) {
+      for (var i = 0;
+          i < names.length && mounted && stillSignedIn(owner);
+          i += batch) {
         final slice = names.sublist(i, (i + batch).clamp(0, names.length));
         final updated = await CustomExerciseService().enrichExerciseVideos(slice);
         if (updated == null) { failedBatch = true; break; }
         total += updated;
       }
     } finally {
-      if (mounted) setState(() => _enriching = false);
+      if (mounted && stillSignedIn(owner)) setState(() => _enriching = false);
+    }
+    // Nothing is said for an account that left (recorded).
+    if (stoppedFor(owner, 'ExerciseDatabaseScreen._runVideoEnrichment',
+        'enrich exercise videos')) {
+      return;
     }
     messenger.showSnackBar(SnackBar(
       content: Text(failedBatch
