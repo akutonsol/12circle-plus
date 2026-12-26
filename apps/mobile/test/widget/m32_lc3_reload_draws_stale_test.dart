@@ -700,9 +700,19 @@ void main() {
       await pumpUntil(t, () => s.step5() != null, what: 'step 5 answers');
       await settleReal(t, rounds: 14);
 
-      expect(readsOfASince(afterSwitch), isEmpty,
-          reason: 'expected: no re-read asked as (or for) A once B is '
-              'signed in');
+      // M32 LC-3 security r2 note 1: as ANY member, not only as A — a
+      // re-read of A's list sent with B's token would not show up as A's.
+      // (B's own list finished loading before [afterSwitch].)
+      expect(
+          [
+            for (final s in server.log.skip(afterSwitch))
+              if (s.method == 'GET' &&
+                  (s.table == 'client_habits' || s.table == 'habit_logs'))
+                s,
+          ],
+          isEmpty,
+          reason: 'expected: no re-read asked, as any member (A or B), once '
+              'B is signed in');
       expectNoHabitOfA(t);
       expect(countsSince(from), isEmpty,
           reason: 'expected: nothing counted or awarded after the switch');

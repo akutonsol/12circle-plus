@@ -112,6 +112,13 @@ class _ValueWrites {
   final _LastSaved last;
   ({int value, List<Habit> shown, Completer<bool> said})? next;
 
+  /// M32 · LC-4: "done" before this run's first save, for COUNTING only
+  /// (the crossing test in [LiveHabitNotifier._writeValues]): set when the run
+  /// was seeded from a drawn read row that this list's confirmed save is newer
+  /// than ([LiveHabitNotifier._asSavedOne]); null otherwise, and once a step
+  /// has saved. Never shown and never put back ([last] is unchanged).
+  bool? countBasis;
+
   /// M27 · B4b: false once a newer write of the habit is queued after this
   /// series (a tick, or another list's value). A value set later is not added
   /// here: it goes after that one, in a series of its own.
@@ -461,6 +468,49 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
   /// check; never a mark, a recount or a count.
   int _confirmedHere = 0;
 
+  /// M32 · LC-4: a draw that is not in place (`reload()`) can show a habit
+  /// as the server had it BEFORE a write of this list that then saves; a
+  /// count taken from that drawn row set the day from a state the server no
+  /// longer had. Each habit's newest save confirmed by THIS list (`by`: its
+  /// confirmation number, [_confirmations]; `habit`: the confirmed state) that
+  /// the drawn read may not hold: written only right after [_savedBy], so
+  /// only for a write the server answered as saved; a higher `by` wins. Kept
+  /// past [_forgetSaved] (a save whose write is over is still newer than the
+  /// draw). Dropped at a draw asked after it. Only this list's saves: another
+  /// list's or account generation's are not taken (WS-C spec C.5 #1).
+  final _savedSinceDraw = <String, ({int by, Habit habit})>{};
+
+  /// M32 · LC-4: the confirmation number when the read now drawn was asked,
+  /// and each habit exactly as that read drew it (the same object): a row
+  /// changed here since (an optimistic write, a B7 restore) is not one.
+  int _shownAsked = 0;
+  var _readRow = const <String, Habit>{};
+
+  /// M32 · LC-4: [habit]'s save, number [by], is confirmed (after [_savedBy]).
+  void _savedHere(Habit habit, int by) {
+    final had = _savedSinceDraw[habit.id];
+    if (had == null || had.by < by) {
+      _savedSinceDraw[habit.id] = (by: by, habit: habit);
+    }
+  }
+
+  /// M32 · LC-4: [h] for counting: the state this list's confirmed save left
+  /// it in, when [h] is still the row the read drew and that save was
+  /// confirmed after the read was asked; otherwise [h] itself (a row changed
+  /// here since the draw keeps its state; nothing unsaved is ever put in).
+  Habit _asSavedOne(Habit h) {
+    final saved = _savedSinceDraw[h.id];
+    return saved != null &&
+            saved.by > _shownAsked &&
+            identical(h, _readRow[h.id])
+        ? saved.habit
+        : h;
+  }
+
+  /// M32 · LC-4: [list] for counting ([_asSavedOne]); never drawn.
+  List<Habit> _asSaved(List<Habit> list) =>
+      [for (final h in list) _asSavedOne(h)];
+
   Future<void> _load() async {
     state = const AsyncValue.loading();
     await _read(inPlace: false);
@@ -548,6 +598,10 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
         return;
       }
       _shownRead = read;
+      // M32 · LC-4: what this draw shows, and which saves it may not hold.
+      _shownAsked = asked;
+      _readRow = {for (final h in habits) h.id: h};
+      _savedSinceDraw.removeWhere((_, saved) => saved.by <= asked);
       state = AsyncValue.data(habits);
       // Schedule device notifications for all habits that have a reminder time
       HabitReminderService().scheduleHabitReminders(habits);
@@ -679,6 +733,7 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
       await _svc.logHabit(habitId, completed: newCompleted, value: newCompleted ? habit.targetValue.toDouble() : 0);
       write.saved.habit = ticked.firstWhere((h) => h.id == habitId);
       confirmed = _savedBy(write.saved.habit); // M28 · B9-F1b, M31 · WS-C
+      _savedHere(write.saved.habit, confirmed); // M32 · LC-4
       _confirmedHere = confirmed; // M32 · LC-3
     } catch (e, st) {
       reportError('LiveHabitNotifier.toggleComplete', e, st);
@@ -736,9 +791,25 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
       final List<Habit> updated;
       // The day's count (`addHabitPoints` SETS it).
       List<Habit> counted;
+      // M32 · LC-4 (security r1 S-1(a) of LC-2, extended): a habit counted
+      // from the row the read drew while a write of it is out or waiting may
+      // be counted from a state that write is about to change; an award
+      // cannot be taken back, so no habits_all from this count. Not the write
+      // counted here (still queued now), only another habit's write, or a
+      // newer write of this habit that follows it ([followed]). Accepted
+      // trade-off, as in [_payOwed]: the award is missed if that write fails.
+      var readRowOut = false;
       final now = mounted ? null : _memberList();
       if (mounted) {
-        updated = counted = state.valueOrNull ?? [];
+        // M32 · LC-4: the list as drawn, with each row the read drew counted
+        // as this list's confirmed save newer than that read left it
+        // ([_asSaved]): drawn while the write was out, the row predates it.
+        final drawn = state.valueOrNull ?? [];
+        updated = counted = _asSaved(drawn);
+        readRowOut = drawn.any((h) =>
+            (h.id != habit.id || followed) &&
+            _habitWrites[(_owner, h.id)] != null &&
+            identical(h, _readRow[h.id]));
       } else if (now == null) {
         updated = counted = shown;
       } else {
@@ -798,7 +869,11 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
         final engine = ScoreEngine(forUid: _owner);
         await engine.habitCompleted(habit.id);
         if (habit.name.toLowerCase().contains('water')) await engine.waterGoalHit();
-        if (updated.isNotEmpty && completed >= updated.length) await engine.allHabitsToday();
+        if (updated.isNotEmpty &&
+            completed >= updated.length &&
+            !readRowOut) { // M32 · LC-4
+          await engine.allHabitsToday();
+        }
       }
     } catch (e, st) {
       reportError('$origin.points', e, st);
@@ -844,8 +919,12 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
           final last = _saved[key]; // M28 · B9-F1b
           final saved =
               last != null && last.by >= mark.by ? last.habit : mark.saved;
+          // M32 · LC-4: every other habit as [_asSaved] counts it (a row of
+          // another list, or one changed here, is never the read's row, so
+          // stays as it is); the recounted habit keeps the WS-C choice.
           final counted = [
-            for (final h in list) h.id == mark.saved.id ? saved : h,
+            for (final h in list)
+              h.id == mark.saved.id ? saved : _asSavedOne(h),
           ];
           final count = _score.addHabitPoints(
               counted.where((h) => h.isCompletedToday).length, counted.length);
@@ -990,8 +1069,19 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
       writing.next?.said.complete(true); // replaced before it was sent
       writing.next = step;
     } else {
+      // M32 · LC-4: with none of this list's writes of the habit out or
+      // waiting, the run is seeded from the drawn row ([_lastSaved]); if that
+      // is the read's row and this list's confirmed save is newer, the run
+      // COUNTS from that save until a step saves ([_ValueWrites.countBasis]).
+      // What is shown and what a failure puts back are unchanged.
+      final own = _habitWrites[(_owner, habitId)];
+      final seededFromDrawn = own == null || !identical(own.by, this);
+      final asSaved = _asSavedOne(habit);
       final series = _valueWrites[habitId] =
           _ValueWrites(habit, _lastSaved(habitId, habit))..next = step;
+      if (seededFromDrawn && !identical(asSaved, habit)) {
+        series.countBasis = asSaved.isCompletedToday;
+      }
       // M27 · B4b · REVIEW_B4 F1 (D-05, D-06): a value waiting on another of
       // the member's lists, in this account generation or an earlier one, is
       // older than this one: it is not sent. In this generation, this one is
@@ -1042,7 +1132,11 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
         // this generation: behind another list's write the run starts from
         // this list's drawn habit, as before (a basis from another list's or
         // generation's write is not taken here; WS-C spec C.5 #1).
-        final wasDone = series.last.habit.isCompletedToday;
+        // M32 · LC-4: a run seeded from a stale drawn row counts from this
+        // list's confirmed save of it ([_ValueWrites.countBasis]) until a
+        // step saves.
+        final wasDone =
+            series.countBasis ?? series.last.habit.isCompletedToday;
         try {
           await _svc.logHabit(habitId,
               value: step.value.toDouble(), completed: isCompleted);
@@ -1066,7 +1160,9 @@ class LiveHabitNotifier extends StateNotifier<AsyncValue<List<Habit>>> {
         series.saved = series.last.habit =
             step.shown.firstWhere((h) => h.id == habitId);
         final confirmed = _savedBy(series.saved); // M28 · B9-F1b, M31 · WS-C
+        _savedHere(series.saved, confirmed); // M32 · LC-4
         _confirmedHere = confirmed; // M32 · LC-3
+        series.countBasis = null; // M32 · LC-4: [series.last] holds it now
         // Only a value that moved the habit across its target changes what
         // the day has earned: each step of a slider drag past it does not.
         if (isCompleted != wasDone) {
