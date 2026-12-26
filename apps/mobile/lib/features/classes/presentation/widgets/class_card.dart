@@ -7,6 +7,7 @@ import '../../../../core/utils/count_label.dart';
 import '../../../../core/animations/app_animations.dart';
 import '../../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../../core/observability/app_failure.dart';
+import '../../../../core/observability/network_failure.dart';
 import '../../../dashboard/domain/still_reading.dart' show signedInUid;
 import '../../../workout/presentation/widgets/section_load_failure.dart';
 import '../../data/models/class_model.dart';
@@ -246,6 +247,14 @@ class ClassCard extends ConsumerWidget {
           status = await ref.read(liveClassServiceProvider).bookClass(fitnessClass.id);
         } catch (e, st) {
           reportError('ClassCard.book', e, st);
+          // M32 · LA-1 (M27R B4-F4 class): an answer that was lost may hide a
+          // held seat: the list is read again as after a booking, so it shows
+          // what the server holds. The member is told as before; a refusal
+          // the server answered reads nothing.
+          if (isNetworkFailure(e)) {
+            refreshForAccount(container, owner,
+                (c) => c.read(refreshClassesProvider.notifier).state++);
+          }
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text(couldntMessage('book that class', e))),

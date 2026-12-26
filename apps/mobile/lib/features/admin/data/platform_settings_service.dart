@@ -23,13 +23,26 @@ class PlatformSettingsService {
     }
   }
 
+  /// The last failed [setMarketplaceCommission]'s error (null after a save),
+  /// so the caller can tell a lost answer — which may have stored the rate —
+  /// from a refusal. Not shown, and not recorded (as before). M32 · LA-1.
+  Object? lastSetError;
+
   Future<bool> setMarketplaceCommission(double rate) async {
+    lastSetError = null;
     try {
-      await _db.from('platform_settings').upsert({
-        'key': 'marketplace_commission_rate',
-        'value': rate.toStringAsFixed(4),
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
-      }, onConflict: 'key');
+      try {
+        await _db.from('platform_settings').upsert({
+          'key': 'marketplace_commission_rate',
+          'value': rate.toStringAsFixed(4),
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        }, onConflict: 'key');
+      } catch (e) {
+        // M32 · LA-1: kept for the caller ([lastSetError]), then answered as
+        // before by the catch below (whose shape the ERR-G1 canary matches).
+        lastSetError = e;
+        rethrow;
+      }
       return true;
     } catch (_) {
       return false;

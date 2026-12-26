@@ -377,6 +377,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           _loading = false;
         });
       }
+      // M32 · LA-1 (M27R B3-F7 class): a chat closed while its messages
+      // loaded marks nothing read — the member never saw them (`dispose`
+      // does not raise [_epoch], so `_holds` above still held).
+      if (!mounted) return;
       await _service.markAsRead(convId);
       if (!mounted || !_holds(epoch)) {
         _dropIfLeft();

@@ -10,6 +10,7 @@ import '../../../core/utils/open_link.dart';
 import '../../../core/animations/app_animations.dart';
 import '../../../core/widgets/spread_wrap.dart';
 import '../../../core/observability/app_failure.dart';
+import '../../../core/observability/network_failure.dart';
 import '../../dashboard/domain/still_reading.dart' show signedInUid;
 import '../../workout/presentation/widgets/section_load_failure.dart';
 import '../data/models/class_model.dart';
@@ -59,6 +60,14 @@ class _BookButtonState extends ConsumerState<_BookButton> {
       }
     } catch (e, st) {
       reportError('ClassDetailScreen.book', e, st);
+      // M32 · LA-1 (M27R B4-F4 class): an answer that was lost may hide a
+      // held seat: the list is read again, as after a booking (the refresh
+      // above sits after the await that threw). A refusal the server
+      // answered reads nothing.
+      if (isNetworkFailure(e)) {
+        refreshForAccount(container, owner,
+            (live) => live.read(refreshClassesProvider.notifier).state++);
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(couldntMessage('book this class', e))));
@@ -392,15 +401,26 @@ class ClassDetailScreen extends ConsumerWidget {
                         final container =
                             ProviderScope.containerOf(context, listen: false);
                         final owner = signedInUid();
-                        await ref
-                            .read(liveClassServiceProvider)
-                            .cancelBooking(fitnessClass.id);
-                        refreshForAccount(
+                        void reread() => refreshForAccount(
                             container,
                             owner,
                             (live) => live
                                 .read(refreshClassesProvider.notifier)
                                 .state++);
+                        try {
+                          await ref
+                              .read(liveClassServiceProvider)
+                              .cancelBooking(fitnessClass.id);
+                        } catch (e) {
+                          // M32 · LA-1 (M27R B4-F4 class): an answer that was
+                          // lost may hide a given-up seat: the list is read
+                          // again, as after a cancel. The control still says
+                          // it failed (rethrown); a refusal the server
+                          // answered reads nothing.
+                          if (isNetworkFailure(e)) reread();
+                          rethrow;
+                        }
+                        reread();
                       },
                       onCancelled: () {
                         if (context.mounted) context.pop();

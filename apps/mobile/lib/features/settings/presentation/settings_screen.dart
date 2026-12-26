@@ -90,6 +90,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _unitLoaded = false;
       _unitLoadedFor = null;
       _selectedUnit = 'KG';
+      _unitReread = false;
+    }
+    // M32 · LA-1 (M27R B4-F4 class): a save whose answer was lost was
+    // reverted and the profile read again; the unit that read returns is the
+    // one stored, and is shown — for this member only, and never over a save
+    // started since (which clears [_unitReread]). Not while the read is out:
+    // a refresh keeps the previous row as AsyncData with `isLoading` set.
+    if (_unitReread &&
+        !_unitSaving &&
+        _unitLoaded &&
+        user != null &&
+        _unitLoadedFor == user.id &&
+        !profileAsync.isLoading &&
+        profileAsync is AsyncData<Map<String, dynamic>?>) {
+      final row = profileAsync.value;
+      if (row != null && row['id'] == user.id) {
+        final pref = row['unit_preference'] as String? ?? 'imperial';
+        _selectedUnit = pref == 'metric' ? 'KG' : 'LB';
+        _unitReread = false;
+      }
     }
     if (_unitLoaded || profileAsync is! AsyncData<Map<String, dynamic>?>) {
       return;
@@ -128,6 +148,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _unitSaveWasOffline = false;
     _unitSaveSignedOut = false;
     _unitSaveOtherAccount = false;
+    _unitReread = false;
     final uid = Supabase.instance.client.auth.currentUser?.id;
     if (uid == null) {
       _unitSaveSignedOut = true;
@@ -160,6 +181,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     } catch (e, st) {
       reportError('settings.persistUnit', e, st);
       _unitSaveWasOffline = isNetworkFailure(e);
+      // M32 · LA-1 (M27R B4-F4 class): an answer that was lost may hide a
+      // stored unit: the profile is read again for the member who saved, as
+      // after a save, so the app's unit (`memberPrefersMetricProvider`) and
+      // the toggle ([_syncUnit]) show what the server holds. The toggle still
+      // reverts now and the same words are said; a refusal the server
+      // answered reads nothing.
+      if (_unitSaveWasOffline) {
+        _unitReread = true;
+        refreshForAccount(container, uid,
+            (c) => c.invalidate(currentUserProfileProvider));
+      }
       return false;
     }
     // Stored: the profile is read again for the member who saved, open
@@ -179,6 +211,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   /// Set by a refused [_persistUnit]: the unit shown was another member's.
   bool _unitSaveOtherAccount = false;
+
+  /// M32 · LA-1: set when a save's answer was lost and the profile is being
+  /// read again; the next read of this member's row sets the toggle
+  /// ([_syncUnit]). Cleared by that, by a new save, or by another member.
+  bool _unitReread = false;
 
   /// True while a unit save is in flight. Taps are ignored meanwhile: two
   /// overlapping saves each captured their own "previous", so a late failure

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/observability/network_failure.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../dashboard/domain/still_reading.dart';
 import '../data/coach_note_service.dart';
@@ -82,10 +83,15 @@ class _NotesSheetState extends ConsumerState<_NotesSheet> {
     // A -> B -> A `if (mounted)` skipped it, and the notes A reopened
     // meanwhile kept the list from before the note landed.
     final container = ProviderScope.containerOf(context, listen: false);
-    final saved = await ref
-        .read(coachNoteServiceProvider)
-        .addNote(widget.clientId, _ctrl.text.trim(), owner: _owner, tag: _tag);
-    if (saved) {
+    final service = ref.read(coachNoteServiceProvider);
+    final saved = await service.addNote(widget.clientId, _ctrl.text.trim(),
+        owner: _owner, tag: _tag);
+    // M32 · LA-1 (M27R B4-F4 class): an answer that was lost may hide a
+    // stored note: the notes are read again as after a save, so the list
+    // shows what the server holds. The coach is still told it was not saved
+    // (below), and a refusal the server answered reads nothing.
+    final lost = !saved && isNetworkFailure(service.lastError);
+    if (saved || lost) {
       // M26 · FIXR4 · R4A-5: the notes held now are the ones without this note:
       // a read that fails from here is said.
       if (mounted) {

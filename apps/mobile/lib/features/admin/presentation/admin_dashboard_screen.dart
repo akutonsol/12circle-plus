@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/identity/account_scope.dart'
     show refreshForAccount, signOutFailedText, signOutOfDevice, signedInUid;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/observability/network_failure.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../domain/admin_provider.dart';
 import '../data/platform_settings_service.dart';
@@ -604,14 +605,18 @@ class _CommissionCard extends ConsumerWidget {
               // M26 · W2 · M26-TRI-04: taken before the await.
               final container = ProviderScope.containerOf(context, listen: false);
               final owner = signedInUid();
-              final ok = await ref.read(platformSettingsServiceProvider)
-                  .setMarketplaceCommission(pct / 100.0);
+              final settings = ref.read(platformSettingsServiceProvider);
+              final ok = await settings.setMarketplaceCommission(pct / 100.0);
               // review_final FL-3: re-read a saved rate even if the dialog
               // was closed while saving (as before AW-9), or the card keeps
               // the old rate and the next Edit can save it back.
               // M26 · W2 · M26-TRI-04: in [owner]'s generation NOW, card open
               // or not (`context.mounted` skipped it after A -> B -> A).
-              if (ok) {
+              // M32 · LA-1 (M27R B4-F4 class): also when the answer was lost
+              // (the rate may be stored): the card then shows what the server
+              // holds. The dialog still says it was not saved; a refusal the
+              // server answered reads nothing.
+              if (ok || isNetworkFailure(settings.lastSetError)) {
                 refreshForAccount(container, owner,
                     (live) => live.invalidate(marketplaceCommissionProvider));
               }

@@ -1805,8 +1805,15 @@ class _CoachDashboardScreenState extends ConsumerState<CoachDashboardScreen>
       if (said != null) {
         // M26 · W2 · M26-TRI-04: in [owner]'s generation NOW (`mounted`
         // skipped it after A -> B -> A); nothing for another account.
-        refreshForAccount(container, owner,
-            (live) => live.invalidate(pendingRequestsProvider));
+        // M32 · LA-1 (M27R B4-F4 class): an answer that was lost may hide an
+        // accepted client: the roster is read again too, as after a success,
+        // or the request left Pending and the client was in neither list. A
+        // refusal the server answered re-reads Pending only, as before.
+        final lost = isNetworkFailure(e);
+        refreshForAccount(container, owner, (live) {
+          live.invalidate(pendingRequestsProvider);
+          if (lost) live.invalidate(coachClientsProvider);
+        });
       }
       if (said != null && mounted && !accountLeft(owner)) {
         ScaffoldMessenger.of(context)

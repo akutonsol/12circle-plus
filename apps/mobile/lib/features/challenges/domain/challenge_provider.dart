@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/observability/network_failure.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../../dashboard/domain/still_reading.dart' show heldFor, ownedRead;
 import '../data/challenge_service.dart';
@@ -40,6 +41,8 @@ class ChallengeNotifier extends StateNotifier<List<Challenge>> {
   /// M26 · FOLLOW3: a join answered after this list was replaced
   /// (A -> B -> A). The one that replaced it may have read before the join
   /// landed. Also after a failure: it may be stored all the same.
+  /// M32 · LA-1: also called, this list still in place, when a join's answer
+  /// was lost: it reads the joining member's list again (their generation).
   final void Function() _landedAfterReplaced;
 
   static void _noop() {}
@@ -68,6 +71,7 @@ class ChallengeNotifier extends StateNotifier<List<Challenge>> {
   /// tap's result is the one the caller reports.
   Future<bool?> joinChallenge(String challengeId) async {
     if (!_inFlight.add(challengeId)) return null;
+    var lost = false;
     try {
       await _svc.joinChallenge(challengeId);
       lastJoinError = null;
@@ -75,10 +79,15 @@ class ChallengeNotifier extends StateNotifier<List<Challenge>> {
       // P0-FL-53b · a failed join was swallowed unrecorded.
       reportError('ChallengeNotifier.joinChallenge', e, st);
       lastJoinError = e;
+      // M32 · LA-1 (M27R B4-F4 class): an answer that was lost may hide a
+      // join: the member's list is read again (below), so Activity and this
+      // list show what the server holds. The caller is still told it failed;
+      // a refusal the server answered reads nothing.
+      lost = isNetworkFailure(e);
       return false;
     } finally {
       _inFlight.remove(challengeId);
-      if (!mounted) _landedAfterReplaced();
+      if (!mounted || lost) _landedAfterReplaced();
     }
     // P0-FL-57a · the join was made, but another member has signed in since:
     // this list is gone and theirs is not marked joined.

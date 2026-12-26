@@ -54,12 +54,19 @@ class CoachNoteService {
         .toList();
   }
 
+  /// The last failed [addNote]'s error (null after a save, or a refusal made
+  /// here before anything was sent), so the caller can tell a lost answer —
+  /// which may have stored the note — from a refusal. Not shown to anyone.
+  /// M32 · LA-1 (the M27R B4-F4 class), as `CustomExerciseService.lastError`.
+  Object? lastError;
+
   /// Stores the note as [owner]'s — the coach who wrote it — and only while
   /// they are the one signed in (P0-FL-59f). The row policy checks `coach_id`
   /// alone (018), so a note stamped with whoever is signed in at the time was
   /// accepted, about a client that coach may not have.
   Future<bool> addNote(String clientId, String body,
       {required String? owner, String tag = 'general'}) async {
+    lastError = null;
     if (owner == null || body.trim().isEmpty) return false;
     if (_uid != owner) {
       reportError('CoachNoteService.addNote',
@@ -76,6 +83,7 @@ class CoachNoteService {
       return true;
     } catch (e, st) {
       reportError('CoachNoteService.addNote', e, st);
+      lastError = e;
       return false;
     }
   }
