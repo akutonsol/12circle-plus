@@ -1,8 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/identity/account_scope.dart' show refreshForAccount;
+import '../../../core/observability/app_failure.dart';
+import '../../dashboard/domain/still_reading.dart' show signedInUid;
 import '../domain/entitlements.dart';
 import '../domain/payment_provider.dart';
+import 'upgrade_screen.dart' show ownedClientPlanProvider;
 import '../../coach/domain/coach_provider.dart';
 
 const _bg    = Color(0xFF030303);
@@ -21,21 +27,100 @@ class PaymentResultScreen extends ConsumerStatefulWidget {
   ConsumerState<PaymentResultScreen> createState() => _PaymentResultScreenState();
 }
 
+/// When, after the screen opens, a successful checkout re-reads the plan
+/// (Mission 32 · CN-2 (b)). Technical, not product: the first stays where the
+/// single re-read was (2 s: a webhook has usually written the row by then);
+/// 6 s covers a slow delivery or a cold Edge Function; 15 s one more try.
+/// Three reads in all; after them the resume re-read (PlanResumeRefresh) and
+/// the plan screens' own refresh take over.
+const paymentRereadSchedule = [
+  Duration(seconds: 2),
+  Duration(seconds: 6),
+  Duration(seconds: 15),
+];
+
 class _PaymentResultScreenState extends ConsumerState<PaymentResultScreen> {
+  /// The account the checkout was for, and its generation's container: the
+  /// re-reads are theirs only.
+  String? _owner;
+  ProviderContainer? _mine;
+
+  /// This account's plan from before the purchase, when known; else the first
+  /// re-read's answer. A re-read that answers anything else ends the schedule.
+  ClientPlan? _before;
+  int _step = 0;
+  Timer? _next;
+  bool _stopped = false;
+
   @override
   void initState() {
     super.initState();
     if (widget.success) {
-      // Give the webhook a beat, then refresh plan + subscriptions.
-      Future.delayed(const Duration(seconds: 2), () {
-        if (!mounted) return;
-        ref.invalidate(clientPlanProvider);
-        ref.invalidate(membershipTierProvider);
-        ref.invalidate(coachPlanTierProvider);
-        ref.invalidate(mySubscriptionsProvider);
-        ref.invalidate(assignedCoachProvider);
+      _owner = signedInUid();
+      _mine = ProviderScope.containerOf(context, listen: false);
+      // This account's only (P0-FL-60a): never a plan held over from another.
+      _before = ref.read(ownedClientPlanProvider).value;
+      _schedule();
+    }
+  }
+
+  @override
+  void dispose() {
+    _stopped = true;
+    _next?.cancel();
+    super.dispose();
+  }
+
+  void _schedule() {
+    if (_stopped || _step >= paymentRereadSchedule.length) return;
+    final at = paymentRereadSchedule[_step];
+    final gap = _step == 0 ? at : at - paymentRereadSchedule[_step - 1];
+    _next = Timer(gap, _reread);
+  }
+
+  /// Refreshes plan + subscriptions on the checkout account's container, then
+  /// waits for the plan. Stops when the screen has left, when that account is
+  /// no longer signed in or this tree is no longer its generation's
+  /// ([refreshForAccount]), at the budget, or once the plan has changed.
+  Future<void> _reread() async {
+    _step++;
+    final mine = _mine;
+    ProviderContainer? live;
+    if (!_stopped && mine != null) {
+      refreshForAccount(mine, _owner, (c) {
+        if (!identical(c, mine)) return; // another generation reads its own
+        c.invalidate(clientPlanProvider);
+        c.invalidate(membershipTierProvider);
+        c.invalidate(coachPlanTierProvider);
+        c.invalidate(mySubscriptionsProvider);
+        c.invalidate(assignedCoachProvider);
+        live = c;
       });
     }
+    final container = live;
+    if (container == null) {
+      _stopped = true;
+      return;
+    }
+    ClientPlan? now;
+    try {
+      now = await container.read(clientPlanProvider.future);
+    } catch (e, st) {
+      // Shown where the plan is used (a paywall's retry); here it is only
+      // tried again at the next step.
+      reportError('PaymentResultScreen.reread', e, st);
+    }
+    if (_stopped || !mounted) return;
+    if (now != null) {
+      final before = _before;
+      if (before == null) {
+        _before = now;
+      } else if (now != before) {
+        _stopped = true;
+        return;
+      }
+    }
+    _schedule();
   }
 
   @override

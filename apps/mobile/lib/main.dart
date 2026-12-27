@@ -13,6 +13,7 @@ import 'core/constants/app_constants.dart';
 import 'core/observability/app_failure.dart';
 import 'core/utils/web_logout.dart';
 import 'features/habits/data/habit_reminder_service.dart';
+import 'features/payments/presentation/plan_resume_refresh.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -204,9 +205,11 @@ class _CircleFitnessAppState extends ConsumerState<CircleFitnessApp> {
       scaffoldMessengerKey: _messenger,
       // OD-24 · over everything, once the server says this build is retired.
       // M18 · CL-9: what is "today's" follows the day when the app returns.
+      // M32 · CN-2: the plan is re-read when the app returns, for this account.
       builder: (context, app) => LocalDayFollower(
-          child:
-              AppUpdateGate(child: _later ? _orPending(context, app) : app!)),
+          child: PlanResumeRefresh(
+              child: AppUpdateGate(
+                  child: _later ? _orPending(context, app) : app!))),
       routerConfig: _router,
     );
   }
