@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/observability/network_failure.dart';
 import '../../auth/domain/auth_provider.dart';
 import '../data/community_service.dart';
 import '../data/live_community_service.dart';
@@ -212,23 +213,29 @@ class PostNotifier extends StateNotifier<AsyncValue<List<CommunityPost>>> {
     }
     final done = Completer<void>();
     _reacting[postId] = (type: type, done: done.future);
+    ReactionWrite? write;
     try {
-      await _unlessGone(postId,
-          () => _sent(() => _svc.toggleReaction(postId, reactionWire(type))));
+      await _unlessGone(postId, () async {
+        write = await _sent(
+            () => _svc.toggleReaction(postId, reactionWire(type)));
+      });
     } finally {
       _reacting.remove(postId);
       done.complete();
     }
     if (!_live) return;
+    // M33 · PK-2 (D1): what the server did, applied ABSOLUTELY. A relative
+    // toggle of what is shown flipped the reaction to the opposite of the
+    // server when a feed re-read landed between the commit and this answer
+    // (the re-read already showed it). Nothing written, nothing changed.
+    final did = write;
+    if (did == null) return;
     _edits++;
     final posts = state.valueOrNull ?? [];
     state = AsyncValue.data(posts.map((p) {
       if (p.id != postId) return p;
-      // Same one again takes it back, a different one switches.
-      final mine = p.reactions.where((r) => r.userId == me).toList();
-      final had = mine.isEmpty ? null : mine.first.type;
       final others = p.reactions.where((r) => r.userId != me).toList();
-      final newReactions = had == type
+      final newReactions = did == ReactionWrite.remove
           ? others
           : [...others, PostReaction(userId: me, type: type)];
       final newIsLiked =
@@ -557,9 +564,16 @@ class GroupNotifier extends StateNotifier<AsyncValue<List<CommunityGroup>>> {
   /// to the one signed in now.
   Future<bool?> joinGroup(String groupId) async {
     final ok = await _svc.joinGroup(groupId);
+    // M33 · PK-2 (D2): taken at once, before anything else can send.
+    final error = ok ? null : _svc.lastJoinError;
     if (!mounted) _landedAfterReplaced(); // failed too: perhaps stored
     if (!_isOwner('group join')) return null;
     if (ok && mounted) _mark(groupId, joined: true);
+    // M33 · PK-2 (D2, LA-1 #6): an answer that was lost may hide a join: the
+    // groups are read again, so the list shows what the server holds. The
+    // caller is still told it failed; a refusal the server answered reads
+    // nothing.
+    if (!ok && mounted && isNetworkFailure(error)) _reread();
     return ok;
   }
 
@@ -569,6 +583,8 @@ class GroupNotifier extends StateNotifier<AsyncValue<List<CommunityGroup>>> {
   /// [joinGroup].
   Future<bool?> leaveGroup(String groupId) async {
     final outcome = await _svc.leaveGroupOutcome(groupId);
+    // M33 · PK-2 (D2): taken at once, as in [joinGroup].
+    final error = outcome == GroupLeave.failed ? _svc.lastLeaveError : null;
     if (!mounted) _landedAfterReplaced();
     if (!_isOwner('group leave')) return null;
     switch (outcome) {
@@ -579,6 +595,10 @@ class GroupNotifier extends StateNotifier<AsyncValue<List<CommunityGroup>>> {
         if (mounted) _reread();
         return false;
       case GroupLeave.failed:
+        // M33 · PK-2 (D2, LA-1 #6): an answer that was lost may hide a leave:
+        // read again, as for [GroupLeave.noRow]. An answered refusal reads
+        // nothing.
+        if (mounted && isNetworkFailure(error)) _reread();
         return false;
     }
   }

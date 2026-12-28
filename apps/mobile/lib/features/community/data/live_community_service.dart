@@ -130,9 +130,17 @@ class LiveCommunityService {
     );
   }
 
-  Future<void> toggleReaction(String postId, String reactionType) async {
+  /// Writes the signed-in member's reaction to [postId] and answers what it
+  /// did to the stored row (null: signed out, nothing written).
+  ///
+  /// M33 · PK-2 (D1): the caller applies THIS absolutely. It toggled the row
+  /// on screen relative to what it showed, and a feed re-read that ran after
+  /// the write committed but answered before it already showed the result:
+  /// the toggle then flipped it to the opposite of what the server holds.
+  Future<ReactionWrite?> toggleReaction(
+      String postId, String reactionType) async {
     final uid = _db.auth.currentUser?.id;
-    if (uid == null) return;
+    if (uid == null) return null;
     final existing = await _db
         .from('post_reactions')
         .select()
@@ -143,10 +151,11 @@ class LiveCommunityService {
     if (_db.auth.currentUser?.id != uid) {
       throw StateError('reaction: the signed-in account changed');
     }
-    switch (reactionWriteFor(
+    final write = reactionWriteFor(
       existingType: existing?['reaction_type'] as String?,
       chosen: parseReactionType(reactionType),
-    )) {
+    );
+    switch (write) {
       case ReactionWrite.insert:
         await _db.from('post_reactions').insert({
           'post_id': postId,
@@ -163,6 +172,7 @@ class LiveCommunityService {
             .update({'reaction_type': reactionType})
             .eq('id', existing!['id']);
     }
+    return write;
   }
 
   Future<void> addComment(String postId, String content) async {
@@ -338,7 +348,18 @@ class LiveCommunityService {
     }
   }
 
+  /// The last failed [joinGroup]'s error (null after a join, or when nothing
+  /// was sent), so the caller can tell a lost answer — which may have stored
+  /// the membership — from a refusal. Read it right after the await. M33 ·
+  /// PK-2 (D2), as LA-1's `lastSetError`.
+  Object? lastJoinError;
+
+  /// The last [leaveGroupOutcome] that answered [GroupLeave.failed]: its
+  /// error (null otherwise, or when nothing was sent). As [lastJoinError].
+  Object? lastLeaveError;
+
   Future<bool> joinGroup(String groupId) async {
+    lastJoinError = null;
     try {
       final uid = _db.auth.currentUser?.id;
       if (uid == null) return false;
@@ -357,6 +378,7 @@ class LiveCommunityService {
       // P0-FL-10 L2 · the caller still says "Couldn't join"; the cause is
       // recorded instead of dropped.
       reportError('community.joinGroup', e, st, {'group_id': groupId});
+      lastJoinError = e;
       return false;
     }
   }
@@ -375,6 +397,7 @@ class LiveCommunityService {
   /// list on screen is stale; [GroupLeave.failed] — the request itself failed
   /// (recorded).
   Future<GroupLeave> leaveGroupOutcome(String groupId) async {
+    lastLeaveError = null;
     try {
       final uid = _db.auth.currentUser?.id;
       if (uid == null) return GroupLeave.failed;
@@ -387,6 +410,7 @@ class LiveCommunityService {
       return (removed as List).isNotEmpty ? GroupLeave.left : GroupLeave.noRow;
     } catch (e, st) {
       reportError('community.leaveGroup', e, st, {'group_id': groupId});
+      lastLeaveError = e;
       return GroupLeave.failed;
     }
   }
