@@ -6,6 +6,7 @@
 // backend. Coaches/admins only.
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../auth/domain/auth_provider.dart' show currentUserProvider;
 import '../../exercise_database/data/custom_exercise_service.dart';
 import '../data/coach_program_service.dart';
 import '../../dashboard/presentation/coach_dashboard_screen.dart' show coachClientsProvider;
@@ -22,7 +23,12 @@ import '../domain/coach_ecosystem_provider.dart'
         rereadClientPageAfterWrite;
 import '../domain/package_provider.dart' show clientScheduleProvider;
 import '../../dashboard/domain/still_reading.dart'
-    show signedInUid, stillSignedIn, stoppedFor;
+    show
+        OpenClientPages,
+        openClientPagesProvider,
+        signedInUid,
+        stillSignedIn,
+        stoppedFor;
 import '../../../core/widgets/chip_strip.dart';
 import '../../../core/widgets/role_gate.dart';
 
@@ -63,6 +69,41 @@ class _State extends ConsumerState<CoachCopilotScreen> {
   AsyncValue<ClientAssessment>? _watchAssessment() {
     final id = _client?['id'] as String?;
     return id == null ? null : ref.watch(clientAssessmentProvider(id));
+  }
+
+  // M33 · PK-10 (P0-FL-59f, as client_detail_screen.dart): the selected
+  // client is registered as open for the member this screen shows, so the
+  // assessment read it watches is refused (`readAsClientPageOwner`) when
+  // Riverpod re-runs it for the NEXT account before this screen's build
+  // drops the watch. Unregistered, it went out as that account: a false
+  // `notActiveCoach` report, or an `assessment_access_log` row for a view the
+  // next coach never opened.
+  /// The member admitted by the gate in the last build (whose screen this is).
+  String? _shownFor;
+  OpenClientPages? _pages;
+  ({String id, String owner})? _open;
+
+  void _register(String clientId) {
+    _unregister();
+    final owner = _shownFor;
+    if (owner == null) return; // nobody's screen registers nothing
+    final pages = ref.read(openClientPagesProvider);
+    _pages = pages;
+    _open = (id: clientId, owner: owner);
+    pages.opened(clientId, owner);
+  }
+
+  void _unregister() {
+    final open = _open;
+    if (open == null) return;
+    _open = null;
+    _pages?.closed(open.id, open.owner);
+  }
+
+  @override
+  void dispose() {
+    _unregister();
+    super.dispose();
   }
 
   /// The client's injury areas. `injury_locations` is comma-joined TEXT
@@ -215,6 +256,11 @@ class _State extends ConsumerState<CoachCopilotScreen> {
       refreshForAccount(app, owner, (c) {
         rereadClientPageAfterWrite(c, clientId); // W45c · F1
         c.invalidate(clientScheduleProvider(clientId));
+        // M33 · PK-9 (sibling of PK-4 · D7): the Clients roster names each
+        // client's program and is not autoDispose (it re-reads only on
+        // relationship changes), so it kept naming the program just replaced.
+        // Same owner check, and only once the assignment was confirmed.
+        c.invalidate(coachClientsProvider);
       });
       if (mounted) setState(() => _status = 'Assigned to ${c['first_name'] ?? 'client'} ✓');
     } catch (e, st) {
@@ -241,6 +287,7 @@ class _State extends ConsumerState<CoachCopilotScreen> {
   final _member = RoleConfirmedLoad();
 
   void _resetForMember() {
+    _unregister(); // PK-10: the previous member's selection is closed
     _client = null; _recovery = 75; _busy = false; _assigning = false;
     _rec = null; _outlook = null; _explanation = null; _status = null;
   }
@@ -255,7 +302,15 @@ class _State extends ConsumerState<CoachCopilotScreen> {
         detail: 'Coach tools stay closed until it loads.',
         deniedText: 'Coaches only.',
         reset: _resetForMember);
-    if (gate != null) return gate;
+    if (gate != null) {
+      // PK-10: shut (signed out, another account's role not read yet): the
+      // selection is no longer watched, and the next admit clears it.
+      _unregister();
+      _shownFor = null;
+      return gate;
+    }
+    // The gate watched it and admitted this (non-null) member.
+    _shownFor = ref.read(currentUserProvider)?.id;
     final clients = ref.watch(coachClientsProvider);
     final assessment = _watchAssessment();
     final ready = _generationSource(_client, assessment) != null;
@@ -321,6 +376,9 @@ class _State extends ConsumerState<CoachCopilotScreen> {
           Future<void> select() async {
             // Selecting the client starts their logged assessment read
             // (watched in build): the health context comes only from there.
+            // PK-10: registered first, for this screen's member (reselect
+            // closes the previous one).
+            _register(c['id'] as String);
             setState(() { _client = c; _rec = null; _status = null; _explanation = null; _outlook = null; });
             // Predictive outlook for this client (deterministic). A late
             // answer for a client no longer selected is discarded.
