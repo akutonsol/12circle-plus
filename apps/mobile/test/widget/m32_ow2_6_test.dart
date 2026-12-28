@@ -267,6 +267,34 @@ void main() {
     await unmountLanded(t);
   });
 
+  // Mission 33 · PK-7 (survey D13; team/ow2_qa_r4.out note 1): the "security
+  // F2" test had no control of its own showing that, with no switch, the
+  // evaluation's setState is seen by the same pre-frame probe.
+  testWidgets(
+      'PK-7 control (security F2): no switch, no frame: the evaluation is set '
+      '(the element is dirty before the frame) and shown', (t) async {
+    await mountLanded(t, pages);
+    await openPage(t, 'cc');
+    await pumpUntil(t, () => find.text('Strength block').evaluate().isNotEmpty,
+        what: 'the program list');
+    await t.tap(find.text('Strength block'));
+    await settleReal(t);
+    final e = holdA(server, 'POST', 'evaluate_week');
+    await t.tap(find.text('Evaluate week'));
+    await pumpUntil(t, () => e.out, what: 'evaluate_week is out');
+    await t.pump(); // anything set so far drawn
+    final screen = t.element(find.byType(ContinuousCoachingScreen));
+    expect(screen.dirty, isFalse, reason: 'premise');
+    await releaseNoFrame(t, e);
+    expect(screen.dirty, isTrue,
+        reason: 'the probe sees the evaluation\'s setState before any frame');
+    expect(stoppedWith('ContinuousCoaching._evaluate', 'show the evaluation'),
+        isFalse);
+    await settleReal(t);
+    expect(find.textContaining('Recovery is low'), findsWidgets);
+    await unmountLanded(t);
+  });
+
   testWidgets(
       'control: no switch, no frame either: evaluate_week goes out as A once '
       'when the save lands, and the evaluation is shown', (t) async {

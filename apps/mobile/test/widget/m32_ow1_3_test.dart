@@ -301,4 +301,51 @@ void main() {
         findsOneWidget);
     await unmountLanded(t);
   });
+
+  // ── Mission 33 · PK-7 (survey D12; team/ow1_qa_r3.out note 7) ─────────
+  // The guard after `enrichWithAI` was tested on the success path only. When
+  // the enrichment FAILS while another account signs in, the same guard must
+  // keep "Couldn't generate coaching content" out of the old tree.
+  // HOW TO SEE IT FAIL: the PK-7 mutant that moves that guard below the
+  // `!res.ok` branch (lead runs it).
+
+  testWidgets(
+      'PK-7 (failed enrichment): B signs in while enrich-exercise is out and '
+      "it FAILS: A's failure is not said into the old tree, nothing is read, "
+      'the stop is recorded', (t) async {
+    server.failing = _enrich; // decided when the request arrives
+    final w = await startSlugged(
+        t, () => holdA(server, 'POST', 'enrich-exercise'));
+    await switchNoFrame(t, memberB);
+    switchedPremise(t);
+    final before = selected(t);
+    await releaseNoFrame(t, w);
+    expect(server.log.where(_enrich), hasLength(1),
+        reason: 'premise: only the enrichment A sent');
+    expect(messenger(t).dirty, isFalse,
+        reason: "THE gap: \"Couldn't generate coaching content\" was said "
+            'into the old tree (checked before any frame)');
+    expect(stoppedRecorded(), isTrue, reason: 'the stop is recorded');
+    expect(server.log.where(_slugRead), isEmpty, reason: 'nothing read back');
+    expect(server.log.where((s) => s.who == memberB), isEmpty);
+    expect(identical(selected(t), before), isTrue);
+    expect(t.takeException(), isNull);
+    await unmountLanded(t);
+  });
+
+  testWidgets(
+      'PK-7 control (failed enrichment): no switch, no frame: A is told before '
+      'any frame, and nothing is read back', (t) async {
+    server.failing = _enrich;
+    final w = await startSlugged(
+        t, () => holdA(server, 'POST', 'enrich-exercise'));
+    expect(messenger(t).dirty, isFalse, reason: 'premise: nothing said yet');
+    await releaseNoFrame(t, w);
+    expect(stoppedRecorded(), isFalse);
+    expect(messenger(t).dirty, isTrue, reason: 'A is told, before any frame');
+    expect(server.log.where(_slugRead), isEmpty);
+    await settleReal(t);
+    expect(find.textContaining('generate coaching content'), findsOneWidget);
+    await unmountLanded(t);
+  });
 }

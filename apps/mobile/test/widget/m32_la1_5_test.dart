@@ -173,6 +173,45 @@ void main() {
     await close(t);
   });
 
+  // M33 · PK-7 (survey D14; team/la1_qa_r1.out note 2): the ORDER of what is
+  // shown after a lost answer on a save that committed. While the re-read is
+  // out the toggle shows KG (reverted, the unsaved LB is never shown as
+  // stored) with the connection wording, and the app's unit is still kg;
+  // only when the read lands does LB appear, in both.
+  testWidgets(
+      'PK-7: LB stored, answer lost: first KG and the connection wording while '
+      'the re-read is out, then LB once it lands', (t) async {
+    await openSettings(t);
+    final before = profileReads;
+    server.update = _Update.lostAfterCommit;
+    profileGate = Completer<void>();
+    await t.tap(find.text('LB').first);
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(server.unitWrites, 1, reason: 'premise: one update sent');
+    expect(server.stored, 'imperial', reason: 'premise: the server holds lb');
+    expect(profileReads, before + 1, reason: 'premise: the re-read is out');
+    expect(selected(t), 'KG',
+        reason: 'first: reverted while the read is out (the optimistic LB is '
+            'not kept as if stored)');
+    expect(find.text(_offline), findsOneWidget,
+        reason: 'first: the connection wording, as today');
+    expect(c.read(memberPrefersMetricProvider), isTrue,
+        reason: 'first: the app is still in kg until the read lands');
+    profileGate!.complete();
+    profileGate = null;
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(selected(t), 'LB', reason: 'then: the unit the server holds');
+    expect(c.read(memberPrefersMetricProvider), isFalse,
+        reason: 'then: the app shows lb too');
+    expect(profileReads, before + 1, reason: 'one re-read');
+    expect(t.takeException(), isNull);
+    await close(t);
+  });
+
   testWidgets(
       'control: a lost answer that did NOT store it: read again; KG stays',
       (t) async {

@@ -294,7 +294,9 @@ void main() {
     expect(find.text('Client accepted!'), findsNothing);
     expect(server.rosterReads, before + 1,
         reason: 'THE defect (B4-F4 class): the roster was not read again');
-    expect(roster(), containsAll(['cl-a', 'cl-p']),
+    // M33 · PK-7 (survey D14; team/la1_qa_r1.out note 4): the exact list,
+    // not containsAll: no duplicate or stray row after the re-read.
+    expect(roster(), ['cl-a', 'cl-p'],
         reason: 'THE defect: the accepted client was in neither list');
     await tester.tap(find.text('Clients').first);
     await frames(tester);
@@ -346,7 +348,7 @@ void main() {
     await accept(tester);
     expect(find.text('Client accepted!'), findsOneWidget);
     expect(server.rosterReads, before + 1);
-    expect(roster(), containsAll(['cl-a', 'cl-p']));
+    expect(roster(), ['cl-a', 'cl-p'], reason: 'the exact list (PK-7)');
     await unmount(tester);
   });
 }

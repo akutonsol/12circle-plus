@@ -289,6 +289,33 @@ void main() {
       await close(t);
     });
 
+    // M33 · PK-7 (survey D14; team/la1_qa_r1.out note 3): ClassCard's Book and
+    // the detail's Cancel had a lost-before-commit control; the detail's
+    // Book did not.
+    testWidgets(
+        'Book: control: a lost answer that did NOT land: read again, the '
+        'screen stays, and the list still shows it open', (t) async {
+      final svc = _Service(booked: false);
+      await openDetail(t, svc);
+      final before = svc.reads;
+      svc.write = _Write.lostBeforeCommit;
+      await book(t);
+      expect(svc.writes, 1, reason: 'premise: one booking sent');
+      expect(svc.booked, isFalse, reason: 'premise: nothing stored');
+      expect(reported.map((f) => f.origin), ['ClassDetailScreen.book']);
+      expect(reported.single.error, isA<http.ClientException>(),
+          reason: 'premise: a lost answer, not a refusal');
+      expect(find.textContaining("Couldn't book this class"), findsOneWidget,
+          reason: 'unchanged: told as before, and the screen stays');
+      await back(t);
+      expect(svc.reads, before + 1,
+          reason: 'a lost answer is read again whether or not it landed');
+      expect(find.text('c1 open'), findsOneWidget,
+          reason: "the server's truth: never shown as booked");
+      expect(t.takeException(), isNull);
+      await close(t);
+    });
+
     testWidgets('Book: control: a refusal the server answered reads nothing',
         (t) async {
       final svc = _Service(booked: false);
