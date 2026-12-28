@@ -35,6 +35,12 @@
 // is refused: any request to it is recorded in [CnBackend.unsupported] and
 // answered 501, never treated as world-readable.
 //
+// COLUMNS (M33 PK-8). Every table these journeys write has its columns, NOT
+// NULL facts and defaults encoded from the migrations ([CnBackend.schema]):
+// a write naming a column QA lacks is refused 400 PGRST204, and one leaving
+// a NOT NULL column null is refused 400 23502. Reads (select lists, filters,
+// order) are NOT column-checked.
+//
 // SERVER TRIGGERS emulated (each AFTER-trigger inserts as the definer, so
 // may_notify does not apply to it):
 //   * trg_notify_coach_on_checkin (004:137-167) — on INSERT of a check-in that
@@ -177,6 +183,224 @@ class CnBackend extends http.BaseClient {
     'workout_program_assignments', 'workout_sessions', 'workout_set_logs',
     'weekly_checkins', 'subscriptions', 'payments', 'client_nutrition_plans',
   };
+
+  /// COLUMNS (M33 PK-8). The columns, NOT NULL facts and defaults of every
+  /// table these journeys write, in QA's shape (migrations through 192, the
+  /// frontier this fake emulates), each cited to its migration file:line. A
+  /// write to one of these tables is refused, as PostgREST / Postgres refuse
+  /// it, when it
+  ///   * names a column the table does not have → 400 PGRST204 (checked
+  ///     before anything else, even when no row would match);
+  ///   * INSERTs without a [CnTable.required] column, or with an explicit
+  ///     null in any [CnTable.notNull] one → 400 23502 (after the insert
+  ///     policy, which Postgres checks first: ExecInsert runs the RLS WITH
+  ///     CHECK before ExecConstraints);
+  ///   * UPDATEs a [CnTable.notNull] column to null → 400 23502 (after the
+  ///     BEFORE UPDATE triggers and WITH CHECK).
+  /// Omitted columns take their declared default. A server-side insert
+  /// ([serverInsert]: a trigger or a test's seed) that breaks these rules is
+  /// a test bug and throws [StateError].
+  ///
+  /// Columns only unapplied migrations add are NOT columns here (a write
+  /// naming one fails on QA): coach_client_relationships.activated_by
+  /// (193:38-39) and .was_active (209:726-727), notifications.actor_id
+  /// (209:120-121), workout_set_logs.library_exercise_id (227:180-182).
+  ///
+  /// Tables read but never written by these journeys (user_profiles,
+  /// public_profiles, subscriptions, payments, client_nutrition_plans) have
+  /// no entry: their inserts are refused by policy regardless, and their
+  /// columns are not checked.
+  static const schema = <String, CnTable>{
+    // 000:113-123 (coach_id, client_id NOT NULL; status, initiated_by NOT
+    // NULL with defaults), 001:52-54, 025:10-19, 038:17-18 (client_source
+    // NOT NULL DEFAULT 'marketplace').
+    'coach_client_relationships': CnTable({
+      'id': CnTable.uuid,
+      'coach_id': CnTable.none,
+      'client_id': CnTable.none,
+      'status': 'pending',
+      'initiated_by': 'client',
+      'invite_email': null,
+      'invite_token': null,
+      'created_at': CnTable.now,
+      'activated_at': null,
+      'request_message': null,
+      'invite_id': null,
+      'pending_at': null,
+      'monthly_price': null,
+      'specialty': 'general',
+      'cancelled_by': null,
+      'cancel_reason': null,
+      'cancel_reason_custom': null,
+      'cancelled_at': null,
+      'client_source': 'marketplace',
+    }, notNull: {
+      'id', 'coach_id', 'client_id', 'status', 'initiated_by', 'client_source',
+    }),
+    // 004:7-16 (title NOT NULL, no default; type, body, read NOT NULL with
+    // defaults).
+    'notifications': CnTable({
+      'id': CnTable.uuid,
+      'recipient_id': null,
+      'type': 'general',
+      'title': CnTable.none,
+      'body': '',
+      'read': false,
+      'data': null,
+      'created_at': CnTable.now,
+    }, notNull: {'id', 'type', 'title', 'body', 'read'}),
+    // 001:69-79 (name NOT NULL), 093:14-17.
+    'workout_programs': CnTable({
+      'id': CnTable.uuid,
+      'coach_id': null,
+      'name': CnTable.none,
+      'description': null,
+      'goal': null,
+      'difficulty': 'intermediate',
+      'duration_weeks': 12,
+      'is_template': true,
+      'created_at': CnTable.now,
+      'strategy': null,
+      'plan': null,
+      'program_version': 1,
+      'engine_generated': false,
+    }, notNull: {'id', 'name'}),
+    // 001:81-91 (week_number, day_of_week, title NOT NULL; no created_at).
+    'program_workouts': CnTable({
+      'id': CnTable.uuid,
+      'program_id': null,
+      'week_number': CnTable.none,
+      'day_of_week': CnTable.none,
+      'title': CnTable.none,
+      'description': null,
+      'estimated_minutes': 45,
+      'exercises': <Object?>[],
+      'sort_order': 0,
+    }, notNull: {'id', 'week_number', 'day_of_week', 'title'}),
+    // 001:93-102 (nothing required; no created_at).
+    'workout_program_assignments': CnTable({
+      'id': CnTable.uuid,
+      'program_id': null,
+      'client_id': null,
+      'coach_id': null,
+      'start_date': CnTable.today,
+      'current_week': 1,
+      'status': 'active',
+      'assigned_at': CnTable.now,
+    }, notNull: {'id'}),
+    // 001:145-156 (workout_title NOT NULL; no created_at), 005:71-75,
+    // 053:8-9, 103:25-38, 105:15-16, 107:22-24, 108:30-46 (started_at NOT
+    // NULL DEFAULT now()).
+    'workout_sessions': CnTable({
+      'id': CnTable.uuid,
+      'user_id': null,
+      'workout_title': CnTable.none,
+      'program_workout_id': null,
+      'started_at': CnTable.now,
+      'completed_at': null,
+      'status': 'in_progress',
+      'progress_data': <String, Object?>{},
+      'duration_seconds': 0,
+      'calories_burned': 0,
+      'workout_name': null,
+      'total_exercises': 0,
+      'total_sets': 0,
+      'completed_sets': 0,
+      'idle_seconds': 0,
+      'workout_id': null,
+      'workout_snapshot': null,
+      'elapsed_seconds': 0,
+      'warmup_acknowledged_at': null,
+      'current_exercise_id': null,
+      'current_set_id': null,
+    }, notNull: {'id', 'workout_title', 'started_at'}),
+    // 001:158-169 (exercise_name, set_number NOT NULL; no created_at),
+    // 005:78-79, 104:17-18 (completed NOT NULL DEFAULT true), 106:20-21,
+    // 120:38-39. set_id is nullable as a column but required on INSERT by
+    // trg_workout_set_logs_require_identity (120:84-101).
+    'workout_set_logs': CnTable({
+      'id': CnTable.uuid,
+      'session_id': null,
+      'user_id': null,
+      'exercise_name': CnTable.none,
+      'set_number': CnTable.none,
+      'reps': null,
+      'weight_kg': null,
+      'rpe': null,
+      'notes': null,
+      'logged_at': CnTable.now,
+      'exercise_id': null,
+      'tempo': null,
+      'completed': true,
+      'set_id': CnTable.none,
+      'exercise_instance_id': null,
+    }, notNull: {'id', 'exercise_name', 'set_number', 'completed'}),
+    // 000:146-162 (user_id, week_number, week_start_date NOT NULL, no
+    // default; status, created_at NOT NULL with defaults), 001:32-39.
+    'weekly_checkins': CnTable({
+      'id': CnTable.uuid,
+      'user_id': CnTable.none,
+      'week_number': CnTable.none,
+      'week_start_date': CnTable.none,
+      'status': 'pending',
+      'mood': null,
+      'energy': null,
+      'sleep_hours_avg': null,
+      'overall_score': null,
+      'submitted_at': null,
+      'feedback_message': null,
+      'feedback_recommendations': null,
+      'reviewed_at': null,
+      'coach_name': null,
+      'created_at': CnTable.now,
+      'coach_id': null,
+      'weight_kg': null,
+      'energy_level': null,
+      'stress_level': null,
+      'sleep_hours': null,
+      'hunger_level': null,
+      'compliance_percent': null,
+      'notes': null,
+    }, notNull: {
+      'id', 'user_id', 'week_number', 'week_start_date', 'status', 'created_at',
+    }),
+  };
+
+  /// The first key of [keys] that is not a column of [t] (null when all
+  /// are, or when [t] has no [schema] entry).
+  static String? unknownColumn(String t, Iterable<String> keys) {
+    final s = schema[t];
+    if (s == null) return null;
+    for (final k in keys) {
+      if (!s.columns.containsKey(k)) return k;
+    }
+    return null;
+  }
+
+  /// The first NOT NULL column an INSERT of [r] into [t] would leave null:
+  /// a [CnTable.required] one absent or null, or any [CnTable.notNull] one
+  /// sent as an explicit null (an explicit null does not take the default).
+  static String? insertNull(String t, Row r) {
+    final s = schema[t];
+    if (s == null) return null;
+    for (final c in s.required) {
+      if (r[c] == null) return c;
+    }
+    for (final c in s.notNull) {
+      if (r.containsKey(c) && r[c] == null) return c;
+    }
+    return null;
+  }
+
+  /// The first NOT NULL column an UPDATE by [change] would set to null.
+  static String? updateNull(String t, Row change) {
+    final s = schema[t];
+    if (s == null) return null;
+    for (final c in s.notNull) {
+      if (change.containsKey(c) && change[c] == null) return c;
+    }
+    return null;
+  }
 
   /// Tables only a best-effort side effect touches — the check-in's points
   /// (ScoreService, after the save; OD-22 leaves points undecided). Not
@@ -354,12 +578,32 @@ class CnBackend extends http.BaseClient {
 
   // ── Server-side effects ───────────────────────────────────────────────────
 
-  Row _defaults(String t, Row r) => {
-        'id': _newId(t),
-        'created_at': now(),
-        if (t == 'workout_program_assignments') 'assigned_at': now(),
-        if (t == 'workout_sessions') 'started_at': now(),
-        if (t == 'notifications') 'read': false,
+  /// [r] with every omitted column given its declared default ([schema]);
+  /// a table with no entry gets an id and created_at, as before PK-8.
+  Row _defaults(String t, Row r) {
+    final s = schema[t];
+    if (s == null) return {'id': _newId(t), 'created_at': now(), ...r};
+    return {
+      for (final e in s.columns.entries)
+        if (!r.containsKey(e.key) && !identical(e.value, CnTable.none))
+          e.key: switch (e.value) {
+            CnTable.uuid => _newId(t),
+            CnTable.now => now(),
+            CnTable.today => now().substring(0, 10),
+            final v => v,
+          },
+      ...r,
+    };
+  }
+
+  /// [r] with its omitted CONSTANT defaults filled in: the row the insert
+  /// policy sees (Postgres applies defaults before WITH CHECK). Ids and
+  /// timestamps are left out — no policy here reads them — so a refused
+  /// insert consumes no id.
+  static Row _withConstantDefaults(String t, Row r) => {
+        for (final e in (schema[t]?.columns ?? const <String, Object?>{})
+            .entries)
+          if (!r.containsKey(e.key) && e.value is! _Default) e.key: e.value,
         ...r,
       };
 
@@ -423,9 +667,19 @@ class CnBackend extends http.BaseClient {
 
   /// A row written by the server itself (a trigger, a definer function, or
   /// a test's history seed): no policy applies, as for SECURITY DEFINER.
+  /// Columns still do: an unknown or null-required column throws.
   Row serverInsert(String t, Row r) => _insert(t, r);
 
   Row _insert(String t, Row r) {
+    final unknown = unknownColumn(t, r.keys);
+    if (unknown != null) {
+      throw StateError('server insert into $t names $unknown, '
+          'which is not a column of $t (CnBackend.schema)');
+    }
+    final missing = insertNull(t, r);
+    if (missing != null) {
+      throw StateError('server insert into $t leaves NOT NULL $missing null');
+    }
     final row = _defaults(t, r);
     table(t).add(row);
     changes.add(t);
@@ -629,6 +883,12 @@ class CnBackend extends http.BaseClient {
         .split(',')
         .where((c) => c.isNotEmpty)
         .toList();
+    // PostgREST checks the payload's columns against the schema cache
+    // before the statement runs: one unknown column refuses all rows.
+    for (final row in incoming) {
+      final unknown = unknownColumn(t, row.keys);
+      if (unknown != null) return _noColumn(r, t, unknown);
+    }
     if (_wantsObject(r) && incoming.length != 1) {
       return _notOne(incoming.length, r);
     }
@@ -642,16 +902,24 @@ class CnBackend extends http.BaseClient {
       }
       if (existing != null) {
         // ON CONFLICT DO UPDATE: the UPDATE policy and BEFORE UPDATE
-        // triggers apply (a row the caller cannot reach is an RLS error).
+        // triggers apply (a row the caller cannot reach is an RLS error),
+        // then NOT NULL.
         if (!canUpdate(t, existing, me)) return _rls(r, 'row-level security');
-        final refused = _update(t, existing, row, me);
+        final refused = refuseUpdate(t, existing, {...existing, ...row}, me);
         if (refused != null) return _rls(r, refused);
+        final nulled = updateNull(t, row);
+        if (nulled != null) return _notNull(r, t, nulled);
+        _update(t, existing, row, me);
         changes.add(t);
         written.add(existing);
       } else {
-        if (!canInsert(t, row, me)) {
+        // The policy sees the row with its defaults (Postgres fills them
+        // before WITH CHECK), and runs before NOT NULL (ExecInsert).
+        if (!canInsert(t, _withConstantDefaults(t, row), me)) {
           return _rls(r, 'new row violates row-level security policy');
         }
+        final missing = insertNull(t, row);
+        if (missing != null) return _notNull(r, t, missing);
         written.add(_insert(t, row));
       }
     }
@@ -661,9 +929,31 @@ class CnBackend extends http.BaseClient {
   http.StreamedResponse _rls(http.BaseRequest r, String why) =>
       _json({'code': '42501', 'message': why}, 403, r);
 
+  /// PostgREST 12's answer to a payload naming a column [t] lacks.
+  http.StreamedResponse _noColumn(http.BaseRequest r, String t, String col) =>
+      _json({
+        'code': 'PGRST204',
+        'details': null,
+        'hint': null,
+        'message': "Could not find the '$col' column of '$t' in the schema cache",
+      }, 400, r);
+
+  /// Postgres's not_null_violation, as PostgREST relays it.
+  http.StreamedResponse _notNull(http.BaseRequest r, String t, String col) =>
+      _json({
+        'code': '23502',
+        'details': null,
+        'hint': null,
+        'message': 'null value in column "$col" of relation "$t" violates '
+            'not-null constraint',
+      }, 400, r);
+
   http.StreamedResponse _patch(
       String t, String me, http.BaseRequest r, String body) {
     final change = Map<String, dynamic>.from(jsonDecode(body) as Map);
+    // Checked against the schema cache first, even if no row matches.
+    final unknown = unknownColumn(t, change.keys);
+    if (unknown != null) return _noColumn(r, t, unknown);
     final hit = [
       for (final row in _matching(t, me, r.url))
         if (canUpdate(t, row, me)) row
@@ -676,6 +966,9 @@ class CnBackend extends http.BaseClient {
       final refused = refuseUpdate(t, row, {...row, ...change}, me);
       if (refused != null) return _rls(r, refused);
     }
+    // Then NOT NULL, on a row the statement actually reaches.
+    final nulled = hit.isEmpty ? null : updateNull(t, change);
+    if (nulled != null) return _notNull(r, t, nulled);
     for (final row in hit) {
       _update(t, row, change, me);
     }
@@ -876,6 +1169,37 @@ class CnBackend extends http.BaseClient {
     await settle();
     return arrived;
   }
+}
+
+/// One table's columns ([CnBackend.schema]): each column mapped to its
+/// default — a constant, [now] (now()), [today] (CURRENT_DATE, the
+/// server's UTC date), [uuid] (gen_random_uuid(), answered here as the
+/// fake's own `table-n` id), or [none] (no default: an INSERT must name it,
+/// see [required]). `null` = nullable with no default.
+class CnTable {
+  const CnTable(this.columns, {required this.notNull});
+
+  final Map<String, Object?> columns;
+
+  /// Every NOT NULL column (with or without a default).
+  final Set<String> notNull;
+
+  static const none = _Default('none');
+  static const now = _Default('now()');
+  static const today = _Default('CURRENT_DATE');
+  static const uuid = _Default('gen_random_uuid()');
+
+  /// Columns an INSERT must name with a value: no default, and NOT NULL or
+  /// required by a BEFORE INSERT trigger.
+  Iterable<String> get required => [
+        for (final e in columns.entries)
+          if (identical(e.value, none)) e.key
+      ];
+}
+
+class _Default {
+  const _Default(this.sql);
+  final String sql;
 }
 
 class _Unsupported implements Exception {

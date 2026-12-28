@@ -126,7 +126,7 @@ void main() {
     await request(clientC, coachA, status: 'active');
     await _as(clientC).from('weekly_checkins').insert({
       'id': 'w1', 'user_id': clientC, 'status': 'submitted', 'mood': 3,
-      'week_start_date': '2026-12-21',
+      'week_number': 1, 'week_start_date': '2026-12-21', // NOT NULL (000:149-150)
     });
     // The client may not write the coach's review.
     await expectLater(
