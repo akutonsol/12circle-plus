@@ -178,6 +178,12 @@ String _word(String t) {
 /// accepted by Flutter today; it is recognised so that the guard fails closed.
 const _longDefine = {'--dart-define', '--DartDefines', '--dart-defines'};
 
+/// `flutter build`, allowing Flutter's global options (`-v`, `--verbose`,
+/// `--suppress-analytics`, ...) between the two words (M33 PK-6, CN-4 R2-1).
+/// Only option-shaped words may sit between them, so prose such as "flutter is
+/// used to build" is still not a command.
+final _buildCommand = RegExp(r'\bflutter\s+(?:-\S*\s+)*build\b');
+
 /// The single `flutter build` commands in [text]: shell continuations joined,
 /// YAML multi-line scalars folded (when [yaml]), and lines split at `&&`, `||`,
 /// `;` and `|` so that two commands on one line are judged separately.
@@ -187,7 +193,7 @@ List<String> buildCommands(String text, {bool yaml = false}) {
   return [
     for (final line in joined.split(RegExp(r'\r?\n')))
       for (final seg in line.split(RegExp(r'&&|\|\||;|\|')))
-        if (RegExp(r'\bflutter\s+build\b').hasMatch(seg)) seg.trim(),
+        if (_buildCommand.hasMatch(seg)) seg.trim(),
   ];
 }
 
@@ -195,7 +201,10 @@ List<String> buildCommands(String text, {bool yaml = false}) {
 List<String> buildNumberViolations(String text, {String source = '<text>', bool yaml = false}) {
   final out = <String>[];
   for (final cmd in buildCommands(text, yaml: yaml)) {
-    final tokens = cmd.split(RegExp(r'\s+')).map(_word).where((t) => t.isNotEmpty).toList();
+    // Each word is unquoted before any check: to flutter, "-DAPP_BUILD=9" and
+    // '--build-number=7' are the bare words (M33 PK-6, CN-4 R2-1).
+    final tokens =
+        cmd.split(RegExp(r'\s+')).map((w) => _unquote(_word(w))).where((t) => t.isNotEmpty).toList();
     final buildNumbers = <String>[];
     final appBuilds = <String>[];
     final unknown = <String>[];
@@ -370,6 +379,51 @@ void main() {
         expect(buildNumberViolations(c), hasLength(1), reason: c);
       }
     });
+    // M33 PK-6 / CN-4 R2-1: a whole shell word in quotes is the same argument
+    // to flutter as the bare word, so it must be judged the same way.
+    test('flags whole-word quoted spellings', () {
+      for (final c in [
+        'flutter build web "-DAPP_BUILD=9"',
+        "flutter build web '--dart-define=APP_BUILD=9'",
+        'flutter build web "--DartDefines=APP_BUILD=9"',
+        'flutter build web -D "APP_BUILD=9"',
+        'flutter build ipa "--build-number=7"',
+        "flutter build ipa '--build-number' 7",
+        'flutter build ipa --build-number=7 --dart-define=APP_BUILD=7 \'-DAPP_BUILD=8\'',
+        'flutter build ipa "--build-number=7" "--dart-define=APP_BUILD=8"',
+        'flutter build ipa --build-number=7 --dart-define=APP_BUILD=7 "-vDAPP_BUILD=8"',
+      ]) {
+        expect(buildNumberViolations(c), hasLength(1), reason: c);
+      }
+    });
+    test('accepts whole-word quoted spellings with equal values', () {
+      for (final c in [
+        'flutter build ipa "--build-number=7" "--dart-define=APP_BUILD=7"',
+        "flutter build ipa '--build-number' 7 '-DAPP_BUILD=7'",
+      ]) {
+        expect(buildNumberViolations(c), isEmpty, reason: c);
+      }
+    });
+
+    // M33 PK-6 / CN-4 R2-1: Flutter's global options (-v, --verbose,
+    // --suppress-analytics, --no-color, ...) may come before `build`.
+    test('reads commands with global options before build', () {
+      for (final c in [
+        'flutter --verbose build ipa --build-number=7',
+        'flutter -v build web --dart-define=APP_BUILD=9',
+        'flutter --suppress-analytics --no-color build apk --build-number 7',
+        'cd apps/mobile && flutter -v build ipa --build-number=7 --dart-define=APP_BUILD=8',
+      ]) {
+        expect(buildCommands(c), hasLength(1), reason: c);
+        expect(buildNumberViolations(c), hasLength(1), reason: c);
+      }
+      expect(buildNumberViolations('flutter -v build ipa --build-number=7 --dart-define=APP_BUILD=7'), isEmpty);
+      // Prose and other subcommands are still not build commands.
+      for (final c in ['flutter --version', 'flutter is used to build the app', 'flutter -v test --build-number=7']) {
+        expect(buildCommands(c), isEmpty, reason: c);
+      }
+    });
+
     test('accepts equal values in the -D / --DartDefines spellings', () {
       for (final c in [
         'flutter build ipa --build-number=7 -DAPP_BUILD=7',
