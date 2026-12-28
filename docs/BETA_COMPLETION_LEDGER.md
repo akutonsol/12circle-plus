@@ -6,8 +6,17 @@ evidence. Nothing is marked complete without it.
 
 ## Snapshot (update at every milestone)
 
+**Status as of 2026-12-27 (candidate 4855354).** The five rows marked 2026-12-27 are new; the
+rows under them are kept as written (2026-11-16 onward) and are history where they disagree.
+`RUN/` = the run directory `cplus-run/`; `JVM` = `RUN/p6/wp5/JOURNEY_VALIDATION_MATRIX.md`.
+
 | | |
 |---|---|
+| Candidate vs main (2026-12-27) | `origin/main` = `8f2c8a0` (remote-tracking ref, not re-fetched). All later work is on the **unmerged** branch `candidate/p6-2026-12-04` @ `4855354`; none of it is on main, QA or deployed. Mission 32 added 12 client-only commits `5037ec7`..`4855354` on `c953e46`, pushed to the candidate branch (`RUN/mission32/MISSION32_FINAL_REPORT.md` §1–§2) |
+| Hosted CI (2026-12-27) | **Not running.** GitHub Actions is billing-locked; every job ends with 0 steps (runs 51885216758, 52025889776: `RUN/mission32/ledger/LEDGER.md:139`, `RUN/mission32/MISSION32_FINAL_REPORT.md:71`). Mission 32 evidence is **local only** (isolated copy, fake backends), not hosted CI. Owner item (OD-16 / billing) |
+| Migrations on the candidate (2026-12-27) | chain `000`–`246` in `supabase/migrations/`; QA still on the 192 schema (JVM line 35). **193–246 pending, none applied**; ordered window in `RUN/p6/wp5/MIGRATION_DEPLOYMENT_PLAN_193_246.md` |
+| G-1 (2026-12-27) | **P1 open on the candidate**: an ex-coach's invite revives an ended relationship (WP3-B1; `RUN/p6/P6_FINAL_REPORT.md:290`). Policy approvals OD-05/17/19/25 + OD-91–93 recorded 2026-12-05 in the run register (`RUN/p6/G1_APPROVAL_RECORDING_REPORT.md`), not in `docs/MASTER_PRODUCT_DECISIONS.md` §2. **Implementation not authorized** |
+| Journeys (2026-12-27) | **0 / 14 validated on the candidate** (JVM "Summary"); no QA, device or hosted run. The 2/14 baseline (J7, J8) is the I-WRK-01 read leg on QA's 192 schema, stale and not covering the candidate (JVM line 35). CN-3 device drivers J7–J11 (`4855354`) are **AUTHORED, UNRUN**; an AVD run needs owner authorization (O-CN3-1) |
 | `origin/main` | `8f2c8a0` (PR #159), CI run `43792727007` **7/7 success** |
 | Live QA evidence on main | security **1173/1173**, AI **51/51**, ENV-3 L-1..L-5 PASS (ledger 188 rows; frontier 192; 182–186 declared excluded) |
 | Open PRs | #14 (owner's, untouched) · #160–#218, all unmerged. Flutter P0 stack CI 7/7 on each exact head. #183 targets `integration/p0-flutter-stack`; #184–#190 target #183's branch; #191 targets #189's; #192–#194 target `-c6`; #195–#198 target `-c7`; #199–#203 target `-c8`; #204–#208 target `-c9`; #209–#213 target `-c10`; #214–#218 target `-c11`. Combined branches `-c6` @ `6f8918f`, `-c7` @ `df35d5f`, `-c8` @ `185261e`, `-c9` @ `1b94044`, `-c10` @ `b7ec6ef`, `-c11` @ `f191d48`, `-c12` @ `a82f993`, all CI 7/7. **None to be merged without explicit authorization** |
@@ -1255,6 +1264,13 @@ These are Julia's calls; the recommendation is engineering's view, not a decisio
 | 200 | program history stays with its author — decision 14 (PR stacked on #168) | owner-approved QA window naming 200, after 196–197 |
 | 182–186 | exercise cert scoping, engine guards, nutrition/coach write arms (185) | separate authorization; gates unchanged |
 
+**Status as of 2026-12-27 (candidate 4855354).** The table above stops at 200. The candidate's
+chain runs to **246** (`supabase/migrations/246_wp3_decision_free_hardening.sql`); the batches,
+order and gates for 193→246 are in `RUN/p6/wp5/MIGRATION_DEPLOYMENT_PLAN_193_246.md`. None is
+applied to QA, and each still needs owner approval (W0, 182→186, comes first and needs OD-01 and OD-15b,
+plan line 149; the first window for 193 onward is W1, and the windowing itself, OD-03 option C,
+is not approved).
+
 ## External deployment / configuration required
 
 - Deploy Edge Functions to QA (18 of 19 missing), after #160 if approved.
@@ -1278,6 +1294,13 @@ exists.
 - Nutrition sync verified (2026-11-16): every meal-logging path calls `refreshAfterMealLogged`; no defect.
 
 ## Next autonomous action
+
+**Status as of 2026-12-27 (candidate 4855354).** The entries below predate the candidate and are
+kept as history. The current state is the 2026-12-27 snapshot rows above. Open owner items from
+Mission 32 (`RUN/mission32/MISSION32_FINAL_REPORT.md` §5, none decided): GitHub Actions billing;
+O-CN3-1 (AVD run of the CN-3 drivers); O-CN2-1; O-OW1-1; C.5 #1–#5; CN-4 S-4. Also open: G-1
+implementation authorization (`RUN/p6/G1_APPROVAL_RECORDING_REPORT.md`: "No implementation was
+authorized"). Journeys stay **0 / 14** validated on the candidate.
 
 **Z2 executed as approved (2026-11-29), engineering only.** R1-D, set-log ownership, is **migration 202** in **#243** (`c70cca0`, CI 7/7 `46284303564`, stacked on #242).
 - **Local replay:** 7 FAIL on 000–201, 19/19 on 000–202; an owner-predicate mutant is caught.
