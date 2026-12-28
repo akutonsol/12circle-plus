@@ -1,0 +1,186 @@
+import 'dart:async';
+
+import 'package:circle_fitness/core/observability/app_failure.dart';
+import 'package:circle_fitness/features/workout/data/workout_service.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show Supabase;
+
+import '../support/coach_tools_server.dart';
+import '../support/two_member_postgrest.dart';
+
+// Mission 33 · PK-1 · survey D6: `WorkoutService.getExerciseProgression`
+// reads the member's sets by name, then (when they carry a library key) by
+// key, then the legacy unkeyed sets of the key's other spellings. It checked
+// the account nowhere between those reads: when B signed in (or A signed out)
+// while one was out, the next went out with B's token, still filtered on A's
+// user id and A's exercise keys. The answer was thrown away
+// (`exerciseProgressionProvider` watches `currentUserProvider`), but the read
+// itself went out as another account — the "check around every await" rule
+// (`readAsClientPageOwner`, M24 compliance `stillMine`, M32 OW-2).
+//
+// Now the service stops (throws, recorded) before each later read and each
+// later page once the account it started for has left.
+//
+// MOCKED: support/coach_tools_server.dart (real auth for A and B; the server
+// logs WHO sent each request and can hold one).
+// HOW TO SEE IT FAIL: workout_service.dart at 4855354
+// (logs eng_pk1_d6_before.*).
+
+const _logged = '2026-12-01T10:00:00Z';
+
+bool _sets(Sent s) => s.method == 'GET' && s.table == 'workout_set_logs';
+
+/// The first read: the member's sets under the asked name.
+bool _byName(Sent s) => _sets(s) && s.query.contains('exercise_name=eq.Squat');
+
+/// The second read: every set under the name's library key.
+bool _byKey(Sent s) =>
+    _sets(s) && s.query.contains('library_exercise_id=in.');
+
+/// The third read: legacy (unkeyed) sets of the key's other spellings.
+bool _legacy(Sent s) =>
+    _sets(s) &&
+    s.query.contains('exercise_name=in.') &&
+    s.query.contains('library_exercise_id=is.null');
+
+void main() {
+  final server = CoachToolsServer();
+  final reported = <AppFailure>[];
+
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    await initTwoMemberSupabase(server);
+  });
+
+  setUp(() async {
+    server.reset();
+    reported.clear();
+    setFailureSink(reported.add);
+    await signInAs(memberA);
+    server.tables['workout_set_logs'] = [
+      {
+        'id': 'set-1',
+        'user_id': memberA,
+        'exercise_name': 'Squat',
+        'weight_kg': 100,
+        'reps': 5,
+        'logged_at': _logged,
+        'completed': true,
+        'library_exercise_id': 'lib-squat',
+      },
+      {
+        // The same exercise under another spelling: makes the legacy read.
+        'id': 'set-2',
+        'user_id': memberA,
+        'exercise_name': 'Back Squat',
+        'weight_kg': 110,
+        'reps': 3,
+        'logged_at': _logged,
+        'completed': true,
+        'library_exercise_id': 'lib-squat',
+      },
+    ];
+  });
+  tearDown(resetFailureSink);
+
+  Future<void> until(bool Function() ok, String what) async {
+    for (var i = 0; i < 400; i++) {
+      if (ok()) return;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    fail('never: $what');
+  }
+
+  /// Starts A's progression read with the first request [match] accepts held.
+  Future<({Future<Object?> outcome, Completer<void> gate})> heldAt(
+      bool Function(Sent) match) async {
+    final gate = server.hold((s) => match(s) && s.who == memberA);
+    final outcome = WorkoutService()
+        .getExerciseProgression('Squat')
+        .then<Object?>((v) => v, onError: (Object e) => e);
+    await until(() => server.log.any((s) => match(s) && s.who == memberA),
+        'the held read is out');
+    return (outcome: outcome, gate: gate);
+  }
+
+  int setsReadBy(String who) =>
+      server.log.where((s) => _sets(s) && s.who == who).length;
+
+  bool stopRecorded() => reported.any((f) =>
+      f.origin == 'WorkoutService.getExerciseProgression' &&
+      '${f.error}'.contains('the signed-in account changed'));
+
+  test(
+      'THE defect (read 1 -> 2): B signs in while the by-name read is out: '
+      'the by-key read is not sent as B, and the stop is recorded', () async {
+    final h = await heldAt(_byName);
+    await signInAs(memberB);
+    expect(Supabase.instance.client.auth.currentUser?.id, memberB,
+        reason: 'premise');
+    h.gate.complete();
+    final outcome = await h.outcome;
+    expect(setsReadBy(memberB), 0,
+        reason: "THE defect (D6): A's by-key read went out with B's token");
+    expect(server.log.where(_byKey), isEmpty);
+    expect(outcome, isA<StateError>(),
+        reason: "A's figures are not answered to anyone");
+    expect(stopRecorded(), isTrue);
+  });
+
+  test(
+      'THE defect (read 2 -> 3): B signs in while the by-key read is out: '
+      'the legacy read is not sent as B', () async {
+    final h = await heldAt(_byKey);
+    await signInAs(memberB);
+    h.gate.complete();
+    final outcome = await h.outcome;
+    expect(server.log.where((s) => _legacy(s) && s.who == memberB), isEmpty,
+        reason: "THE defect (D6): A's legacy read went out with B's token");
+    expect(server.log.where(_legacy), isEmpty);
+    expect(outcome, isA<StateError>());
+    expect(stopRecorded(), isTrue);
+  });
+
+  test(
+      'THE defect (signed out): A signs out while the by-name read is out: '
+      'nothing more is read (not even anonymously)', () async {
+    final h = await heldAt(_byName);
+    await signOut();
+    expect(Supabase.instance.client.auth.currentUser, isNull,
+        reason: 'premise');
+    h.gate.complete();
+    final outcome = await h.outcome;
+    expect(server.log.where(_sets), hasLength(1),
+        reason: 'only the by-name read A sent before signing out');
+    expect(outcome, isA<StateError>());
+  });
+
+  test('control: no switch: all three reads go out as A and answer figures',
+      () async {
+    final h = await heldAt(_byName);
+    h.gate.complete();
+    final outcome = await h.outcome;
+    expect(outcome, isA<List<Map<String, dynamic>>>(), reason: '$outcome');
+    expect(server.log.where((s) => _byKey(s) && s.who == memberA),
+        hasLength(1));
+    expect(server.log.where((s) => _legacy(s) && s.who == memberA),
+        hasLength(1));
+    expect(setsReadBy(memberB), 0);
+    expect(stopRecorded(), isFalse);
+    final points = outcome! as List<Map<String, dynamic>>;
+    expect(points, hasLength(1));
+    expect(points.single['max_weight'], 110.0,
+        reason: 'both spellings of the keyed exercise are counted');
+  });
+
+  test('control: a token refresh of A (same account) stops nothing', () async {
+    final h = await heldAt(_byName);
+    await refreshSession();
+    h.gate.complete();
+    final outcome = await h.outcome;
+    expect(outcome, isA<List<Map<String, dynamic>>>(), reason: '$outcome');
+    expect(server.log.where((s) => _legacy(s) && s.who == memberA),
+        hasLength(1));
+    expect(stopRecorded(), isFalse);
+  });
+}

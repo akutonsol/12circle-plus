@@ -341,14 +341,20 @@ class WorkoutService {
       (e.code == '42703' || e.code == 'PGRST204') &&
       e.message.contains(kLibraryExerciseId);
 
+  /// [stillMine], when given, is asked before every later page and before the
+  /// read without the key column (M33 · PK-1): it throws once the account the
+  /// read started for has left.
   Future<List<Map<String, dynamic>>> _readWithKey(
       String cols,
-      PostgrestTransformBuilder<PostgrestList> Function(String cols) query) async {
+      PostgrestTransformBuilder<PostgrestList> Function(String cols) query,
+      {void Function()? stillMine}) async {
     try {
-      return await readAllRows(() => query('$cols, $kLibraryExerciseId'));
+      return await readAllRows(() => query('$cols, $kLibraryExerciseId'),
+          beforeNextPage: stillMine);
     } catch (e) {
       if (!isMissingKeyColumn(e)) rethrow;
-      return await readAllRows(() => query(cols));
+      stillMine?.call();
+      return await readAllRows(() => query(cols), beforeNextPage: stillMine);
     }
   }
 
@@ -368,6 +374,17 @@ class WorkoutService {
   Future<List<Map<String, dynamic>>> getExerciseProgression(String exerciseName) async {
     final uid = _uid;
     if (uid == null) return [];
+    // M33 · PK-1 (D6): the member this read started for has left (another
+    // account signed in, or nobody is): nothing more is asked as them. Asked
+    // after every read and before every later page, as the compliance roster
+    // does (M24 · M22-C08-F6); the answer would be thrown away anyway
+    // (`exerciseProgressionProvider` watches `currentUserProvider`).
+    void stillMine() {
+      if (_uid != uid) {
+        throw StateError(
+            'exercise progression: the signed-in account changed');
+      }
+    }
     try {
       // Every set, not the first 1000 (C-APP-04). The exercise is the name's
       // identity (227): its keyed sets under any spelling, plus unkeyed sets
@@ -384,7 +401,8 @@ class WorkoutService {
       final byName = await _readWithKey(cols, (c) => base(c)
           .eq('exercise_name', exerciseName)
           .order('logged_at', ascending: true)
-          .order('id', ascending: true));
+          .order('id', ascending: true), stillMine: stillMine);
+      stillMine();
       final keys = <String>{
         for (final r in byName)
           if (libraryKeyOf(r) != null) libraryKeyOf(r)!,
@@ -397,7 +415,8 @@ class WorkoutService {
       if (keys.isNotEmpty) {
         final byKey = await readAllRows(() => base('$cols, $kLibraryExerciseId')
             .inFilter(kLibraryExerciseId, keys.toList())
-            .order('id', ascending: true));
+            .order('id', ascending: true), beforeNextPage: stillMine);
+        stillMine();
         final names = {for (final r in byKey) r['exercise_name'] as String? ?? ''}
           ..remove(exerciseName);
         final legacy = names.isEmpty
@@ -405,7 +424,7 @@ class WorkoutService {
             : await readAllRows(() => base('$cols, $kLibraryExerciseId')
                 .inFilter('exercise_name', names.toList())
                 .isFilter(kLibraryExerciseId, null)
-                .order('id', ascending: true));
+                .order('id', ascending: true), beforeNextPage: stillMine);
         for (final r in [...byKey, ...legacy]) {
           if (r['id'] == null || seen.add('${r['id']}')) all.add(r);
         }

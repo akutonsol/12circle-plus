@@ -440,6 +440,12 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
       final memberships = await _db.from('coach_team_members')
           .select()
           .eq('coach_id', uid);
+      // M33 · PK-1 (D5): after EVERY await, not only the first and the last
+      // (the `readAsClientPageOwner` rule, M32 OW-2): another coach signed in
+      // (or this one signed out) while a read was out, and the next would go
+      // out with their token, filtered on this coach's id and team. A newer
+      // load of the same coach makes the same reads itself.
+      if (!_isCurrentLoad(seq, uid)) return;
       final memberIds = List<Map<String, dynamic>>.from(memberships as List)
           .map((m) => m['member_id'] as String?)
           .whereType<String>()
@@ -450,6 +456,7 @@ class _CoachBusinessScreenState extends State<CoachBusinessScreen>
               .from('team_member_profiles')
               .select('id, first_name, last_name, email, avatar_url')
               .inFilter('id', memberIds) as List);
+      if (!_isCurrentLoad(seq, uid)) return; // M33 · PK-1 (D5), as above
       final profileById = {
         for (final r in rosterProfiles) r['id'] as String: r,
       };
