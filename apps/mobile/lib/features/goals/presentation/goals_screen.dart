@@ -1,5 +1,6 @@
 import '../../../core/identity/account_scope.dart' show refreshForAccount;
 import '../../../core/observability/app_failure.dart';
+import '../../../core/observability/network_failure.dart';
 import '../../../core/utils/decimal_input.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -212,6 +213,10 @@ class _GoalCard extends ConsumerWidget {
                   _refreshGoals(c, owner);
                 } catch (e, s) {
                   reportError('GoalsScreen.$v', e, s);
+                  // M33 · PK-3 (D3): the answer was lost, so the change may
+                  // have been made: read again, under the same checks as after
+                  // a success. A refusal the server answered reads nothing.
+                  if (isNetworkFailure(e)) _refreshGoals(c, owner);
                   // Not to whoever signed in meanwhile.
                   if (!_stillFor(c, owner)) return;
                   messenger?.showSnackBar(SnackBar(
@@ -545,8 +550,10 @@ class _AddGoalSheetState extends ConsumerState<_AddGoalSheet> {
       error = e; // recorded by the service
     }
     // M25 · FIX5: read again in the container [_owner]'s generation holds now
-    // (A -> B -> A: not this one, disposed).
-    if (saved) _refreshGoals(c, _owner);
+    // (A -> B -> A: not this one, disposed). M33 · PK-3 (D4): after a lost
+    // answer too, as the goal may have been stored; a refusal reads nothing.
+    // (A retry may store it twice: owner decision C.5 #4, not handled here.)
+    if (saved || isNetworkFailure(error)) _refreshGoals(c, _owner);
     // Not to whoever signed in meanwhile.
     if (!_stillFor(c, _owner)) return;
     if (saved) {
