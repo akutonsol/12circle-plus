@@ -20,6 +20,7 @@ import '../../../core/widgets/line_width.dart';
 import '../../../core/widgets/spread_wrap.dart';
 import '../../checkins/domain/checkin_columns.dart';
 import '../../coach/domain/program_readiness.dart';
+import 'coach_dashboard_screen.dart' show coachClientsProvider;
 import '../../workout/data/program_schedule.dart' show programWeekLabel;
 import '../domain/workout_streak.dart';
 import '../../workout/domain/workout_day.dart';
@@ -2520,6 +2521,10 @@ class _AssignProgramSheetState extends ConsumerState<_AssignProgramSheet> {
       refreshForAccount(container, _owner, (c) {
         rereadClientPageAfterWrite(c, widget.clientId); // W45c · F1
         c.invalidate(clientScheduleProvider(widget.clientId));
+        // M33 · PK-4 · D7: the Clients roster names each client's program and
+        // is not autoDispose (it re-reads only on relationship changes), so it
+        // kept naming the program just replaced. Same owner check as above.
+        c.invalidate(coachClientsProvider);
       });
     } catch (e, s) {
       // Same defect class as the nutrition save: this had no handler, so a
