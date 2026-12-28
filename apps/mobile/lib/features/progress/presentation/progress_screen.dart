@@ -151,7 +151,7 @@ class _ProgressScreenState extends State<ProgressScreen>
     if (!mounted || _signedIn == _owner) return;
     _loadSeq++;
     // The previous member's pick and refresh are not this one's to wait for.
-    _picking = _refreshing = null;
+    _picking = _refreshing = _reopening = null;
     ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
     // The photo source sheet, a filter menu: they go with the member.
     Navigator.of(context).popUntil((r) => r is! PopupRoute);
@@ -586,13 +586,29 @@ class _ProgressScreenState extends State<ProgressScreen>
     }
   }
 
+  /// The reopen that set [_reopeningPhotos]; an account change drops it.
+  Object? _reopening;
+
   /// Asks again for the photos that could not be opened. Busy-aware.
   Future<void> _reopenPhotos() async {
     if (_reopeningPhotos) return;
-    final owner = _owner;
+    final mine = _reopening = Object();
     setState(() => _reopeningPhotos = true);
     await _loadData();
-    if (mounted && _owner == owner) setState(() => _reopeningPhotos = false);
+    // M33 · PK-5 · D8 (B3b-F8 class, `_refresh`'s pattern): a newer load (a
+    // landed signal's) may have superseded this one; busy until the newest
+    // has settled too.
+    for (var out = _loadOut; out != null;) {
+      await out;
+      if (identical(out, _loadOut)) break;
+      out = _loadOut;
+    }
+    // Only the reopen that set the flag clears it (A -> B -> A: B's switch
+    // cleared it, and A's new reopen is not this one's to end).
+    if (mounted && identical(_reopening, mine)) {
+      _reopening = null;
+      setState(() => _reopeningPhotos = false);
+    }
   }
 
   bool _isSignedIn(String uid) =>

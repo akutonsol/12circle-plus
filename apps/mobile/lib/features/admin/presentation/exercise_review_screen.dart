@@ -59,9 +59,18 @@ class _ExerciseReviewScreenState extends State<ExerciseReviewScreen> {
     super.dispose();
   }
 
+  /// Bumped by every [_read]: only the newest read's answer sets or clears
+  /// [_failedWith] (M33 · PK-5 · D9).
+  int _readSeq = 0;
+
   Future<List<ExerciseDetail>> _read() {
+    final seq = ++_readSeq;
     final f = _svc.getPendingGlobalSubmissions();
-    f.then<void>((_) { _failedWith = null; }, onError: (Object e) { _failedWith = e; });
+    f.then<void>((_) {
+      if (seq == _readSeq) _failedWith = null;
+    }, onError: (Object e) {
+      if (seq == _readSeq) _failedWith = e;
+    });
     return f;
   }
 
@@ -78,6 +87,13 @@ class _ExerciseReviewScreenState extends State<ExerciseReviewScreen> {
     if (_retrying) return;
     setState(() => _retrying = true);
     await _reload();
+    // M33 · PK-5 · D9 (B3b-F8 class): a newer read (a landed signal's) may
+    // have superseded this one; busy until the newest has settled too.
+    for (var out = _future; mounted;) {
+      await out.then<void>((_) {}, onError: (_) {});
+      if (identical(out, _future)) break;
+      out = _future;
+    }
     if (mounted) setState(() => _retrying = false);
   }
 
