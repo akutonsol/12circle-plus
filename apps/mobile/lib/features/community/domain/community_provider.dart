@@ -563,9 +563,9 @@ class GroupNotifier extends StateNotifier<AsyncValue<List<CommunityGroup>>> {
   /// Null when the member left before it answered: nothing to mark, or to say
   /// to the one signed in now.
   Future<bool?> joinGroup(String groupId) async {
-    final ok = await _svc.joinGroup(groupId);
-    // M33 · PK-2 (D2): taken at once, before anything else can send.
-    final error = ok ? null : _svc.lastJoinError;
+    // M33 · PK-2 (D2) / M34 · EA: this join's own error, answered with it,
+    // never that of a join on another group on the wire at the same time.
+    final (:ok, :error) = await _svc.joinGroupWithError(groupId);
     if (!mounted) _landedAfterReplaced(); // failed too: perhaps stored
     if (!_isOwner('group join')) return null;
     if (ok && mounted) _mark(groupId, joined: true);
@@ -582,9 +582,8 @@ class GroupNotifier extends StateNotifier<AsyncValue<List<CommunityGroup>>> {
   /// stops showing a membership that is not there (P0-FL-10 U2). Null as in
   /// [joinGroup].
   Future<bool?> leaveGroup(String groupId) async {
-    final outcome = await _svc.leaveGroupOutcome(groupId);
-    // M33 · PK-2 (D2): taken at once, as in [joinGroup].
-    final error = outcome == GroupLeave.failed ? _svc.lastLeaveError : null;
+    // M33 · PK-2 (D2) / M34 · EA: this leave's own error, as in [joinGroup].
+    final (:outcome, :error) = await _svc.leaveGroupWithError(groupId);
     if (!mounted) _landedAfterReplaced();
     if (!_isOwner('group leave')) return null;
     switch (outcome) {

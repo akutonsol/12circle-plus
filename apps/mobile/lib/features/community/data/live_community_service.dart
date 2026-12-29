@@ -1,3 +1,5 @@
+import 'dart:async' show Zone, runZoned;
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/observability/app_failure.dart';
 import '../../../core/utils/read_all_rows.dart';
@@ -9,6 +11,17 @@ import '../../notifications/data/notification_service.dart';
 
 /// How a group leave ended — see [LiveCommunityService.leaveGroupOutcome].
 enum GroupLeave { left, noRow, failed }
+
+/// M34 · EA · the error ONE join or leave recorded. Each call through
+/// [LiveCommunityService.joinGroupWithError] or
+/// [LiveCommunityService.leaveGroupWithError] has its own, carried in its
+/// zone, so a join or leave on another group, on the wire at the same time,
+/// is never read as this one's.
+final class _OwnError {
+  Object? error;
+}
+
+final _ownErrorKey = Object();
 
 /// How many posts the community feed reads at a time (N5). "Load more posts"
 /// reads the next page, older than the last post shown.
@@ -130,8 +143,11 @@ class LiveCommunityService {
     );
   }
 
-  /// Writes the signed-in member's reaction to [postId] and answers what it
-  /// did to the stored row (null: signed out, nothing written).
+  /// Writes the signed-in member's reaction to [postId] and answers the write
+  /// it SENT: insert, remove or change, chosen from the row it read first
+  /// (null: signed out, nothing written). The remove and the change are sent
+  /// without asking for the rows back, so this does not confirm what they
+  /// did to the stored row.
   ///
   /// M33 · PK-2 (D1): the caller applies THIS absolutely. It toggled the row
   /// on screen relative to what it showed, and a feed re-read that ran after
@@ -348,18 +364,50 @@ class LiveCommunityService {
     }
   }
 
-  /// The last failed [joinGroup]'s error (null after a join, or when nothing
-  /// was sent), so the caller can tell a lost answer — which may have stored
-  /// the membership — from a refusal. Read it right after the await. M33 ·
-  /// PK-2 (D2), as LA-1's `lastSetError`.
-  Object? lastJoinError;
+  /// Records [e] as the failure of the join or leave running in this zone
+  /// (see [_withOwnError]); outside one, no caller is asking.
+  void _recordOwnError(Object e) {
+    final slot = Zone.current[_ownErrorKey];
+    if (slot is _OwnError) slot.error = e;
+  }
 
-  /// The last [leaveGroupOutcome] that answered [GroupLeave.failed]: its
-  /// error (null otherwise, or when nothing was sent). As [lastJoinError].
-  Object? lastLeaveError;
+  /// Runs [send] with a slot of its own for the error it records.
+  Future<({T value, Object? error})> _withOwnError<T>(
+      Future<T> Function() send) async {
+    final slot = _OwnError();
+    final value = await runZoned(send, zoneValues: {_ownErrorKey: slot});
+    return (value: value, error: slot.error);
+  }
+
+  /// [joinGroup], with the error of THIS join when it failed (null after a
+  /// join, or when nothing was sent), so the caller can tell a lost answer —
+  /// which may have stored the membership — from a refusal. M33 · PK-2 (D2).
+  ///
+  /// M34 · EA: this was one `lastJoinError` field shared by every join of the
+  /// account; joins on two groups can be on the wire at once, and one read
+  /// the other's error.
+  ///
+  /// An override of [joinGroup] or [leaveGroupOutcome] cannot record an error
+  /// (the slot is private), so a failure from an override comes back with a
+  /// null error and is treated as an answered refusal: no re-read. M34 · F-2.
+  Future<({bool ok, Object? error})> joinGroupWithError(String groupId) async {
+    final r = await _withOwnError(() => joinGroup(groupId));
+    return (ok: r.value, error: r.value ? null : r.error);
+  }
+
+  /// [leaveGroupOutcome], with the error of THIS leave when it answered
+  /// [GroupLeave.failed] (null otherwise, or when nothing was sent). As
+  /// [joinGroupWithError]; it replaces the shared `lastLeaveError`.
+  Future<({GroupLeave outcome, Object? error})> leaveGroupWithError(
+      String groupId) async {
+    final r = await _withOwnError(() => leaveGroupOutcome(groupId));
+    return (
+      outcome: r.value,
+      error: r.value == GroupLeave.failed ? r.error : null,
+    );
+  }
 
   Future<bool> joinGroup(String groupId) async {
-    lastJoinError = null;
     try {
       final uid = _db.auth.currentUser?.id;
       if (uid == null) return false;
@@ -378,7 +426,7 @@ class LiveCommunityService {
       // P0-FL-10 L2 · the caller still says "Couldn't join"; the cause is
       // recorded instead of dropped.
       reportError('community.joinGroup', e, st, {'group_id': groupId});
-      lastJoinError = e;
+      _recordOwnError(e);
       return false;
     }
   }
@@ -397,7 +445,6 @@ class LiveCommunityService {
   /// list on screen is stale; [GroupLeave.failed] — the request itself failed
   /// (recorded).
   Future<GroupLeave> leaveGroupOutcome(String groupId) async {
-    lastLeaveError = null;
     try {
       final uid = _db.auth.currentUser?.id;
       if (uid == null) return GroupLeave.failed;
@@ -410,7 +457,7 @@ class LiveCommunityService {
       return (removed as List).isNotEmpty ? GroupLeave.left : GroupLeave.noRow;
     } catch (e, st) {
       reportError('community.leaveGroup', e, st, {'group_id': groupId});
-      lastLeaveError = e;
+      _recordOwnError(e);
       return GroupLeave.failed;
     }
   }
