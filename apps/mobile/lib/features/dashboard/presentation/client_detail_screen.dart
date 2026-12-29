@@ -2509,27 +2509,36 @@ class _AssignProgramSheetState extends ConsumerState<_AssignProgramSheet> {
       return;
     }
     setState(() => _saving = true);
+    // The page behind the sheet reads the assignment through these two, and
+    // neither refreshes itself: the Assigned Program card kept naming the
+    // program this one had just replaced.
+    // M25 · FIX5: [_owner]'s generation's container now (A -> B -> A: not
+    // this one, disposed).
+    final clientId = widget.clientId;
+    void reread() => refreshForAccount(container, _owner, (c) {
+          rereadClientPageAfterWrite(c, clientId); // W45c · F1
+          c.invalidate(clientScheduleProvider(clientId));
+          // M33 · PK-4 · D7: the Clients roster names each client's program
+          // and is not autoDispose (it re-reads only on relationship
+          // changes), so it kept naming the program just replaced. Same
+          // owner check as above.
+          c.invalidate(coachClientsProvider);
+        });
     try {
       await ref.read(coachProgramServiceProvider)
-          .assignProgram(_selectedProgramId!, widget.clientId);
+          .assignProgram(_selectedProgramId!, clientId);
       if (stoppedFor(_owner, 'AssignProgramSheet._assign', 'report assigned program')) return;
-      // The page behind the sheet reads the assignment through these two, and
-      // neither refreshes itself: the Assigned Program card kept naming the
-      // program this one had just replaced.
-      // M25 · FIX5: [_owner]'s generation's container now (A -> B -> A: not
-      // this one, disposed).
-      refreshForAccount(container, _owner, (c) {
-        rereadClientPageAfterWrite(c, widget.clientId); // W45c · F1
-        c.invalidate(clientScheduleProvider(widget.clientId));
-        // M33 · PK-4 · D7: the Clients roster names each client's program and
-        // is not autoDispose (it re-reads only on relationship changes), so it
-        // kept naming the program just replaced. Same owner check as above.
-        c.invalidate(coachClientsProvider);
-      });
+      reread();
     } catch (e, s) {
       // Same defect class as the nutrition save: this had no handler, so a
       // failure left the sheet spinning and the coach told nothing.
       reportError('AssignProgramSheet._assign', e, s);
+      // M34 · EB (M32 · LA-1 class, as the dashboard's accept): an answer
+      // that was LOST may hide an assignment that committed, so the page and
+      // the roster are read again, under the same account check as after a
+      // save (refreshForAccount: nothing for another account). A refusal the
+      // server answered re-reads nothing, as before. The words are unchanged.
+      if (isNetworkFailure(e)) reread();
       if (!mounted || !stillSignedIn(_owner)) return;
       setState(() => _saving = false);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(

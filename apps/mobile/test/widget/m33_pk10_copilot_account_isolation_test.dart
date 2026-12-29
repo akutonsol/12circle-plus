@@ -220,7 +220,9 @@ void main() {
           isEmpty, reason: 'no false notActiveCoach report');
       final pages = c.read(openClientPagesProvider);
       expect(pages.admits(_jordan, memberB), isTrue,
-          reason: "the reset closed A's registration");
+          // M34 · EB: here the gate SHUT first (B's role not read yet), and
+          // that path closed it; the reset path is the next test's.
+          reason: "the gate-shut path closed A's registration");
 
       // Control: B opening the same client for B reads it once, as B.
       await select(t, 'Jordan Test');
@@ -232,6 +234,36 @@ void main() {
       expect(pages.admits(_jordan, memberA), isFalse,
           reason: 'registered for B now');
       expect(find.textContaining("Couldn't load"), findsNothing);
+      await unmount(t, c);
+    });
+
+    // M34 · EB (PK-10 lead mutant m8 survived: `_unregister()` dropped from
+    // `_resetForMember`): A -> B admitted DIRECTLY, the gate never shut in
+    // between, so only the reset can close A's registration. B's role is read
+    // off-frame before any frame, then one pump admits B and runs the reset.
+    testWidgets(
+        'bare container: A -> B admitted with no shut build, the reset closes '
+        "A's registration", (t) async {
+      final c = await mountBare(t);
+      await select(t, 'Jordan Test');
+      final pages = c.read(openClientPagesProvider);
+      expect(pages.admits(_jordan, 'someone-else'), isFalse,
+          reason: 'premise: registered for A');
+
+      await switchNoFrame(t, memberB);
+      // No frame yet: B's role is read off-frame, so the next build finds it
+      // confirmed and admits B directly (no shut build in between).
+      c.read(currentUserProfileProvider);
+      await settleNoFrame(t);
+      expect(c.read(currentUserProfileProvider).valueOrNull?['id'], memberB,
+          reason: "premise: B's coach row is read before any frame");
+      await t.pump();
+
+      expect(pages.admits(_jordan, 'someone-else'), isTrue,
+          reason: "THE guard (PK-10 m8): admitting B reset the screen, and the "
+              "reset closed A's registration");
+      expect(seen(find.text('Generate recommendation')), isFalse,
+          reason: "B's screen starts with nothing selected");
       await unmount(t, c);
     });
 

@@ -228,6 +228,19 @@ class _State extends ConsumerState<CoachCopilotScreen> {
     // review_post PL-6: whether the programme exists (Programs shows it
     // whatever follows).
     var created = false;
+    // M34 · EB: whether the assignment itself was sent (an earlier step's
+    // lost answer assigned nothing).
+    var assignSent = false;
+    void rereadAssigned() => refreshForAccount(app, owner, (c) {
+          rereadClientPageAfterWrite(c, clientId); // W45c · F1
+          c.invalidate(clientScheduleProvider(clientId));
+          // M33 · PK-9 (sibling of PK-4 · D7): the Clients roster names each
+          // client's program and is not autoDispose (it re-reads only on
+          // relationship changes), so it kept naming the program just
+          // replaced. Same owner check, and only once the assignment was
+          // confirmed (or its answer lost, below).
+          c.invalidate(coachClientsProvider);
+        });
     try {
       final prog = await _programs.createProgram({
         'name': 'Copilot session · ${DateTime.now().toIso8601String().substring(0, 10)}',
@@ -251,17 +264,10 @@ class _State extends ConsumerState<CoachCopilotScreen> {
       // generation holds now (A -> B -> A: not [app], disposed).
       refreshForAccount(app, owner, (c) => c.invalidate(myProgramsProvider));
       if (stoppedFor(owner, origin, 'assign the program')) return;
+      assignSent = true;
       await _programs.assignProgram(prog['id'] as String, clientId);
       if (!stillSignedIn(owner)) return;
-      refreshForAccount(app, owner, (c) {
-        rereadClientPageAfterWrite(c, clientId); // W45c · F1
-        c.invalidate(clientScheduleProvider(clientId));
-        // M33 · PK-9 (sibling of PK-4 · D7): the Clients roster names each
-        // client's program and is not autoDispose (it re-reads only on
-        // relationship changes), so it kept naming the program just replaced.
-        // Same owner check, and only once the assignment was confirmed.
-        c.invalidate(coachClientsProvider);
-      });
+      rereadAssigned();
       if (mounted) setState(() => _status = 'Assigned to ${c['first_name'] ?? 'client'} ✓');
     } catch (e, st) {
       // Recorded: it was swallowed. The words are unchanged.
@@ -270,6 +276,11 @@ class _State extends ConsumerState<CoachCopilotScreen> {
       if (created) {
         refreshForAccount(app, owner, (c) => c.invalidate(myProgramsProvider));
       }
+      // M34 · EB (M32 · LA-1 class, as the dashboard's accept): the
+      // assignment's answer was LOST, so it may have committed: the page and
+      // the roster are read again under the same account check as a save.
+      // An answered refusal re-reads none of them, as before.
+      if (assignSent && isNetworkFailure(e)) rereadAssigned();
       if (mounted && stillSignedIn(owner)) {
         setState(() => _status = 'Assign failed.');
       }
