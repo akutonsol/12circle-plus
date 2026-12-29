@@ -125,14 +125,15 @@ void main() {
     final c = await app(svc);
     final before = svc.reads;
     svc.join = _Join.lostAfterCommit;
-    final ok =
-        await c.read(challengeNotifierProvider.notifier).joinChallenge('ch-1');
+    // M34 · ED: the error comes with this join (no shared field).
+    final (:ok, :error) = await c
+        .read(challengeNotifierProvider.notifier)
+        .joinChallengeWithError('ch-1');
     await pumpEventQueue();
     expect(ok, isFalse, reason: 'unchanged: the caller is told it failed');
     expect(svc.joined, isTrue, reason: 'premise: the server holds the join');
     expect(reported.map((f) => f.origin), ['ChallengeNotifier.joinChallenge']);
-    expect(c.read(challengeNotifierProvider.notifier).lastJoinError,
-        isA<http.ClientException>());
+    expect(error, isA<http.ClientException>());
     expect(svc.reads, before + 1,
         reason: 'THE defect (B4-F4 class): no re-read after a lost answer');
     expect(listJoined(c), isTrue,

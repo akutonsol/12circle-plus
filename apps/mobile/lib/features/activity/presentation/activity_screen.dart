@@ -1162,7 +1162,10 @@ class _ChallengeSection extends ConsumerWidget {
                                   context, listen: false);
                               final challenges =
                                   ref.read(challengeNotifierProvider.notifier);
-                              final ok = await challenges.joinChallenge(c.id);
+                              // M34 · ED: this join's own error, not the
+                              // last one of any join (two can be out at once).
+                              final (:ok, :error) =
+                                  await challenges.joinChallengeWithError(c.id);
                               if (_left(owner)) return;
                               // M26 · W2 · M26-TRI-04: in [owner]'s generation
                               // NOW, this list open or not (`!context.mounted`
@@ -1176,11 +1179,10 @@ class _ChallengeSection extends ConsumerWidget {
                               if (!ok) {
                                 // P0-FL-53b · recorded by the notifier; said in
                                 // the one voice, announced.
-                                final err = challenges.lastJoinError;
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
                                     content: Semantics(liveRegion: true,
-                                      child: Text(couldntMessage('join this challenge', err)))));
+                                      child: Text(couldntMessage('join this challenge', error)))));
                               }
                             },
                             child: Container(

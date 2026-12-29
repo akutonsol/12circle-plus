@@ -6,6 +6,7 @@ import 'package:circle_fitness/features/challenges/data/models/challenge_model.d
 import 'package:circle_fitness/features/challenges/domain/challenge_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../support/two_member_postgrest.dart';
 
@@ -194,17 +195,26 @@ void main() {
     final hold = server.holds['POST challenge_participants:$memberA'] =
         Completer<void>();
     server.fails.add('POST challenge_participants:$memberA');
-    final join =
-        c.read(challengeNotifierProvider.notifier).joinChallenge('ch-1');
+    final join = c
+        .read(challengeNotifierProvider.notifier)
+        .joinChallengeWithError('ch-1');
     await settle();
     await signInAs(memberB);
     await settle();
     hold.complete();
-    expect(await join, isFalse);
+    final (:ok, :error) = await join;
+    expect(ok, isFalse);
     expect(reported.map((f) => f.origin),
         contains('ChallengeNotifier.joinChallenge'));
-    expect(c.read(challengeNotifierProvider.notifier).lastJoinError, isNull,
-        reason: "THE defect: A's error was B's last join error");
+    // M34 · ED: there is no shared last-join error on B's notifier any more
+    // (THE defect here was A's error read as B's): A's error is carried by
+    // A's own call only.
+    // M34 · sec S-2: A's OWN failure, the fake's 500 for A's POST (XX000),
+    // not any other exception.
+    expect(
+        error,
+        isA<PostgrestException>().having((e) => e.code, 'code', 'XX000'),
+        reason: "A's join carries its own error");
     expect(joined(), ['ch-2:42']);
   });
 
