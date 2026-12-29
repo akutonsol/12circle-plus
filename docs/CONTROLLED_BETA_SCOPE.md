@@ -13,8 +13,8 @@ its authorization rule is enforced in the database, not only in the UI. Status a
 >   2026-12-27). The work since then is on the **unmerged** branch `candidate/p6-2026-12-04`,
 >   head `4855354`. Nothing in the candidate is on main, on QA or deployed.
 > - **Migrations.** The candidate's chain runs `000`–`246` (`supabase/migrations/`, last file
->   `246_wp3_decision_free_hardening.sql`), not 193–198. QA is still on the 192 schema
->   (JVM line 35). The ordered QA window is 193→246 (`RUN/p6/wp5/MIGRATION_DEPLOYMENT_PLAN_193_246.md`);
+>   `246_wp3_decision_free_hardening.sql`), not 193–198. QA was last recorded on the 192 schema
+>   (read-only check R0, 2026-12-07: `RUN/mission20/MISSION20_FINAL_REPORT.md:175`; not re-checked since). The ordered QA window is 193→246 (`RUN/p6/wp5/MIGRATION_DEPLOYMENT_PLAN_193_246.md`);
 >   none of 193–246 is applied.
 > - **G-1 (P1, open).** An ex-coach's invite revives an ended relationship (WP3-B1;
 >   `RUN/p6/P6_FINAL_REPORT.md:290`, JVM J3/J4/J13). The policy approvals (OD-05, OD-17,
@@ -55,8 +55,10 @@ its authorization rule is enforced in the database, not only in the UI. Status a
 
 ### Candidate status as of 2026-12-27 (candidate 4855354)
 
-Copied from the "Current status" row of each journey in JVM (dated 2026-12-04; the Mission 32
-commits are client-only and moved no journey up a level). "L-integrated" and "L-tested" are
+Copied from the "Current status" row of each journey in JVM (dated 2026-12-04; the commits since the JVM
+head, Mission 32's included, change client code, tests, dev and build tooling (the protected-path
+guard script, `flutter_build.sh`), the Android manifest, setup and status docs and comments, and moved no
+journey up a level). "L-integrated" and "L-tested" are
 **local** levels; none counts as integration evidence for beta-readiness.
 
 | # | Candidate status | Evidence |
@@ -78,6 +80,16 @@ commits are client-only and moved no journey up a level). "L-integrated" and "L-
 
 Validated on the candidate: **0 / 14** (JVM "Summary").
 
+OD-05, OD-17, OD-19, OD-25 and OD-91–93, named as blockers in rows 2–4 and 13, were approved on
+2026-12-05 in the run register (`RUN/p6/G1_APPROVAL_RECORDING_REPORT.md`), not in
+`docs/MASTER_PRODUCT_DECISIONS.md` §2, and their implementation is not authorized; they still block.
+
+**Update 2026-12-28 (candidate `4128c3c`).** Mission 33 added 10 commits `a69ef73`..`4128c3c` on
+`4855354` (client fixes, tests and these status docs; no backend, migration or Edge Function
+change), pushed to the candidate branch, unmerged. Verification is local only (full suite 0 failed
+in three time zones; `RUN/autonomous-48h/FINAL_REPORT.md` §5; static guards 12 of 13, guard 07 still
+fails on the open SEC-R3 item). No journey moved: still **0 / 14**.
+
 ## Essential for the controlled beta
 
 Journeys 1–14 above; coach dashboard and client Home; in-app notifications; messaging between a
@@ -96,7 +108,8 @@ exercise media, women's-health module (out of this programme's scope).
 2. Migrations 193–198 applied to QA, with the live suites green after.
    [2026-12-27: on the candidate (`4855354`) the set is **193–246**, applied in the ordered
    window of `RUN/p6/wp5/MIGRATION_DEPLOYMENT_PLAN_193_246.md`; none is applied; the live
-   suites cannot run while GitHub Actions is billing-locked (CI run 52025889776, 0 steps).
+   suites cannot run in hosted CI while GitHub Actions is billing-locked (CI run 52025889776,
+   0 steps); a local run against QA needs owner authorization.
    Not met.]
 3. Edge Functions deployed from `main`; email provider and `APP_URL` set; vault set.
 4. Julia's week-1 walkthrough recorded.

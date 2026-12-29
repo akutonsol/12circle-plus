@@ -14,7 +14,7 @@ rows under them are kept as written (2026-11-16 onward) and are history where th
 |---|---|
 | Candidate vs main (2026-12-27) | `origin/main` = `8f2c8a0` (remote-tracking ref, not re-fetched). All later work is on the **unmerged** branch `candidate/p6-2026-12-04` @ `4855354`; none of it is on main, QA or deployed. Mission 32 added 12 client-only commits `5037ec7`..`4855354` on `c953e46`, pushed to the candidate branch (`RUN/mission32/MISSION32_FINAL_REPORT.md` §1–§2) |
 | Hosted CI (2026-12-27) | **Not running.** GitHub Actions is billing-locked; every job ends with 0 steps (runs 51885216758, 52025889776: `RUN/mission32/ledger/LEDGER.md:139`, `RUN/mission32/MISSION32_FINAL_REPORT.md:71`). Mission 32 evidence is **local only** (isolated copy, fake backends), not hosted CI. Owner item (OD-16 / billing) |
-| Migrations on the candidate (2026-12-27) | chain `000`–`246` in `supabase/migrations/`; QA still on the 192 schema (JVM line 35). **193–246 pending, none applied**; ordered window in `RUN/p6/wp5/MIGRATION_DEPLOYMENT_PLAN_193_246.md` |
+| Migrations on the candidate (2026-12-27) | chain `000`–`246` in `supabase/migrations/`; QA last recorded on the 192 schema (read-only check R0, 2026-12-07: `RUN/mission20/MISSION20_FINAL_REPORT.md:175`; not re-checked since). **193–246 pending, none applied**; ordered window in `RUN/p6/wp5/MIGRATION_DEPLOYMENT_PLAN_193_246.md` |
 | G-1 (2026-12-27) | **P1 open on the candidate**: an ex-coach's invite revives an ended relationship (WP3-B1; `RUN/p6/P6_FINAL_REPORT.md:290`). Policy approvals OD-05/17/19/25 + OD-91–93 recorded 2026-12-05 in the run register (`RUN/p6/G1_APPROVAL_RECORDING_REPORT.md`), not in `docs/MASTER_PRODUCT_DECISIONS.md` §2. **Implementation not authorized** |
 | Journeys (2026-12-27) | **0 / 14 validated on the candidate** (JVM "Summary"); no QA, device or hosted run. The 2/14 baseline (J7, J8) is the I-WRK-01 read leg on QA's 192 schema, stale and not covering the candidate (JVM line 35). CN-3 device drivers J7–J11 (`4855354`) are **AUTHORED, UNRUN**; an AVD run needs owner authorization (O-CN3-1) |
 | `origin/main` | `8f2c8a0` (PR #159), CI run `43792727007` **7/7 success** |
@@ -1298,7 +1298,8 @@ exists.
 **Status as of 2026-12-27 (candidate 4855354).** The entries below predate the candidate and are
 kept as history. The current state is the 2026-12-27 snapshot rows above. Open owner items from
 Mission 32 (`RUN/mission32/MISSION32_FINAL_REPORT.md` §5, none decided): GitHub Actions billing;
-O-CN3-1 (AVD run of the CN-3 drivers); O-CN2-1; O-OW1-1; C.5 #1–#5; CN-4 S-4. Also open: G-1
+O-CN3-1 (AVD run of the CN-3 drivers); O-CN2-1; O-OW1-1; O-LC2-1; O-LC2-2; O-M27R-1; O-M27R-2;
+C.5 #1–#5; CN-4 S-4; D-4(G)/REL-13; OD-78; guard 07 (SEC-R3 pin). Also open: G-1
 implementation authorization (`RUN/p6/G1_APPROVAL_RECORDING_REPORT.md`: "No implementation was
 authorized"). Journeys stay **0 / 14** validated on the candidate.
 
