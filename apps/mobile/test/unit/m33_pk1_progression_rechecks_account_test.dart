@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:circle_fitness/core/observability/app_failure.dart';
 import 'package:circle_fitness/features/workout/data/workout_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart' show Supabase;
 
 import '../support/coach_tools_server.dart';
@@ -43,8 +45,71 @@ bool _legacy(Sent s) =>
     s.query.contains('exercise_name=in.') &&
     s.query.contains('library_exercise_id=is.null');
 
+// Mission 34 · EC · QA-A #1: the checks INSIDE `_readWithKey` -- before a
+// later page of a read (`beforeNextPage: stillMine`) and before the read
+// repeated without the key column after a 42703 answer (a database before
+// migration 227) -- had no test. [_ProgressionServer] adds the 42703 answer;
+// the 1000-row tests fill a whole first page (`postgrestMaxRows`), so the
+// read asks for a next one. (This fake ignores the asked range and would
+// answer the same page again; the read never gets that far as A here, and a
+// next page sent as B is exactly what the tests catch.)
+
+/// [CoachToolsServer] that, while [noKeyColumn] is set, answers every read
+/// selecting `library_exercise_id` as a database without that column does:
+/// PostgREST's 400 with code 42703 naming the column. The request is logged
+/// and held as usual first (the answer replaces the one it would have had).
+class _ProgressionServer extends CoachToolsServer {
+  bool noKeyColumn = false;
+
+  @override
+  void reset() {
+    super.reset();
+    noKeyColumn = false;
+  }
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final answer = await super.send(request);
+    final u = request.url;
+    if (noKeyColumn &&
+        request.method == 'GET' &&
+        u.path.endsWith('/workout_set_logs') &&
+        (u.queryParameters['select'] ?? '').contains('library_exercise_id')) {
+      return http.StreamedResponse(
+          Stream.value(utf8.encode(jsonEncode({
+            'code': '42703',
+            'message':
+                'column workout_set_logs.library_exercise_id does not exist',
+            'details': null,
+            'hint': null,
+          }))),
+          400,
+          request: request,
+          headers: {'content-type': 'application/json'});
+    }
+    return answer;
+  }
+}
+
+/// A selects `library_exercise_id` (the first try of `_readWithKey`).
+bool _keyed(Sent s) => s.query.contains('library_exercise_id');
+
+/// A full first page (1000 rows) of A's Squat sets, with no library key.
+List<Map<String, Object?>> _fullPage() => [
+      for (var i = 0; i < 1000; i++)
+        {
+          'id': 'p-${i.toString().padLeft(4, '0')}',
+          'user_id': memberA,
+          'exercise_name': 'Squat',
+          'weight_kg': 100,
+          'reps': 5,
+          'logged_at': _logged,
+          'completed': true,
+        },
+    ];
+
 void main() {
-  final server = CoachToolsServer();
+  final server = _ProgressionServer();
   final reported = <AppFailure>[];
 
   setUpAll(() async {
@@ -182,5 +247,92 @@ void main() {
     expect(server.log.where((s) => _legacy(s) && s.who == memberA),
         hasLength(1));
     expect(stopRecorded(), isFalse);
+  });
+
+  // ── M34 · EC · QA-A #1: the checks inside `_readWithKey` ─────────────────
+
+  test(
+      'later page: B signs in while a FULL first page (1000 rows) of the '
+      'by-name read is out: no next page is sent as B', () async {
+    server.tables['workout_set_logs'] = _fullPage();
+    final h = await heldAt(_byName);
+    await signInAs(memberB);
+    expect(Supabase.instance.client.auth.currentUser?.id, memberB,
+        reason: 'premise');
+    h.gate.complete();
+    final outcome = await h.outcome;
+    expect(setsReadBy(memberB), 0,
+        reason: "A's next page (offset 1000) went out with B's token");
+    expect(server.log.where(_sets), hasLength(1),
+        reason: 'only the first page A sent before B signed in');
+    expect(outcome, isA<StateError>());
+    expect(stopRecorded(), isTrue,
+        reason: 'the stop is the account check, not another failure');
+  });
+
+  test(
+      'fallback (42703, before migration 227): B signs in while the keyed '
+      'by-name read is out: the read without the key column is not sent as B',
+      () async {
+    server.noKeyColumn = true;
+    final h = await heldAt((s) => _byName(s) && _keyed(s));
+    await signInAs(memberB);
+    h.gate.complete();
+    final outcome = await h.outcome;
+    expect(setsReadBy(memberB), 0,
+        reason: "A's read without the key column went out with B's token");
+    expect(server.log.where((s) => _byName(s) && !_keyed(s)), isEmpty,
+        reason: 'no fallback read at all, as anyone');
+    expect(outcome, isA<StateError>());
+    expect(stopRecorded(), isTrue);
+  });
+
+  test(
+      'fallback, later page: 42703, then B signs in while a FULL first page '
+      'of the read without the key column is out: no next page is sent as B',
+      () async {
+    server.noKeyColumn = true;
+    server.tables['workout_set_logs'] = _fullPage();
+    final h = await heldAt((s) => _byName(s) && !_keyed(s));
+    await signInAs(memberB);
+    h.gate.complete();
+    final outcome = await h.outcome;
+    expect(setsReadBy(memberB), 0,
+        reason: "A's next fallback page went out with B's token");
+    expect(server.log.where((s) => _byName(s) && !_keyed(s)), hasLength(1),
+        reason: 'only the fallback first page A sent before B signed in');
+    expect(outcome, isA<StateError>());
+    expect(stopRecorded(), isTrue);
+  });
+
+  test(
+      'control: 42703 and no switch: the read is repeated without the key '
+      'column as A and answers figures', () async {
+    server.noKeyColumn = true;
+    // A database without the column has no key on any row.
+    server.tables['workout_set_logs'] = [
+      {
+        'id': 'set-1',
+        'user_id': memberA,
+        'exercise_name': 'Squat',
+        'weight_kg': 100,
+        'reps': 5,
+        'logged_at': _logged,
+        'completed': true,
+      },
+    ];
+    final h = await heldAt((s) => _byName(s) && _keyed(s));
+    h.gate.complete();
+    final outcome = await h.outcome;
+    expect(outcome, isA<List<Map<String, dynamic>>>(), reason: '$outcome');
+    expect(
+        server.log.where(
+            (s) => _byName(s) && !_keyed(s) && s.who == memberA),
+        hasLength(1),
+        reason: 'premise: the 42703 answer takes the fallback path');
+    expect(setsReadBy(memberB), 0);
+    expect(stopRecorded(), isFalse);
+    final points = outcome! as List<Map<String, dynamic>>;
+    expect(points.single['max_weight'], 100.0);
   });
 }

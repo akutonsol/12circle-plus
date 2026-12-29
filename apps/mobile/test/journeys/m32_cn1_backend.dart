@@ -39,7 +39,9 @@
 // NULL facts and defaults encoded from the migrations ([CnBackend.schema]):
 // a write naming a column QA lacks is refused 400 PGRST204, and one leaving
 // a NOT NULL column null is refused 400 23502. Reads (select lists, filters,
-// order) are NOT column-checked.
+// order) are NOT column-checked. A workout_set_logs INSERT with a null, empty
+// or all-space set_id is refused 400 P0001, as QA's BEFORE INSERT trigger
+// trg_workout_set_logs_require_identity (120:84-101) does (M34 · EC).
 //
 // SERVER TRIGGERS emulated (each AFTER-trigger inserts as the definer, so
 // may_notify does not apply to it):
@@ -196,7 +198,9 @@ class CnBackend extends http.BaseClient {
   ///     policy, which Postgres checks first: ExecInsert runs the RLS WITH
   ///     CHECK before ExecConstraints);
   ///   * UPDATEs a [CnTable.notNull] column to null → 400 23502 (after the
-  ///     BEFORE UPDATE triggers and WITH CHECK).
+  ///     BEFORE UPDATE triggers and WITH CHECK);
+  ///   * INSERTs a row a BEFORE INSERT trigger refuses → 400 P0001
+  ///     ([insertTriggerRefusal]; before the insert policy).
   /// Omitted columns take their declared default. A server-side insert
   /// ([serverInsert]: a trigger or a test's seed) that breaks these rules is
   /// a test bug and throws [StateError].
@@ -316,8 +320,9 @@ class CnBackend extends http.BaseClient {
     }, notNull: {'id', 'workout_title', 'started_at'}),
     // 001:158-169 (exercise_name, set_number NOT NULL; no created_at),
     // 005:78-79, 104:17-18 (completed NOT NULL DEFAULT true), 106:20-21,
-    // 120:38-39. set_id is nullable as a column but required on INSERT by
-    // trg_workout_set_logs_require_identity (120:84-101).
+    // 120:38-39. set_id is nullable as a column (no default) but required on
+    // INSERT by trg_workout_set_logs_require_identity (120:84-101): see
+    // [insertTriggerRefusal] (P0001, not 23502; blank refused too).
     'workout_set_logs': CnTable({
       'id': CnTable.uuid,
       'session_id': null,
@@ -332,7 +337,7 @@ class CnBackend extends http.BaseClient {
       'exercise_id': null,
       'tempo': null,
       'completed': true,
-      'set_id': CnTable.none,
+      'set_id': null,
       'exercise_instance_id': null,
     }, notNull: {'id', 'exercise_name', 'set_number', 'completed'}),
     // 000:146-162 (user_id, week_number, week_start_date NOT NULL, no
@@ -390,6 +395,29 @@ class CnBackend extends http.BaseClient {
       if (r.containsKey(c) && r[c] == null) return c;
     }
     return null;
+  }
+
+  /// The message of the BEFORE INSERT trigger that refuses [r] as a row of
+  /// [t] (Postgres RAISE EXCEPTION, SQLSTATE P0001), or null when none does.
+  ///
+  /// M34 · EC · QA-B #2: trg_workout_set_logs_require_identity
+  /// (120:84-101) refuses `NEW.set_id IS NULL OR btrim(NEW.set_id) = ''`. It
+  /// is a trigger, not a NOT NULL constraint: the code is P0001 (not 23502),
+  /// a blank or all-space set_id is refused too, and it fires before the
+  /// insert policy (ExecInsert runs BEFORE ROW triggers first) and also on
+  /// an upsert's ON CONFLICT path (the proposed row is inserted first).
+  /// btrim with one argument strips spaces only, so a tab or newline is NOT
+  /// blank to it -- nor here.
+  static String? insertTriggerRefusal(String t, Row r) {
+    if (t != 'workout_set_logs') return null;
+    final id = r['set_id'];
+    if (id != null && '$id'.replaceAll(RegExp('^ +| +\$'), '').isNotEmpty) {
+      return null;
+    }
+    String arg(Object? v) => v == null ? '<NULL>' : '$v';
+    return 'workout_set_logs.set_id is required: a logged set must carry the '
+        'identity of the set it records (session ${arg(r['session_id'])}, '
+        'exercise ${arg(r['exercise_name'])}, set ${arg(r['set_number'])})';
   }
 
   /// The first NOT NULL column an UPDATE by [change] would set to null.
@@ -680,6 +708,10 @@ class CnBackend extends http.BaseClient {
     if (missing != null) {
       throw StateError('server insert into $t leaves NOT NULL $missing null');
     }
+    final raised = insertTriggerRefusal(t, r);
+    if (raised != null) {
+      throw StateError('server insert into $t is refused by a trigger: $raised');
+    }
     final row = _defaults(t, r);
     table(t).add(row);
     changes.add(t);
@@ -894,6 +926,10 @@ class CnBackend extends http.BaseClient {
     }
     final written = <Row>[];
     for (final row in incoming) {
+      // BEFORE INSERT triggers fire first, on the proposed row, whether or
+      // not it then conflicts ([insertTriggerRefusal]).
+      final raised = insertTriggerRefusal(t, row);
+      if (raised != null) return _raised(r, raised);
       Row? existing;
       if (upsert && conflict.isNotEmpty) {
         existing = table(t)
@@ -936,6 +972,15 @@ class CnBackend extends http.BaseClient {
         'details': null,
         'hint': null,
         'message': "Could not find the '$col' column of '$t' in the schema cache",
+      }, 400, r);
+
+  /// A trigger's RAISE EXCEPTION (SQLSTATE P0001), as PostgREST relays it.
+  http.StreamedResponse _raised(http.BaseRequest r, String message) =>
+      _json({
+        'code': 'P0001',
+        'details': null,
+        'hint': 'See docs/WORKOUT_DOMAIN_CONTRACT.md §4.',
+        'message': message,
       }, 400, r);
 
   /// Postgres's not_null_violation, as PostgREST relays it.
@@ -1189,8 +1234,9 @@ class CnTable {
   static const today = _Default('CURRENT_DATE');
   static const uuid = _Default('gen_random_uuid()');
 
-  /// Columns an INSERT must name with a value: no default, and NOT NULL or
-  /// required by a BEFORE INSERT trigger.
+  /// Columns an INSERT must name with a value: no default, and NOT NULL. (A
+  /// column a BEFORE INSERT trigger requires is nullable here and refused by
+  /// [CnBackend.insertTriggerRefusal] instead.)
   Iterable<String> get required => [
         for (final e in columns.entries)
           if (identical(e.value, none)) e.key

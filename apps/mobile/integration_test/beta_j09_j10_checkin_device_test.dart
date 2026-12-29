@@ -388,7 +388,9 @@ void main() {
 
   setUp(() async {
     // The check-in's week is the local week of now: kept clear of midnight.
-    await awayFromLocalMidnight(margin: const Duration(minutes: 3));
+    // M34 · EC · CN-3 F1: 20 minutes, as the other drivers (a journey can
+    // run several minutes).
+    await awayFromLocalMidnight(margin: const Duration(minutes: 20));
     backend.reset();
     _edge.lenient.clear();
     _edge.rpcs.clear();

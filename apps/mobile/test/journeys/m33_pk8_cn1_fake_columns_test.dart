@@ -21,8 +21,11 @@
 //   program_workouts            001:81-91   (week_number, day_of_week, title)
 //   workout_program_assignments 001:93-102  (none)
 //   workout_sessions            001:145-156 (workout_title)
-//   workout_set_logs            001:158-169 (exercise_name, set_number) and
-//                               120:84-101 (set_id: BEFORE INSERT trigger)
+//   workout_set_logs            001:158-169 (exercise_name, set_number)
+// and, not a NOT NULL column but a BEFORE INSERT trigger (M34 · EC · QA-B #2):
+//   workout_set_logs.set_id     120:84-101 trg_workout_set_logs_require_identity
+//                               refuses NULL or btrim(set_id) = '' with
+//                               RAISE EXCEPTION → 400 P0001 (not 23502)
 //   weekly_checkins             000:146-162 (user_id, week_number,
 //                               week_start_date)
 // No app code is under test here.
@@ -72,8 +75,8 @@ final _valid = <(String table, String who, Map<String, Object?> row)>[
   }),
 ];
 
-/// NOT NULL without a default (or required by a BEFORE INSERT trigger), per
-/// the migrations cited in the header.
+/// NOT NULL without a default, per the migrations cited in the header.
+/// (workout_set_logs.set_id is required by a trigger instead: P0001, below.)
 const _required = <String, List<String>>{
   'coach_client_relationships': ['coach_id', 'client_id'],
   'notifications': ['title'],
@@ -81,7 +84,7 @@ const _required = <String, List<String>>{
   'program_workouts': ['week_number', 'day_of_week', 'title'],
   'workout_program_assignments': [],
   'workout_sessions': ['workout_title'],
-  'workout_set_logs': ['exercise_name', 'set_number', 'set_id'],
+  'workout_set_logs': ['exercise_name', 'set_number'],
   'weekly_checkins': ['user_id', 'week_number', 'week_start_date'],
 };
 
@@ -135,8 +138,11 @@ void main() {
     }
   });
 
-  test('a plausible misspelling is refused too (workout_name vs '
-      'workout_title; energy vs energy_level are both real)', () async {
+  // M34 · EC · QA-B #3: renamed. It said "workout_name vs workout_title",
+  // but workout_name IS a column (005:71) and the write sends `title`.
+  test('a plausible misspelling is refused too (title, not a column of '
+      'workout_sessions, beside workout_title; energy and energy_level on '
+      'weekly_checkins are both real)', () async {
     await expectLater(
         _as(clientC).from('workout_sessions').insert(
             {'user_id': clientC, 'workout_title': 'W', 'title': 'W'}),
@@ -171,6 +177,73 @@ void main() {
       // Control: the complete row passes.
       await _as(who).from(t).insert(row);
     }
+  });
+
+  test(
+      'workout_set_logs INSERT with set_id omitted, null, empty or all '
+      'spaces: P0001 naming set_id (the require-identity trigger, not '
+      'NOT NULL), nothing written; a real set_id passes', () async {
+    await _as(clientC)
+        .from('workout_sessions')
+        .insert({'id': 's1', 'user_id': clientC, 'workout_title': 'Day 1'});
+    final row = <String, Object?>{
+      'session_id': 's1', 'user_id': clientC, 'exercise_name': 'Squat',
+      'set_number': 1,
+    };
+    final raised = throwsA(isA<PostgrestException>()
+        .having((e) => e.code, 'code', 'P0001')
+        .having((e) => e.message, 'message',
+            contains('workout_set_logs.set_id is required')));
+    final blanks = <String, Map<String, Object?>>{
+      'omitted': row,
+      'null': {...row, 'set_id': null},
+      'empty': {...row, 'set_id': ''},
+      'spaces': {...row, 'set_id': '   '},
+    };
+    for (final MapEntry(key: what, value: r) in blanks.entries) {
+      await expectLater(
+          _as(clientC).from('workout_set_logs').insert(r), raised,
+          reason: 'set_id $what');
+    }
+    // The trigger fires BEFORE the insert policy (ExecInsert): a row the
+    // policy would refuse (coachA writing clientC's set) is still P0001.
+    await expectLater(
+        _as(coachA).from('workout_set_logs').insert({...row, 'set_id': ' '}),
+        raised,
+        reason: 'trigger before policy');
+    expect(backend.rows('workout_set_logs'), isEmpty,
+        reason: 'nothing written');
+
+    // Control: a real set_id passes.
+    await _as(clientC)
+        .from('workout_set_logs')
+        .insert({...row, 'id': 'l1', 'set_id': 'squat:s1'});
+    expect(backend.rows('workout_set_logs').single['set_id'], 'squat:s1');
+    // ... and the policy still refuses coachA's identified row (42501).
+    await expectLater(
+        _as(coachA).from('workout_set_logs').insert({...row, 'set_id': 'x:s1'}),
+        _refused('42501'));
+
+    // The trigger fires on an upsert's proposed row too, conflict or not.
+    await expectLater(
+        _as(clientC).from('workout_set_logs').upsert(
+            {...row, 'id': 'l1', 'set_id': '  ', 'reps': 9},
+            onConflict: 'id'),
+        raised,
+        reason: 'ON CONFLICT path');
+    expect(backend.rows('workout_set_logs').single['reps'], isNull,
+        reason: 'nothing changed');
+
+    // btrim(text) strips spaces only: a tab is not blank to the trigger.
+    await _as(clientC)
+        .from('workout_set_logs')
+        .insert({...row, 'set_number': 2, 'set_id': '\t'});
+    expect(backend.rows('workout_set_logs'), hasLength(2));
+
+    // A server-side insert (a seed) without one is a test bug and throws.
+    expect(() => backend.serverInsert('workout_set_logs', {...row, 'set_id': ''}),
+        throwsStateError);
+    expect(backend.rows('workout_set_logs'), hasLength(2));
   });
 
   test('a NOT NULL column WITH a default may be omitted (status, '

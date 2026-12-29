@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io' show SocketException;
 
 import 'package:circle_fitness/core/observability/app_failure.dart';
+import 'package:circle_fitness/core/observability/network_failure.dart'
+    show isNetworkFailure;
 import 'package:circle_fitness/features/auth/domain/auth_provider.dart';
 import 'package:circle_fitness/features/goals/domain/goal_provider.dart'
     show goalsOfProvider;
@@ -360,8 +362,25 @@ void main() {
   });
 
   test('premise: the lost answer is what isNetworkFailure calls the connection',
-      () {
+      () async {
     expect(Supabase.instance.client, isNotNull);
     expect(couldntMessage('x', lostError), contains('connection'));
+    // M34 · EC · QA-A #6: the name's claim, asserted. The lost answer these
+    // tests use IS a network failure (it takes the one re-read) ...
+    expect(isNetworkFailure(lostError), isTrue,
+        reason: 'the lost answer is what isNetworkFailure calls the connection');
+    // ... and the refusal they use (`server.fails`: the server's 500 XX000,
+    // as the client really receives it) is NOT (it reads nothing again).
+    server.fails.add('GET goals:$memberA');
+    Object? refusal;
+    try {
+      await Supabase.instance.client.from('goals').select();
+    } catch (e) {
+      refusal = e;
+    }
+    expect(refusal, isA<PostgrestException>(),
+        reason: 'premise: the refusal is the server\'s answer');
+    expect(isNetworkFailure(refusal), isFalse,
+        reason: 'an answered refusal is not a lost answer');
   });
 }

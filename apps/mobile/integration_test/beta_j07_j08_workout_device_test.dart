@@ -473,7 +473,9 @@ void main() {
   });
 
   setUp(() async {
-    await awayFromLocalMidnight(margin: const Duration(minutes: 3));
+    // M34 · EC · CN-3 F1: 20 minutes, not 3 -- the imperial journey alone
+    // runs several minutes, and every "today" in a test must be one date.
+    await awayFromLocalMidnight(margin: const Duration(minutes: 20));
     backend.reset();
     _edge.lenient.clear();
     _edge.rpcs.clear();

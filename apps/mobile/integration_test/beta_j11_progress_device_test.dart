@@ -35,7 +35,9 @@
 // The history is SEEDED as the server holds it after two finished workouts
 // (yesterday evening, local, and today), because J7–J8 (the other driver)
 // already walk a finish through the screens, and `logged_at` is a database
-// default this fake does not apply to app writes. Yesterday's time is chosen
+// default (now()): since M33 PK-8 this fake fills it with now() on app writes
+// as QA does, so sets the app logged during this run would all be dated
+// today -- yesterday's can only be seeded. Yesterday's time is chosen
 // from the device's offset so that its UTC date is another day (west of UTC
 // the next day, east of it the day before): a screen that dated by UTC would
 // show the wrong day.
@@ -384,7 +386,9 @@ void main() {
   });
 
   setUp(() async {
-    await awayFromLocalMidnight(margin: const Duration(minutes: 3));
+    // M34 · EC · CN-3 F1: 20 minutes, as the other drivers (a journey can
+    // run several minutes).
+    await awayFromLocalMidnight(margin: const Duration(minutes: 20));
     backend.reset();
     _edge.lenient.clear();
     _edge.rpcs.clear();
