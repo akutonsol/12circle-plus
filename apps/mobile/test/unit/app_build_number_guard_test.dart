@@ -181,8 +181,11 @@ const _longDefine = {'--dart-define', '--DartDefines', '--dart-defines'};
 /// `flutter build`, allowing Flutter's global options (`-v`, `--verbose`,
 /// `--suppress-analytics`, ...) between the two words (M33 PK-6, CN-4 R2-1).
 /// Only option-shaped words may sit between them, so prose such as "flutter is
-/// used to build" is still not a command.
-final _buildCommand = RegExp(r'\bflutter\s+(?:-\S*\s+)*build\b');
+/// used to build" is still not a command. `flutter` may be closed by `)` and/or
+/// a quote, as in `"$FLUTTER_ROOT/bin/flutter" build` or `"$(which flutter)"
+/// build` (M34 R3-1). The quote may be JSON-escaped (`\"`), as it is in the raw
+/// text of package.json (M34 R3-1 round 2).
+final _buildCommand = RegExp(r'''\bflutter\)?\\?["']?\s+(?:-\S*\s+)*build\b''');
 
 /// The single `flutter build` commands in [text]: shell continuations joined,
 /// YAML multi-line scalars folded (when [yaml]), and lines split at `&&`, `||`,
@@ -424,6 +427,35 @@ void main() {
       }
     });
 
+    // M34 R3-1: a quoted path to flutter (or a command substitution that
+    // yields it) puts a quote or `)` between `flutter` and the whitespace.
+    test('reads commands whose flutter path is quoted or substituted', () {
+      for (final c in [
+        '"\$FLUTTER_ROOT/bin/flutter" build ipa --build-number=7 --dart-define=APP_BUILD=8',
+        "'\$FLUTTER_ROOT/bin/flutter' build ipa --build-number=7 --dart-define=APP_BUILD=8",
+        '"\$(which flutter)" build ipa --build-number=7 --dart-define=APP_BUILD=8',
+        "'/opt/flutter/bin/flutter' build apk --build-number 7",
+        '\$(which flutter) build web --dart-define=APP_BUILD=9',
+        '"\$FLUTTER_ROOT/bin/flutter" -v build ipa --build-number=7',
+        'cd apps/mobile && "\$(which flutter)" build ipa --build-number=7 --dart-define=APP_BUILD=8',
+      ]) {
+        expect(buildCommands(c), hasLength(1), reason: c);
+        expect(buildNumberViolations(c), hasLength(1), reason: c);
+      }
+      for (final c in [
+        '"\$FLUTTER_ROOT/bin/flutter" build ipa --build-number=7 --dart-define=APP_BUILD=7',
+        "'\$FLUTTER_ROOT/bin/flutter' build ipa",
+        '"\$(which flutter)" build ipa --build-number=7 -DAPP_BUILD=7',
+      ]) {
+        expect(buildCommands(c), hasLength(1), reason: c);
+        expect(buildNumberViolations(c), isEmpty, reason: c);
+      }
+      // Quoted prose and other subcommands are still not build commands.
+      for (final c in ['"flutter" is used to build the app', '"\$(which flutter)" test --build-number=7']) {
+        expect(buildCommands(c), isEmpty, reason: c);
+      }
+    });
+
     test('accepts equal values in the -D / --DartDefines spellings', () {
       for (final c in [
         'flutter build ipa --build-number=7 -DAPP_BUILD=7',
@@ -461,6 +493,14 @@ void main() {
           '  "b": "cd apps/mobile && flutter build ipa --build-number=7 --dart-define=APP_BUILD=\\"7\\""\n'
           '}}';
       expect(buildNumberViolations(pkg), hasLength(1));
+      // A quoted flutter path is JSON-escaped in the raw text, so `flutter` is
+      // followed by a backslash before the quote (M34 R3-1 round 2).
+      const quoted = '{"scripts": {\n'
+          '  "c": "cd apps/mobile && \\"\$FLUTTER_ROOT/bin/flutter\\" build ipa --build-number=7",\n'
+          '  "d": "cd apps/mobile && \\"\$FLUTTER_ROOT/bin/flutter\\" build ipa --build-number=7 -DAPP_BUILD=7"\n'
+          '}}';
+      expect(buildCommands(quoted), hasLength(2));
+      expect(buildNumberViolations(quoted), hasLength(1));
     });
 
     test('accepts equal values and commands that set neither', () {
